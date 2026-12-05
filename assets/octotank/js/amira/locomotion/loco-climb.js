@@ -362,6 +362,12 @@ export function installClimb(loco) {
 
 const r3 = (v) => +(+v).toFixed(3);
 
+/* The inward normal of the tank face nearest point p: a side pane or the lid. */
+function glassNormal(p) {
+  const faces = [[TANK.w / 2 - p[0], [-1, 0, 0]], [p[0] + TANK.w / 2, [1, 0, 0]], [TANK.d / 2 - p[2], [0, 0, -1]], [p[2] + TANK.d / 2, [0, 0, 1]], [TANK.h - p[1], [0, -1, 0]]];
+  return faces.reduce((b, f) => (f[0] < b[0] ? f : b))[1];
+}
+
 /* Climb the front glass to a spot 70 cm up (or under the lid with variant 'lid', report only): arrive within 60 s, hang
    there 5 s on wall holds (never none, two or more for 95% of it), pull for most of the wall time, never fall. A voluntary release below the safety
    rule can't happen (it is refused); a hold lost to the flicker can, so those are counted and reported. */
@@ -372,10 +378,22 @@ export async function climb(ctx, { variant = null, to = null, urgency = 0.5, lim
   const spot = to ?? (variant === 'lid' ? [-0.5, 0.9, 0.2] : [-0.5, 0.7, TANK.d / 2 - 0.01]);
   const S = pull.stats, s0 = JSON.parse(JSON.stringify(S));
   const w = { y0: loco.c[1], yMax: -Infinity, left: false, drop: 0, track: [], domeMin: 1, forcePeak: 0, wallsMax: 0, lidHoldT: 0, acc: 0 };
+  // The spot's glass, its normal into the tank: on rockwork a steep rock face is a wall hold too, and coming down off one
+  // on the way is no fall.
+  const gN = glassNormal(spot), glass = !!ctx.arms?.knobs?.smallFix;
+  // The pane itself, the tank wall farthest out along that face: the divider's faces share the panes' normals.
+  const pane = (ctx.walls ?? []).reduce((b, e) => (e.pos && (!b || -(e.pos[0] * gN[0] + e.pos[1] * gN[1] + e.pos[2] * gN[2]) > -(b.pos[0] * gN[0] + b.pos[1] * gN[1] + b.pos[2] * gN[2])) ? e : b), null);
+  const onGlass = () => {
+    for (let a = 0; a < loco.n; a++) {
+      if (!pull.holding[a] || (pane && loco.anchorEntry?.[a] !== pane)) continue;
+      if (loco.anchorN[a * 3] * gN[0] + loco.anchorN[a * 3 + 1] * gN[1] + loco.anchorN[a * 3 + 2] * gN[2] > 0.9) return true;
+    }
+    return false;
+  };
   const watch = (dt) => {
     const c = loco.c;
     // She has left the floor once she hangs from the wall: off the floor with a wall hold.
-    if (!w.left && pull.walls >= 1 && !pull.standing) w.left = true;
+    if (!w.left && pull.walls >= 1 && !pull.standing && (!glass || onGlass())) w.left = true;
     if (w.left) { w.yMax = Math.max(w.yMax, c[1]); w.drop = Math.max(w.drop, w.yMax - c[1]); }
     w.domeMin = Math.min(w.domeMin, pull.dome);
     w.wallsMax = Math.max(w.wallsMax, pull.walls);

@@ -53,6 +53,8 @@ export const LOCO_KNOBS = {
   stationRate: 0,         // 1/s an idle arm on the furniture becomes a station unasked (off: stations are for turning)
   stationMax: 30,         // s a station lasts
   stationLinger: 1,       // s stations stay after a turn on them has finished
+  stationCalmCmd: true,   // only a commanded turn holds stations at rest; her eyes' and the drift's turns don't
+  stationCalmZero: true,  // every new station starts its linger from zero
   stationFirm: true,      // a station's foot seals deliberately, all its suckers holding, so only slipping loses it
   stationSlip: 0.25,      // m the arm's anchor point may sit from where it planted before the station counts as slipping
   stanceN: 2.7,           // N each patch holds her body where it settled while she stands still

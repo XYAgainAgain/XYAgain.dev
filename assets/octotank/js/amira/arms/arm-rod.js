@@ -3,6 +3,7 @@ import { CoupledRod } from './arm-rod-coupled.js';
 import { restArm, armVolume, projectPoint, travelPoint, focusChain, chainBends, bodyRadius } from './arm-core.js';
 import { solidsOf, capLength, sidePush, foldTarget } from './arm-clear-core.js';
 import { gatherWeight, liveBends, relaxBends, blendBends } from './arm-gather-core.js';
+import { pumpTurn, pumpAxis } from './arm-plant-core.js';
 
 /* A rod arm's body chain: the intent Arm keeps its programs and its chain, its chain's bends set the rod's rest shape, and the
    rod, with mass, water, and contact of its own, is where the arm is; it reaches the intent only through _feedback. */
@@ -21,6 +22,7 @@ export const ROD_ARM_KNOBS = {
   limitGain: 10,         // that spring's reach: at the limit it bears this many times (limit − soft limit) of the joint's own stiffness, its slope 3× that
   limitTwist: 0.33,      // share of that spring the joint's twist takes: stiff in bend alone, a joint's twist rate ran 4–30× a free joint's and her time on her back rose
   restFollow: 0.05,      // s the rest shape takes to follow the chain's bends: its contact moves them a little every tick, and a soft rod takes each as a shove
+  pumpAt: 'rest',        // the arm pump turns joint 0's finished rest ('rest'), or the intent chain before its easing and limits ('chain')
   rest: 'chain',         // the rest shape: the intent's chain as its contact laid it, its posed bends ('bends', which can
                          // run through her body), or 'targets' (its programs' own, with the rod as their spring)
   // The gathered rest (arm-gather-core.js): resting with nothing to do, the rest shape creeps onto the rod's own bends, so the
@@ -49,6 +51,7 @@ export const ROD_ARM_KNOBS = {
   current: true,         // the tank's currents push the rod
   braceGain: 12,         // times the passive bending and axial stiffness a fully braced stretch of arm adds on top
   reachBrace: 0.25,      // share of that bracing a reach takes on its way out (4×, the old 1e6 fit); the rest comes as it grabs
+  wrapPress: true,       // a wrap's rest shape is its posed curl, pressed into the rock, not its chain as contact laid it
   grabTau: 0.25,         // s for the arm to firm up once it holds, grips, plants, or fetches, and to let go of it
   aim: true,             // a reach aims through the rod: its target moves until the rod's own grip point lands there
   aimTau: 0.3,           // s the aim's correction takes to catch up with the rod's miss
@@ -95,6 +98,7 @@ export const ROD_ARM_KNOBS = {
   // Drag relax: a firm hold being dragged off, whose job doesn't need the arm short, lengthens the span to it toward
   // dragMax at what its suckers bear, then pops; while it runs, the hold may slide dragSlipMax.
   dragRelax: true,
+  relaxWraps: false,     // true: drag relax lengthens a wrap too, and a new wrap keeps the stretch its arm had
   dragRate: 0.5,         // per second, each segment of that span
   dragMax: 1.5,          // anatomical elongation of the span
   dragRecover: 0.3,      // per second back, once nothing drags
@@ -112,6 +116,8 @@ export const ROD_ARM_KNOBS = {
   // The shared solve (?couple=1) alone reads these.
   coupleTurn: 0.08,      // rad a carry may turn a rod onto her shell's root frame in one tick
   coupleExtra: 0,        // iterations a short coupled step may add (the lone rod's own step keeps its three)
+  handRamp: 0.15,        // s a rod handed back to her two-way takes to push her in full; 0 hands its whole root load over at once
+  handOver: 0.02,        // m/s: a root load that would change her speed less than this in one tick goes over at once
   looseStroke: true,     // coupled, a stroke's seek and plant don't firm the arm: braced, a foot pressed for its seal levers her over
 };
 
@@ -273,7 +279,7 @@ export class RodArm {
     const arm = this.intent, rod = this.rod, k = this.k;
     rod.limitScale.fill(1); rod.twistScale.fill(1);
     const kind = arm.goal?.kind, stroke = this.coupled && k.looseStroke && !!arm.goal?.loco;
-    const want = this.gripping || ((kind === 'hold' || kind === 'plant') && !stroke) || kind === 'fetch' ? 1 : 0;
+    const want = this.gripping || ((kind === 'hold' || kind === 'plant') && !stroke) || kind === 'fetch' || kind === 'wrap' ? 1 : 0;
     this.grab = !this.started ? want : this.grab + (want - this.grab) * (dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.grabTau)) : 0);
     if (k.rest === 'targets') {
       this.gatherW = 0;
@@ -288,7 +294,11 @@ export class RodArm {
     } else {
       const s = this._s3, lim = k.bendLimit ? this._limits() : null;
       const fromChain = k.rest === 'chain' && arm.X.every(Number.isFinite);
-      let B = fromChain ? chainBends(arm.frame, arm.twist, arm.X, this._B, this.n - 1, s[0], s[1], s[2], lim) : arm.out;
+      // A wrap's rest is its posed curl, pressed into what it wraps, so the rod squeezes the rock and its suckers seal.
+      const C = kind === 'wrap' && k.wrapPress && arm.G.every(Number.isFinite) ? arm.G : arm.X;
+      const viaChain = k.pumpAt === 'chain';
+      const X = fromChain && viaChain ? pumpTurn(arm, C, this._Xp ??= new Float64Array(arm.X.length)) ?? C : fromChain ? C : null;
+      let B = fromChain ? chainBends(arm.frame, arm.twist, X, this._B, this.n - 1, s[0], s[1], s[2], lim) : arm.out;
       if (lim && !fromChain) B = this._clampRest(B, lim);
       if (k.restFollow > 0 && fromChain) {
         const E = this._Be ??= Float64Array.from(B), f = !this.started ? 1 : dt > 0 ? 1 - Math.exp(-dt / k.restFollow) : 0;
@@ -303,6 +313,7 @@ export class RodArm {
       } else R.set(B);
       this.gatherW = gw;
       rod.setRestFromBends(B, arm.twist, arm.lam);
+      if (!viaChain) this._pumpRest();
       // Soft tissue, firmed where the program braces: a braced stretch of arm is braceFactor times stiffer, a relaxed one is
       // the passive tissue (with the muscle map's own small change in muscle mode).
       const M = arm.knobs.muscle ? arm.mus : null, g = this.grab;
@@ -314,6 +325,18 @@ export class RodArm {
       if (lim && k.limitGain > 0 && this.started) this._limitSpring(B, lim, dt);
       else this._Ls.fill(0);
     }
+  }
+
+  /* The arm pump as a turn of joint 0's rest about the pump's axis: the whole rest shape swings about the root, after the rest's
+     easing and limit spring, which would hold a pulse back. */
+  _pumpRest() {
+    const n = this._pn ??= [0, 0, 0], phi = pumpAxis(this.intent, n);
+    if (!phi) return;
+    const F = this.intent.frame, R = this.rod.rest, h = Math.sin(phi / 2), w = Math.cos(phi / 2);
+    const ax = h * (n[0] * F.u[0] + n[1] * F.u[1] + n[2] * F.u[2]), ay = h * (n[0] * F.v[0] + n[1] * F.v[1] + n[2] * F.v[2]), az = h * (n[0] * F.d[0] + n[1] * F.d[1] + n[2] * F.d[2]);
+    const bx = R[0], by = R[1], bz = R[2], bw = R[3];
+    R[0] = w * bx + ax * bw + ay * bz - az * by; R[1] = w * by - ax * bz + ay * bw + az * bx;
+    R[2] = w * bz + ax * by - ay * bx + az * bw; R[3] = w * bw - ax * bx - ay * by - az * bz;
   }
 
   /* Each joint's limit this tick: the turn off her body as the intent has it, the rest on the intent's ramp up to limitTip, a fetch's raise kept. */

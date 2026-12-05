@@ -149,10 +149,13 @@ export class RodCoupler {
     if (n <= this._n) return;
     this._n = n;
     this._rs = new Float64Array(3 * n); this._re = new Float64Array(3 * n); this._gs = new Float64Array(4 * n); this._ge = new Float64Array(4 * n);
+    this._wt = new Float64Array(n);
   }
 
   /* One tick. body: her rigidState as Jolt will start its step. list: { rod (a started CoupledRod), p and q (her shell's root
-     and root frame now, world), oneWay (her spring drives this root: it rides her and never pushes back) }. ambient: the water.
+     and root frame now, world), oneWay (her spring drives this root: it rides her and never pushes back), w (0–1, absent 1:
+     the share of a two-way rod she is solved against and pushed by; the rest rides her as one-way, its impulse and turn
+     about her center written to hP and hL) }. ambient: the water.
      anchors: { n, x (3n, world), m (n, kg), K (1/s²), D (1/s) }, patches her springs hold toward the world (Mantle.springAnchors). */
   step(dt, body, list, ambient = null, anchors = null) {
     const out = this.out, na = list.length;
@@ -160,7 +163,13 @@ export class RodCoupler {
     out.S = 0; out.iters = 0; out.alphaMin = 1; out.gap = 0; out.gapTurn = 0; out.failed = 0; out.refused = false;
     if (!na || !(dt > 0) || !(body.M > 0)) return out;
     this._size(na);
-    const k = list[0].rod.knobs, rs = this._rs, re = this._re, gs = this._gs, ge = this._ge;
+    const k = list[0].rod.knobs, rs = this._rs, re = this._re, gs = this._gs, ge = this._ge, wt = this._wt;
+    // 0 takes the one-way path and 1 the two-way one, bit for bit.
+    for (let a = 0; a < na; a++) {
+      const e = list[a], w = e.w;
+      wt[a] = e.oneWay ? 0 : w === undefined || !(w < 1) ? 1 : w > 0 ? w : 0;
+      if (wt[a] > 0 && wt[a] < 1) { (e.hP ??= [0, 0, 0]).fill(0); (e.hL ??= [0, 0, 0]).fill(0); }
+    }
     const M = body.M, c0 = body.c, v0 = body.v, w0 = body.w, I0 = body.I;
     // Each root's path for the tick, relative to her center in her frame as it starts: from where its rod's root is to where
     // her shell holds it now, so her skin's own motion (and last tick's leftover) is a motor between her and the arm.
@@ -229,12 +238,16 @@ export class RodCoupler {
       const t = (s + 1) / S;
       // A load on a two-way rod's root node (a grip on its first segment) is a load on her: the rod's own step skips that node.
       for (let a = 0; a < na; a++) {
-        const rod = list[a].rod, e = rod.ext;
-        if (list[a].oneWay || rod.failed || !(e[0] || e[1] || e[2])) continue;
+        const rod = list[a].rod, e = rod.ext, dw = ds * wt[a];
+        if (!(wt[a] > 0) || rod.failed || !(e[0] || e[1] || e[2])) continue;
         const rx = rod.x[0] - cc[0], ry = rod.x[1] - cc[1], rz = rod.x[2] - cc[2];
-        const lx = ds * (ry * e[2] - rz * e[1]), ly = ds * (rz * e[0] - rx * e[2]), lz = ds * (rx * e[1] - ry * e[0]);
-        for (let i = 0; i < 3; i++) { P[i] += ds * e[i]; out.impulseP[i] += ds * e[i]; }
+        const lx = dw * (ry * e[2] - rz * e[1]), ly = dw * (rz * e[0] - rx * e[2]), lz = dw * (rx * e[1] - ry * e[0]);
+        for (let i = 0; i < 3; i++) { P[i] += dw * e[i]; out.impulseP[i] += dw * e[i]; }
         L[0] += lx; L[1] += ly; L[2] += lz; out.impulseL[0] += lx; out.impulseL[1] += ly; out.impulseL[2] += lz;
+        if (wt[a] < 1) {
+          const f = (1 - wt[a]) / wt[a], hP = list[a].hP, hL = list[a].hL;
+          for (let i = 0; i < 3; i++) { hP[i] += f * dw * e[i]; hL[i] += f * (i === 0 ? lx : i === 1 ? ly : lz); }
+        }
       }
       // Her free flight through the substep: spin from her momentum and the inertia she has now, so she turns as a body does.
       turnInertia(dq, I0, Is, T); inv3(Is, Iis);
@@ -260,9 +273,11 @@ export class RodCoupler {
           rod.rootJacobian(cp[0], cp[1], cp[2]);
           rod.rootBlock();
           if (!finite6(rod.rb) || !Number.isFinite(rod.K[0] + rod.K[7] + rod.K[14] + rod.K[21] + rod.K[28] + rod.K[35])) { rod.failed = true; continue; }
-          if (list[a].oneWay) continue;
-          for (let i = 0; i < 36; i++) Ab[i] += rod.K[i];
-          for (let i = 0; i < 6; i++) rb[i] += rod.rb[i];
+          const w = wt[a];
+          if (!(w > 0)) continue;
+          // The same share of its inertia and its residual, so her step is still what the applied push moves her by.
+          for (let i = 0; i < 36; i++) Ab[i] += w * rod.K[i];
+          for (let i = 0; i < 6; i++) rb[i] += w * rod.rb[i];
           reach = Math.min(reach, 0.5 * rod.ll[0]);
         }
         chol6(Ab, 0);
@@ -271,7 +286,7 @@ export class RodCoupler {
         let amin = 1, short = false;
         for (let a = 0; a < na; a++) {
           const rod = list[a].rod;
-          if (rod.failed || list[a].oneWay) continue;
+          if (rod.failed || !(wt[a] > 0)) continue;
           rod.backsolve(dy);
           const al = rod.stepLimit();
           if (al < 1) short = true;
@@ -286,11 +301,15 @@ export class RodCoupler {
         sum.fill(0);
         for (let a = 0; a < na; a++) {
           const rod = list[a].rod;
-          if (rod.failed || list[a].oneWay) continue;
+          if (rod.failed || !(wt[a] > 0)) continue;
           rod.apply(alpha);
           out.alphaMin = Math.min(out.alphaMin, alpha);
           if (!finite6(rod.gl)) { rod.failed = true; continue; }
-          for (let i = 0; i < 6; i++) sum[i] += rod.gl[i];
+          for (let i = 0; i < 6; i++) sum[i] += wt[a] * rod.gl[i];
+          if (wt[a] < 1) {
+            const f = (1 - wt[a]) / ds, hP = list[a].hP, hL = list[a].hL;
+            for (let i = 0; i < 3; i++) { hP[i] += f * rod.gl[i]; hL[i] += f * rod.gl[3 + i]; }
+          }
         }
         // Her step is what the applied multipliers push her by, and her momentum takes exactly that impulse; a held patch's
         // spring takes its share of the step to the world.
@@ -313,7 +332,7 @@ export class RodCoupler {
         // A one-way rod answers the step she actually took (the two-way rods' scale of the one solved for), not the full one.
         for (let a = 0; a < na; a++) {
           const rod = list[a].rod;
-          if (rod.failed || !list[a].oneWay) continue;
+          if (rod.failed || wt[a] > 0) continue;
           rod.backsolve(hy);
           const al = rod.stepLimit();
           if (al < 1) short = true;

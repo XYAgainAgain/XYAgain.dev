@@ -243,6 +243,36 @@ async function pile(ctx, { curl = 2, hold = 5, rest = 6 } = {}) {
   return { curl, ...w, passed: bodyOk(w) };
 }
 
+/* Point p moved out along the distance field's gradient until it is r clear, in a few steps; whether it ends clear. */
+function clearOf(sdf, p, r) {
+  const n = [0, 0, 0];
+  sdf.unfocus?.();
+  for (let i = 0; i < 4; i++) {
+    const d = sdf.distance(p[0], p[1], p[2], n);
+    if (!(d < r) || !Number.isFinite(d)) return true;
+    p[0] += n[0] * (r - d); p[1] += n[1] * (r - d); p[2] += n[2] * (r - d);
+  }
+  return !(sdf.distance(p[0], p[1], p[2], n) < r);
+}
+
+/* A throw at one arm on rockwork: a launch point r clear of the furniture and a clear straight run from it to the point
+   along the arm, trying a few points along it; null when none places. */
+function placeThrow(sdf, body, along, fromOf, r) {
+  const n = [0, 0, 0];
+  for (const f of [along, along - 0.15, along + 0.15, along - 0.3]) {
+    const at = Math.round(Math.max(0.1, Math.min(0.95, f)) * (body.n - 1)), p = body.X.slice(at * 3, at * 3 + 3), from = fromOf(p);
+    if (!clearOf(sdf, from, r)) continue;
+    const ax = p[0] - from[0], ay = p[1] - from[1], az = p[2] - from[2], L = Math.hypot(ax, ay, az), end = 1 - (r + 0.02) / Math.max(L, 1e-9);
+    let open = L > 1e-6;
+    for (let k = 1; open && k <= 8 && k / 8 <= end; k++) open = !(sdf.distance(from[0] + ax * k / 8, from[1] + ay * k / 8, from[2] + az * k / 8, n) < r * 0.9);
+    if (open) return { p, from, aim: [ax / L, ay / L, az / L] };
+  }
+  return null;
+}
+
+// A toy's enclosing radius: a box's half-diagonal, a capsule's half-length plus its radius.
+const enclosing = (t) => (t.kind === 'box' ? Math.hypot(t.size[0], t.size[1], t.size[2]) : t.kind === 'capsule' ? t.size[0] + t.size[1] : t.size[0]);
+
 /* The heaviest toy thrown at one arm after another, from in front and above a point along each as it lies: an arm should be
    shoved aside, never passed through. met counts ticks the solve found an arm inside the toy before pushing it out. */
 async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5 } = {}) {
@@ -269,18 +299,26 @@ async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5
   try {
     await simWait(loco, 1);
     for (let k = 0; k < throws; k++) {
-      const a = (1 + 3 * k) % n, body = arms.bodies[a], at = Math.round(along * (body.n - 1)), p = body.X.slice(at * 3, at * 3 + 3);
+      const a = (1 + 3 * k) % n, body = arms.bodies[a], at = Math.round(along * (body.n - 1));
       // From inside the tank, whatever wall the arm lies along.
       const room = big + 0.02, inside = (v, half) => Math.max(-half + room, Math.min(half - room, v));
-      const from = [inside(p[0] - dir[0] / dl * back, TANK.w / 2), Math.max(big + 0.01, p[1] - dir[1] / dl * back), inside(p[2] - dir[2] / dl * back, TANK.d / 2)];
+      const fromOf = (q) => [inside(q[0] - dir[0] / dl * back, TANK.w / 2), Math.max(big + 0.01, q[1] - dir[1] / dl * back), inside(q[2] - dir[2] / dl * back, TANK.d / 2)];
+      let from = fromOf(body.X.slice(at * 3, at * 3 + 3)), aim = dir, al = dl;
+      // On rockwork the arm often lies against rock: a toy launched inside it pops out or wedges for a grip to yank, and one
+      // pushed out sideways would miss the arm, so the throw re-aims at it or reports it couldn't be placed.
+      if (arms.knobs.smallFix && ctx.world === 'rockwork') {
+        const placed = placeThrow(arms.sdf, body, along, fromOf, enclosing(toy) + 0.01);
+        if (!placed) { o.unplaced = (o.unplaced ?? 0) + 1; o.throws.push({ arm: a, unplaced: true }); continue; }
+        ({ from, aim } = placed); al = 1;
+      }
       // A grip still on the toy would drag it back toward the arm after the teleport.
       for (let g = 0; g < n; g++) if (arms.episodes[g]?.h && arms.episodes[g].toy === toy) arms._end(g, false, 'rethrow');
       phys.teleport(toy, from[0], from[1], from[2], 0, 0, 0, 1);
       moved = true;
       phys.stopKinematic(toy); // a teleport keeps the last throw's rebound, so zero it (works on a dynamic body too)
       phys.wake(toy);
-      const J = speed / Math.max(1e-9, phys.inverseMass(toy)) / dl;
-      phys.impulseAt(toy, dir[0] * J, dir[1] * J, dir[2] * J, from[0], from[1], from[2]);
+      const J = speed / Math.max(1e-9, phys.inverseMass(toy)) / al;
+      phys.impulseAt(toy, aim[0] * J, aim[1] * J, aim[2] * J, from[0], from[1], from[2]);
       const one = { arm: a, met: 0, inToy: 0 };
       await until(loco, () => {
         const met = arms.pushPen[a * arms.loose.length + ti];

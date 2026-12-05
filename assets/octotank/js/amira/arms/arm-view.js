@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { VIEW_KNOBS, ArmTube, WebSector, newFrame, ringAtArc, tubeIndex, gridIndex, sectorName, webArmDepth } from './arm-view-core.js';
+import { blend, interpGeometry, interpMaterial, keepPrevious, InstancePrevious } from '../../tank/render-interp.js';
 
 /* Her arms as she looks: one smooth tube per body chain at its drawn girth, the sucker cups along its oral face, the
    web between neighboring arm bases, and for a rod arm its other chain (the intent, or a shadow rod) as a thin ghost.
@@ -17,7 +18,7 @@ function cupGeometry(sink) {
 }
 
 export class ArmView {
-  constructor(arms, mantle, scene, knobs = {}) {
+  constructor(arms, mantle, scene, knobs = {}, { interp = false } = {}) {
     this.arms = arms;
     this.mantle = mantle;
     this.scene = scene;
@@ -69,6 +70,15 @@ export class ArmView {
     this._capsules = false;
     this.ms = new Float32Array(WINDOW);
     this.msCount = 0;
+    this._interp = interp ? this._interpolate() : null;
+  }
+
+  /* Drawn as a blend of the last two ticks (render-interp.js); update() then takes 'shift' or 'snap'. */
+  _interpolate() {
+    for (const g of [this.tubeGeo, this.webGeo, this.ghostGeo]) if (g) interpGeometry(g);
+    for (const m of [this.skin, this.webSkin, this.ghostSkin]) interpMaterial(m);
+    for (const m of [this.tubeMesh, this.webMesh, this.ghostMesh]) if (m) m.userData.blend = blend;
+    return { cups: new InstancePrevious(this.cups), ghostLive: false, cupsLive: false, layouts: [] };
   }
 
   /* A rod arm's other chain drawn beside it, so the rod's lag and sag read at a glance. */
@@ -127,9 +137,10 @@ export class ArmView {
     return c;
   }
 
-  update() {
+  update(mode) {
     const t0 = performance.now();
-    const k = this.knobs, arms = this.arms.bodies, tubes = this.tubes, count = arms.length;
+    const k = this.knobs, arms = this.arms.bodies, tubes = this.tubes, count = arms.length, I = this._interp;
+    if (I && mode === 'shift') { keepPrevious(this.tubeGeo); if (this.webGeo) keepPrevious(this.webGeo); }
     const pos = this.tubeGeo.attributes.position.array, nor = this.tubeGeo.attributes.normal.array;
     const girth = Number.isFinite(k.girth) && k.girth > 0 ? k.girth : 1;
     const N = this.arms.rootsN, inw = this._in;
@@ -141,10 +152,15 @@ export class ArmView {
     }
     this.tubeGeo.attributes.position.needsUpdate = true;
     this.tubeGeo.attributes.normal.needsUpdate = true;
-    if (this.ghost) this._writeGhosts(girth);
-
-    if (this.cups.visible) this._writeCups();
-    if (!this.webMesh) { this.ms[this.msCount++ % WINDOW] = performance.now() - t0; return; }
+    // A piece hidden on the last tick has no previous state worth blending from.
+    if (this.ghost) this._writeGhosts(girth, I && !I.ghostLive ? 'snap' : mode);
+    if (this.cups.visible) this._writeCups(I && !I.cupsLive ? 'snap' : mode);
+    if (I) { I.ghostLive = this.ghost; I.cupsLive = this.cups.visible; }
+    if (!this.webMesh) {
+      if (I && mode === 'snap') keepPrevious(this.tubeGeo);
+      this.ms[this.msCount++ % WINDOW] = performance.now() - t0;
+      return;
+    }
 
     const wpos = this.webGeo.attributes.position.array, wnor = this.webGeo.attributes.normal.array, wv = this.webVerts;
     const o = this._webOpts, down = this.mantle.ring().down;
@@ -158,11 +174,13 @@ export class ArmView {
     }
     this.webGeo.attributes.position.needsUpdate = true;
     this.webGeo.attributes.normal.needsUpdate = true;
+    if (I && mode === 'snap') { keepPrevious(this.tubeGeo); keepPrevious(this.webGeo); }
 
     this.ms[this.msCount++ % WINDOW] = performance.now() - t0;
   }
 
-  _writeGhosts(girth) {
+  _writeGhosts(girth, mode) {
+    if (this._interp && mode === 'shift') keepPrevious(this.ghostGeo);
     const pos = this.ghostGeo.attributes.position.array, nor = this.ghostGeo.attributes.normal.array, N = this.arms.rootsN, inw = this._in;
     const g = girth * (this.knobs.ghostGirth > 0 ? this.knobs.ghostGirth : 0.45);
     for (let s = 0; s < this.ghostSlots.length; s++) {
@@ -172,6 +190,7 @@ export class ArmView {
     }
     this.ghostGeo.attributes.position.needsUpdate = true;
     this.ghostGeo.attributes.normal.needsUpdate = true;
+    if (this._interp && mode === 'snap') keepPrevious(this.ghostGeo);
   }
 
   /* The live drawn radii (a rod's collision radius is capped at the root), or with previewRoot set, carried onto a
@@ -193,7 +212,9 @@ export class ArmView {
     return k.webDeep * 1e6 + k.scallop * 1e3 + o.A + o.B * 3 + o.C * 7 + o.D * 11 + o.E * 13;
   }
 
-  _writeCups() {
+  _writeCups(mode) {
+    const I = this._interp;
+    if (I && mode === 'shift') I.cups.keep();
     const k = this.knobs, arms = this.arms, sk = arms.suckerKnobs, M = this.cups.instanceMatrix.array, f = this._f, off = this.cupOff;
     const ca = Math.cos(k.rowAngle), sa = Math.sin(k.rowAngle), cap = this.capacity;
     off[0] = 0;
@@ -217,6 +238,11 @@ export class ArmView {
     }
     this.cups.count = off[arms.arms.length];
     this.cups.instanceMatrix.needsUpdate = true;
+    if (!I) return;
+    // A re-laid arm (a fresh layout object) places its cups anew, so a blend would pair different cups.
+    let moved = mode === 'snap';
+    for (let a = 0; a < arms.layouts.length; a++) { moved ||= arms.layouts[a] !== I.layouts[a]; I.layouts[a] = arms.layouts[a]; }
+    if (moved) I.cups.keep();
   }
 
   /* Mean and 95th percentile of update() in ms over the last WINDOW drawn frames. */

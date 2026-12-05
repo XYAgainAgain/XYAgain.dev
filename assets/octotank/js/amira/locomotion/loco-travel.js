@@ -161,16 +161,19 @@ export class Travel {
     return true;
   }
 
-  /* A trip Wander just set out on: priced by mode, the urgency set, and a hop readied if it wins. Returns the choice. */
+  /* A trip Wander just set out on: priced by mode, the urgency set, and a hop or a swim readied if it wins. Returns the choice. */
   go(d, cross) {
-    const L = this.loco, k = this.knobs, c = L.c, p = d.point, jet = L.jetMode, e = this.energy.value;
+    const L = this.loco, k = this.knobs, c = L.c, p = d.point, jet = L.jetMode, e = this.energy.value, sw = L.swimMode?.on && !cross ? L.swimMode : null;
     const flat = Math.hypot(p[0] - c[0], p[2] - c[2]), rise = Math.max(0, p[1] - 0.05);
-    const can = this.calm ? 'calm' : this.canHop();
-    const price = priceTrip({ flat, rise, cross, energy: e, debt: jet?.debt.debt ?? 0, jet: can }, { speedCalm: L.knobs.speedCalm, speedHurried: L.knobs.speedHurried, jetMeters: jet?.k.jetMeters ?? 3 }, k);
+    const panel = this.wander.panelX == null ? null : { x: this.wander.panelX, t: this.wander.panelT };
+    let can = this.calm ? 'calm' : this.canHop();
+    // A hop whose launch meets rock straight away is refused, so the swim or the crawl takes the trip.
+    if (sw && can === true && sw.hopBlocked(hopSpot(p, TANK, k, [0, 0, 0], panel))) can = 'blocked';
+    const swim = sw ? sw.offer(d, e) : null;
+    const price = priceTrip({ flat, rise, cross, energy: e, debt: jet?.debt.debt ?? 0, jet: can, swim }, { speedCalm: L.knobs.speedCalm, speedHurried: L.knobs.speedHurried, jetMeters: jet?.k.jetMeters ?? 3 }, k);
     const pick = price.modes[price.best];
     d.urgency = clamp(pick.urgency, 0, 1);
     let mode = price.best, label = pick.label;
-    const panel = this.wander.panelX == null ? null : { x: this.wander.panelX, t: this.wander.panelT };
     // A landing her body can't fit beside the rock is crawled instead.
     const spot = mode === 'hop' ? hopSpot(p, TANK, k, [0, 0, 0], panel) : null;
     if (spot && !clearOfRock(L.arms.phys, spot, this._reach ??= bodyReach(L.mantle))) {
@@ -181,12 +184,18 @@ export class Travel {
       const aim = [0, 0, 0];
       hopAim(c, p, L.mantle.knobs.damping, TANK, k, aim, panel);
       this.pending = { d, aim, meters: Math.hypot(aim[0] - c[0], aim[1] - c[1], aim[2] - c[2]), spot, crawl: price.modes.crawl };
-    } else if (price.modes.hop.why) this.refusals[price.modes.hop.why] = (this.refusals[price.modes.hop.why] ?? 0) + 1;
+    } else if (mode === 'swim') this.pending = { d, swim: swim.plan, speed: swim.speed, crawl: price.modes.crawl };
+    if (mode !== 'hop' && price.modes.hop.why) this.refusals[price.modes.hop.why] = (this.refusals[price.modes.hop.why] ?? 0) + 1;
     this.counts.trips++;
-    this.counts[mode === 'hop' ? 'hop' : label]++;
+    if (mode === 'swim') this.counts.swim = (this.counts.swim ?? 0) + 1;
+    else this.counts[mode === 'hop' ? 'hop' : label]++;
     if (cross) this.counts.far++;
     if (cross === 'tunnel') this.counts.tunnel = (this.counts.tunnel ?? 0) + 1;
     this.last = { mode, label, flat: +flat.toFixed(2), energy: +e.toFixed(2), crawl: +price.modes.crawl.cost.toFixed(1), hop: Number.isFinite(price.modes.hop.cost) ? +price.modes.hop.cost.toFixed(1) : price.modes.hop.why };
+    const sm = price.modes.swim;
+    if (sm) this.last.swim = Number.isFinite(sm.cost) ? +sm.cost.toFixed(1) : sm.why;
+    // A perch neither the swim nor the crawl can reach is no trip.
+    if (!price.modes[mode].ok) L.stop('no way there');
     return this.last;
   }
 
@@ -198,11 +207,19 @@ export class Travel {
     if (this.loco.desire !== h.d || !this.active) return;
     // A guided hop lands on the spot itself; with ?hop=0 it is the plain jet aimed short by her coast.
     const hop = this.loco.hopMode;
-    const r = hop?.on ? hop.start(h.spot, { speed: this.knobs.hopSpeed, reason: 'travel' })
-      : this.loco.jetMode.start({ to: h.aim, speed: this.knobs.hopSpeed, urgency: 1, reason: 'travel', meters: h.meters });
-    if (r === true) return;
+    const r = h.swim ? this.loco.swimMode.start(h.swim, { speed: h.speed, reason: 'travel', d: h.d, refused: (why) => this._refused(h, why) })
+      : hop?.on ? hop.start(h.spot, { speed: this.knobs.hopSpeed, reason: 'travel' })
+        : this.loco.jetMode.start({ to: h.aim, speed: this.knobs.hopSpeed, urgency: 1, reason: 'travel', meters: h.meters });
+    if (r !== true) this._refused(h, r);
+  }
+
+  /* A refused launch, at once or once a perch let go: crawled instead, or no trip where the crawl can't reach. */
+  _refused(h, r) {
     this.counts.refused++; this.refusals[r] = (this.refusals[r] ?? 0) + 1;
-    this.counts.hop--; this.counts[h.crawl.label]++;
+    if (h.swim) this.counts.swim--; else this.counts.hop--;
+    // A perch the crawl can't reach is no trip without the swim.
+    if (!h.crawl.ok) { this.loco.stop('no swim'); return; }
+    this.counts[h.crawl.label]++;
     h.d.urgency = h.crawl.urgency;
     if (this.last) { this.last.mode = 'crawl'; this.last.label = h.crawl.label; }
     if (this.wander.desire === h.d) this.wander.how = h.crawl.label;

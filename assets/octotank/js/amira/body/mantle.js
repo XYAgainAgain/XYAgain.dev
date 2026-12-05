@@ -1,6 +1,7 @@
 import { LAYERS } from '../../config.js';
 import { buildShell, rootPatches, uniqueEdges, restLengths, edgeStrain, signedVolume6, vertexNeighbors, domeWeights, BodyFieldFit, SHAPE_KNOBS, BREATH_KNOBS, breathPace, exhaleAt, breathWeights, vertexAreas, spinFor, inhaleShare, neutralizeAccel, spreadWrench } from './mantle-core.js';
 import { rigidState, addRigidVelocity, addRigidMomentum, newRigid } from '../arms/rod-coupler-core.js';
+import { ringFrame, ringOffsets, ringFit, ringPoint, ringMotion, turnError, anchorStep, undoImpulse, newFrame, movingSpring } from '../locomotion/stance-core.js';
 
 /* Her pressurized soft body: mantle, head, and arm crown in one shell. Vertex positions live in Jolt's heap and are
    read in place each frame; with mUpdatePosition off and the body at `origin`, a vertex's local position is world
@@ -49,6 +50,7 @@ export const LEVEL_PRESSURE = { 152: 250, 296: 200, 488: 200 };
 export const LEVEL_BREATH = { 152: 11000, 296: 7900, 488: 6100 };
 
 const DRIVES = ['pin', 'force', 'free'];
+const GAINS = ['kT', 'dT', 'kY', 'dY', 'kL', 'dL'];
 
 export class Mantle {
   constructor(phys, { n = 8, origin = [0, 0.3, 0], drive = 'pin', knobs = {} } = {}) {
@@ -96,6 +98,10 @@ export class Mantle {
     this.armAxis = new Float64Array(arms * 3);
     // A spring arm's target velocity: its damper works against motion relative to a moving target, not to the world.
     this.armVel = new Float64Array(arms * 3);
+    // Locomotion sets armFrame for one tick where armTarget is that arm's point in stance ({ P, kT, dT, kY, dY, kL, dL, holdN });
+    // with all eight set and untouched, the stance keeps the ring's shape in a frame fitted to her roots and holds her as a body.
+    this.armFrame = new Uint8Array(arms);
+    this.stance = null;
     this.breathHold = null;   // { exhale, depth, outflow? }: the breathing muscles held at a phase instead of cycling
     this._extra = new Float32Array(this.shell.count * 3);
     this._extraOn = false;
@@ -265,6 +271,7 @@ export class Mantle {
     // Implicit in the spring and the damper, so any gain is stable at the fixed step: v' = (v + dt·K·dx) / (1 + dt·D + dt²·K).
     const K = k.forceK, D = k.forceDamp, den = 1 + dt * D + dt * dt * K, lat = k.lateralDamp > 0 ? 1 + dt * k.lateralDamp + dt * dt * K : 0;
     const wetDrive = !pin && !this.wetOff && this.wetIdle && k.wetRest > 0 && (k.addedMass > 0 || k.addedSpin > 0);
+    const frame = !pin && this._stanceFrame(), sum = wetDrive || frame, mo = this._sMo, rc = this._sFr?.c;
     let jx = 0, jy = 0, jz = 0, lx = 0, ly = 0, lz = 0;
     for (let d = 0; d < this.driven.length; d++) {
       const i = this.driven[d], po = this.posAt + i * s, vo = this.velAt + i * s, arm = this.drivenArm[d], am = pin ? 2 : mode[arm];
@@ -288,6 +295,13 @@ export class Mantle {
         const capV = (Math.min(k.forceN, this.armCap[arm]) / this.patchMass[arm]) * dt;
         // With a moving target: v' = (v + dt·K·dx + dt·D·vt) / den.
         let ux = (H[vo] + dt * K * dx + wx) / den - H[vo], uy = (H[vo + 1] + dt * K * dy + wy) / den - H[vo + 1], uz = (H[vo + 2] + dt * K * dz + wz) / den - H[vo + 2];
+        if (frame) {
+          // The stance's spring runs in the ring's moving frame, at this vertex's own rigid velocity.
+          const v = mo.v, w = mo.w, rx = H[po] - rc[0], ry = H[po + 1] - rc[1], rz = H[po + 2] - rc[2];
+          ux = movingSpring(H[vo], v[0] + w[1] * rz - w[2] * ry, dx, K, D, dt) - H[vo];
+          uy = movingSpring(H[vo + 1], v[1] + w[2] * rx - w[0] * rz, dy, K, D, dt) - H[vo + 1];
+          uz = movingSpring(H[vo + 2], v[2] + w[0] * ry - w[1] * rx, dz, K, D, dt) - H[vo + 2];
+        }
         if (lat && am === 1) {
           // Across the arm's line the damper runs at lateralDamp: the same update with that denominator, minus its axial part.
           const ax = this.armAxis[arm * 3], ay = this.armAxis[arm * 3 + 1], az = this.armAxis[arm * 3 + 2];
@@ -303,7 +317,7 @@ export class Mantle {
         H[vo] += ux; H[vo + 1] += uy; H[vo + 2] += uz;
         const m = this.vertexMass[i] / dt;
         F[arm * 3] += ux * m; F[arm * 3 + 1] += uy * m; F[arm * 3 + 2] += uz * m;
-        if (wetDrive) {
+        if (sum) {
           const w = this.vertexMass[i], x = H[po], y = H[po + 1], z = H[po + 2];
           jx += w * ux; jy += w * uy; jz += w * uz;
           lx += w * (y * uz - z * uy); ly += w * (z * ux - x * uz); lz += w * (x * uy - y * ux);
@@ -311,7 +325,72 @@ export class Mantle {
       }
     }
     for (let r = 0; r < this.armForce.length; r++) this.armForce[r] = Math.hypot(F[r * 3], F[r * 3 + 1], F[r * 3 + 2]);
-    if (wetDrive && (jx || jy || jz || lx || ly || lz)) this._wetDrive(jx, jy, jz, lx, ly, lz);
+    if (frame) this._stanceHold(jx, jy, jz, lx, ly, lz, dt, wetDrive);
+    else if (wetDrive && (jx || jy || jz || lx || ly || lz)) this._wetDrive(jx, jy, jz, lx, ly, lz);
+  }
+
+  /* Forget everything the stance learned before (the last reliable up, any pending flags), so a scenario reset replays. */
+  stanceReset() { this._sUp = null; this.armFrame.fill(0); }
+
+  /* True when every arm is on 1 with armTarget still its stance point: each patch's error and damped velocity are then taken in
+     the frame fitted to her live roots. Otherwise the stance points stay world pins. Consumes armFrame. */
+  _stanceFrame() {
+    const st = this.stance, n = this.roots.length, T = this.armTarget, on = this.armFrame;
+    let all = this.drive === 'force' && !!st?.P;
+    for (let a = 0; a < n && all; a++) {
+      const A = a * 3;
+      all = this.armMode[a] === 1 && on[a] === 1 && T[A] === st.P[A] && T[A + 1] === st.P[A + 1] && T[A + 2] === st.P[A + 2];
+    }
+    on.fill(0);
+    if (!all) { this._sUp = null; return false; }
+    const H = this.J.HEAPF32, s = this.stride, o = this.origin, P = this.positions;
+    const Q = this._sQ ??= new Float64Array(n * 3), X = this._sX ??= new Float64Array(n * 3), V = this._sV ??= new Float64Array(n * 3);
+    for (let a = 0; a < n; a++) {
+      const i = this.roots[a], vo = this.velAt + i * s;
+      for (let c = 0; c < 3; c++) { Q[a * 3 + c] = st.P[a * 3 + c] - o[c]; X[a * 3 + c] = P[i * 3 + c]; V[a * 3 + c] = H[vo + c]; }
+    }
+    const f0 = ringFrame(Q, n, this._sF0 ??= newFrame()), O = ringOffsets(Q, n, f0, this._sO ??= new Float64Array(n * 3));
+    // A ring crushed flat keeps the last up it fitted, so the frame can't flip for a tick.
+    const fr = ringFit(X, n, O, this._sFr ??= newFrame(), this._sUp);
+    if (fr.ok) { this._sUp ??= [0, 0, 0]; this._sUp[0] = fr.u[0]; this._sUp[1] = fr.u[1]; this._sUp[2] = fr.u[2]; }
+    ringMotion(X, V, n, this._sMo ??= { v: [0, 0, 0], w: [0, 0, 0] });
+    const p = this._sP ??= [0, 0, 0], d = this._delta;
+    let rad = 0;
+    for (let a = 0; a < n; a++) {
+      const A = a * 3;
+      ringPoint(fr, O, a, p);
+      d[A] = p[0] - X[A]; d[A + 1] = p[1] - X[A + 1]; d[A + 2] = p[2] - X[A + 2];
+      rad += Math.hypot(O[A], O[A + 2]) / n;
+    }
+    this._sRad = rad;
+    return true;
+  }
+
+  /* The shape springs' push (J, and L about the local origin) is taken back as a rigid field, so they only keep the ring's shape;
+     then one rigid hold on the fitted frame moves her as a body. */
+  _stanceHold(jx, jy, jz, lx, ly, lz, dt, wet) {
+    const k = this.knobs, st = this.stance, r = this.rigidState(), o = this.origin, cx = r.c[0] - o[0], cy = r.c[1] - o[1], cz = r.c[2] - o[2];
+    const J = this._sJ ??= [0, 0, 0], L = this._sL ??= [0, 0, 0], dv = this._sDv ??= [0, 0, 0], dw = this._sDw ??= [0, 0, 0];
+    J[0] = jx; J[1] = jy; J[2] = jz;
+    L[0] = lx - (cy * jz - cz * jy); L[1] = ly - (cz * jx - cx * jz); L[2] = lz - (cx * jy - cy * jx);
+    undoImpulse(J, L, r.M, r.Ii, dv, dw);
+    this.addRigidVelocity(dv, dw, r.c);
+    const fr = this._sFr, f0 = this._sF0, s = this._sS ??= { c: [0, 0, 0], c0: [0, 0, 0], vr: [0, 0, 0], w: [0, 0, 0], off: [0, 0, 0], turn: { e: [0, 0, 0], cos: 1, tip: 1 }, M: 0, I: new Float64Array(9) };
+    const v = s.vr, w = s.w;
+    for (let i = 0; i < 3; i++) { s.c[i] = fr.c[i] + o[i]; s.c0[i] = f0.c[i] + o[i]; v[i] = r.v[i] + dv[i]; w[i] = r.w[i] + dw[i]; s.off[i] = r.c[i] - s.c[i]; }
+    const ax = s.c[0] - r.c[0], ay = s.c[1] - r.c[1], az = s.c[2] - r.c[2];
+    v[0] += w[1] * az - w[2] * ay; v[1] += w[2] * ax - w[0] * az; v[2] += w[0] * ay - w[1] * ax;
+    turnError(fr, f0, s.turn);
+    // _wetDrive's shares: resting, the hold moves her and the water she drags.
+    const sv = wet ? k.wetRest * Math.max(0, k.addedMass) / (1 + Math.max(0, k.addedMass)) : 0;
+    const sw = wet ? k.wetRest * Math.max(0, k.addedSpin) / (1 + Math.max(0, k.addedSpin)) : 0;
+    s.M = r.M / Math.max(1e-3, 1 - sv);
+    for (let i = 0; i < 9; i++) s.I[i] = r.I[i] / Math.max(1e-3, 1 - sw);
+    const g = this._sG ??= { kT: 0, dT: 0, kY: 0, dY: 0, kL: 0, dL: 0, capN: 0, capNm: 0 };
+    for (const key of GAINS) g[key] = Number.isFinite(st[key]) ? st[key] : 0;
+    g.capN = Number.isFinite(st.holdN) ? st.holdN : 0; g.capNm = g.capN * this._sRad;
+    const out = anchorStep(s, g, dt, this._sOut ??= { dv: [0, 0, 0], dw: [0, 0, 0] });
+    this.addRigidVelocity(out.dv, out.dw, s.c);
   }
 
   /* The springs' rigid push this tick (impulse J and L about the local origin) answered as her body plus the water she drags:
@@ -536,6 +615,8 @@ export class Mantle {
     const l = Math.hypot(axis[0], axis[1], axis[2]);
     if (!(l > 0) || !Number.isFinite(angle)) return;
     this._owed = false;
+    // Counts her explicit moves, so a reader of her pose can tell a jump from motion.
+    this.moved = (this.moved ?? 0) + 1;
     const ax = axis[0] / l, ay = axis[1] / l, az = axis[2] / l;
     const c = Math.cos(angle), sn = Math.sin(angle), t = 1 - c;
     const P = this.positions, w = this.vertexMass, m = [0, 0, 0];
@@ -554,6 +635,9 @@ export class Mantle {
     }
     this.sync();
   }
+
+  /* The force (N) each arm base pulled its patch with last tick, as x, y, z per arm; null before the first tick. */
+  get armForces() { return this._armF ?? null; }
 
   /* World position of a root vertex right now (the arms hang off these). */
   rootWorld(r, out) {

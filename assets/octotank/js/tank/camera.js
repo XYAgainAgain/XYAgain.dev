@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { TANK } from '../config.js';
 import { section } from '../diag/panel.js';
+import { drawnVertex, withDrawnShape } from './render-interp.js';
 
 export const CAMERA_KNOBS = {
   maxZoom: 24, sideLean: 30, verticalLean: 15, wideLean: 15, follow: true,
@@ -88,7 +89,7 @@ export class TankCamera {
     const { mesh, index, instanceId } = target;
     if (!mesh.parent || !mesh.geometry.attributes.position || index >= mesh.geometry.attributes.position.count) return null;
     mesh.updateWorldMatrix(true, false);
-    mesh.getVertexPosition(index, out);
+    drawnVertex(mesh, index, out);
     if (instanceId !== undefined) { mesh.getMatrixAt(instanceId, this.instance); out.applyMatrix4(this.instance); }
     return out.applyMatrix4(mesh.matrixWorld);
   }
@@ -141,11 +142,14 @@ export class TankCamera {
 
   depthAt(x, y) {
     this.planePoint(x, y, this.current.z);
-    for (const mesh of [...this.animals, ...this.scenery]) {
+    const hits = [];
+    for (const mesh of this.scenery) { mesh.updateWorldMatrix(true, false); this.ray.intersectObject(mesh, false, hits); }
+    // An animal is cast as drawn, blended between ticks, with its bounds taken from that shape.
+    for (const mesh of this.animals) {
       mesh.updateWorldMatrix(true, false);
-      if (this.animals.includes(mesh)) mesh.geometry.computeBoundingSphere();
+      withDrawnShape(mesh, () => { mesh.geometry.computeBoundingSphere(); this.ray.intersectObject(mesh, false, hits); });
     }
-    const hit = this.ray.intersectObjects([...this.animals, ...this.scenery], false).find((h) => h.object.visible);
+    const hit = hits.sort((a, b) => a.distance - b.distance).find((h) => h.object.visible);
     return hit ? clamp(hit.point.z, -TANK.d / 2, TANK.d / 2) : this.current.z;
   }
 
@@ -217,7 +221,7 @@ export class TankCamera {
       mesh.updateWorldMatrix(true, false);
       const count = mesh.geometry.attributes.position.count;
       for (let index = 0; index < count; index++) {
-        mesh.getVertexPosition(index, this.point).applyMatrix4(mesh.matrixWorld);
+        drawnVertex(mesh, index, this.point).applyMatrix4(mesh.matrixWorld);
         for (let path = 0; path < (this.optics?.paths(this.camera) ?? 1); path++) {
           const point = this.optics ? this.optics.project(this.point, this.camera, this.projected, path) : this.projected.copy(this.point);
           if (!point) continue;

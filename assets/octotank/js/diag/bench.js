@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { withDrawnShape } from '../tank/render-interp.js';
 import { sphereMesh, uniqueEdges, restLengths, buildShell, signedVolume6, SHELL_LEVELS, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
 import { Arm, mulberry32 } from '../amira/arms/arm-core.js';
 import { TANK } from '../config.js';
@@ -255,9 +256,9 @@ export class Bench {
       if (e.button !== 0 || !e.isPrimary) return;
       toNdc(e);
       ray.setFromCamera(ndc, camera);
-      // The puck's bounds were taken where it spawned.
-      mesh.geometry.computeBoundingSphere();
-      if (!ray.intersectObject(mesh, false).length) return;
+      // The puck's bounds were taken where it spawned; the hit is tested on the shape as drawn, between two ticks.
+      const pressed = withDrawnShape(mesh, () => { mesh.geometry.computeBoundingSphere(); return ray.intersectObject(mesh, false).length > 0; });
+      if (!pressed) return;
       // Ahead of the camera's own handlers, so a touch on the puck never pans or zooms.
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);

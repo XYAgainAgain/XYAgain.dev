@@ -17,7 +17,7 @@ export function attachDebug(ctx) {
     setIterations: (n) => mantle.setIterations(n),
     setDrive: (mode) => mantle.setDrive(mode),
     health: () => mantle.health(),
-    tip: (angle, axis) => mantle.tip(angle, axis),
+    tip: (angle, axis) => { mantle.tip(angle, axis); arms?.handReset(); },
     up: () => mantle.up(),
     // What a sucker tastes on toy i, so food, spoiled, slick, and noxious (with a severity in (0, 1]) can be tried without new art.
     taste: (i, taste = 'toy', severity) => {

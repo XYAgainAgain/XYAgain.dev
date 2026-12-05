@@ -242,6 +242,38 @@ export class BodyParts {
     this._shown = this.open;
   }
 
+  /* Draws each part between the last two ticks' poses. mesh.matrix keeps the tick's pose, which the jet and the eyes read,
+     and only matrixWorld takes the blend. */
+  interpolate() {
+    const pose = () => ({ p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() });
+    this._drawn = [...this.parts.map((p) => p.mesh), ...this.eyes.map((e) => e.pupil)].map((mesh) => {
+      mesh.matrixWorldAutoUpdate = false;
+      mesh.matrixWorld.copy(mesh.matrix);
+      return { mesh, prev: pose(), cur: pose() };
+    });
+    this._blendPose = pose();
+    this.capture(true);
+  }
+
+  /* After update(): the tick's poses become the latest, and with snap the previous too. Each matrix is a rotation times
+     a per-axis scale (the squish, the siphon's flare), so it decomposes without shear. */
+  capture(snap) {
+    for (const { mesh, prev, cur } of this._drawn ?? []) {
+      if (!snap) { prev.p.copy(cur.p); prev.q.copy(cur.q); prev.s.copy(cur.s); }
+      mesh.matrix.decompose(cur.p, cur.q, cur.s);
+      if (snap) { prev.p.copy(cur.p); prev.q.copy(cur.q); prev.s.copy(cur.s); }
+    }
+  }
+
+  /* Slerped, so a big turn in one tick (the siphon swinging onto a jet) keeps the part's size through it. */
+  draw(t) {
+    const b = this._blendPose;
+    for (const { mesh, prev, cur } of this._drawn ?? []) {
+      b.p.lerpVectors(prev.p, cur.p, t); b.q.slerpQuaternions(prev.q, cur.q, t); b.s.lerpVectors(prev.s, cur.s, t);
+      mesh.matrixWorld.compose(b.p, b.q, b.s);
+    }
+  }
+
   /* Point the funnel's mouth along a world direction (the jet's outflow) until called with null, when it swings again. */
   aimSiphon(dir) {
     this._aim = dir && Number.isFinite(dir[0] + dir[1] + dir[2]) && Math.hypot(dir[0], dir[1], dir[2]) > 1e-6 ? [dir[0], dir[1], dir[2]] : null;

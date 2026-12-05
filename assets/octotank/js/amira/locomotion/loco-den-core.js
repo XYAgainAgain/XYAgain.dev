@@ -24,6 +24,7 @@ export const DEN_KNOBS = {
   exitDist: 1.4,         // radii she glides toward where she's going, her center past the rim's crest at 1.3
   exitClear: 0.06,       // m kept between her center and the furniture or glass along the glide: her resting radius
   exitMin: 0.7,          // radii of clear glide below which she climbs out by crawling; short of it, her center is still low on the bowl's wall
+  bedMax: 0.15,          // m her centroid may sit over the bed and still dig: loco-perch.js's floor line, perchMinY × 0.75
 };
 
 /* How much of a glide of length dist stays free, sampled every `step` along it: free(s) says whether she may be s along. */

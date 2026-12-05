@@ -18,6 +18,10 @@ export const RIGHT_KNOBS = {
   rightStill: 1.5,        // s lying still the right way up, leaning on something, before the reflex lets her be
   rightMax: 12,           // s the reflex tries at most before it rests
   rightRest: 4,           // s it rests after giving up
+  rightFix: true,         // judge by world up and her body axis, with something under her back; false is the support-normal latch
+  rightRise: 0.3,         // /s her up's y climbing faster than this over rightAfter means she is rolling back unaided
+  rightLetGo: 0.1,        // s between the holds she lets go on the side she rolls away from; those toward the roll stay
+  rightFade: 0.4,         // s over which the arms' pull eases off after the reflex ends
 };
 
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -48,6 +52,75 @@ export function flipped(was, dot, upY, near, hang, lying, k = RIGHT_KNOBS, cling
   if (was) return lying || dot < k.rightDone;
   return near && (dot < -k.rightDot || (!hang && upY < -k.rightDot));
 }
+
+/* The unit normal out of her crown ring's top side, from the roots' positions in P (flat xyz). */
+export function ringUp(P, roots, out = [0, 1, 0]) {
+  const m = roots.length;
+  let cx = 0, cy = 0, cz = 0, x = 0, y = 0, z = 0;
+  for (const i of roots) { cx += P[i * 3]; cy += P[i * 3 + 1]; cz += P[i * 3 + 2]; }
+  cx /= m; cy /= m; cz /= m;
+  for (let k = 0; k < m; k++) {
+    const a = roots[k] * 3, b = roots[(k + 1) % m] * 3;
+    const ax = P[a] - cx, ay = P[a + 1] - cy, az = P[a + 2] - cz, bx = P[b] - cx, by = P[b + 1] - cy, bz = P[b + 2] - cz;
+    x -= ay * bz - az * by; y -= az * bx - ax * bz; z -= ax * by - ay * bx;
+  }
+  const l = Math.hypot(x, y, z);
+  if (l > 1e-12) { out[0] = x / l; out[1] = y / l; out[2] = z / l; }
+  return out;
+}
+
+/* Her whole shell's best-fit rotation from rest R to live P (n vertices), updating the unit quaternion q [x, y, z, w] in
+   place from its last value (Müller et al. 2016). A crumpling crown ring swings its normal; this barely moves. */
+export function fitRotation(P, R, n, q, iters = 8) {
+  let px = 0, py = 0, pz = 0, rx = 0, ry = 0, rz = 0;
+  for (let i = 0; i < n * 3; i += 3) { px += P[i]; py += P[i + 1]; pz += P[i + 2]; rx += R[i]; ry += R[i + 1]; rz += R[i + 2]; }
+  px /= n; py /= n; pz /= n; rx /= n; ry /= n; rz /= n;
+  // A[r][c] = Σ (live − its centroid)[r] (rest − its centroid)[c], row-major.
+  const A = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < n * 3; i += 3) {
+    const a = P[i] - px, b = P[i + 1] - py, c = P[i + 2] - pz, d = R[i] - rx, e = R[i + 1] - ry, f = R[i + 2] - rz;
+    A[0] += a * d; A[1] += a * e; A[2] += a * f; A[3] += b * d; A[4] += b * e; A[5] += b * f; A[6] += c * d; A[7] += c * e; A[8] += c * f;
+  }
+  for (let it = 0; it < iters; it++) {
+    const [x, y, z, w] = q;
+    const M = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+      2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+      2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+    let ox = 0, oy = 0, oz = 0, s = 0;
+    for (let j = 0; j < 3; j++) {
+      const r0 = M[j], r1 = M[3 + j], r2 = M[6 + j], a0 = A[j], a1 = A[3 + j], a2 = A[6 + j];
+      ox += r1 * a2 - r2 * a1; oy += r2 * a0 - r0 * a2; oz += r0 * a1 - r1 * a0; s += r0 * a0 + r1 * a1 + r2 * a2;
+    }
+    const inv = 1 / (Math.abs(s) + 1e-9);
+    ox *= inv; oy *= inv; oz *= inv;
+    const ang = Math.hypot(ox, oy, oz);
+    if (!(ang > 1e-9)) break;
+    const h = Math.sin(ang / 2) / ang, dx = ox * h, dy = oy * h, dz = oz * h, dw = Math.cos(ang / 2);
+    const nx = dw * x + dx * w + dy * z - dz * y, ny = dw * y - dx * z + dy * w + dz * x, nz = dw * z + dx * y - dy * x + dz * w, nw = dw * w - dx * x - dy * y - dz * z;
+    const l = Math.hypot(nx, ny, nz, nw);
+    q[0] = nx / l; q[1] = ny / l; q[2] = nz / l; q[3] = nw / l;
+  }
+  return q;
+}
+
+/* v turned by the unit quaternion q [x, y, z, w]. */
+export function quatApply(q, v, out = [0, 0, 0]) {
+  const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  out[0] = v[0] + w * tx + y * tz - z * ty; out[1] = v[1] + w * ty + z * tx - x * tz; out[2] = v[2] + w * tz + x * ty - y * tx;
+  return out;
+}
+
+/* The latch judged by world up. It starts and waits through rightAfter only on her back with something under her back
+   (`back`), and once it has taken over (`phase` 'right') holds until she is up past rightDone. */
+export function backLatch(phase, upY, near, back, hang, k = RIGHT_KNOBS, cling = false) {
+  if (!Number.isFinite(upY) || cling || upY >= k.rightDone) return false;
+  if (phase === 'right') return true;
+  if (!near || hang || !(upY < -k.rightDot)) return false;
+  return !!back;
+}
+
+/* Whether her up's y, going y0 → y1 over span s, climbs fast enough that she is rolling back over by herself. */
+export function rollingUp(y0, y1, span, k = RIGHT_KNOBS) { return span > 0 && (y1 - y0) / span > k.rightRise; }
 
 /* Turns a toward b by the share t of the arc between them, about axis (both unit, across it). A normalized sum would
    cancel and flip when they oppose; `arc` ([angle]) keeps the angle unwrapped tick to tick, so the turn never jumps. */

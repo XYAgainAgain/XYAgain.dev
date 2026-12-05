@@ -72,7 +72,15 @@ export class Den {
     this.state = 'wait';
     const jetting = !!this.jet && this.jet.phase !== 'off';
     if (L.desire || L.hold || !L._live || jetting || !(this.mantle.up(this._u)[1] > 0.9) || L.settleT < L.knobs.stanceSettle) return;
+    if (this.arms.knobs?.smallFix && (L.perchMode?.active || !this._onBed())) return;
     this._start();
+  }
+
+  /* Her centroid low over the bed, and over open sand or within reuse range of a den dug on it, as _start reuses one. */
+  _onBed() {
+    const c = this.mantle.centroid(this._c), f = this.field, r = this.knobs.radius / 2;
+    if (!(c[1] - f.sample(c[0], c[2]) < this.knobs.bedMax)) return false;
+    return onBed(f, c[0], c[2]) || this.dens.some((d) => Math.hypot(d[0] - c[0], d[1] - c[2]) <= r && onBed(f, d[0], d[1]));
   }
 
   _start() {

@@ -173,7 +173,7 @@ export class RodDiag {
     add({ key: 'u', name: 'Current', label: () => (k.current ? 'Current: on' : 'Current: off'), run: () => { k.current = !k.current; }, disabled: !on });
     add({ key: '9', name: 'Aim through the rod', label: () => (k.aim ? 'Aim: through the rod' : 'Aim: as posed'), run: () => { k.aim = !k.aim; }, disabled: !on || holdLocked || A.shadow });
     add({ key: 'x', name: 'Reset the rod', label: () => (this.slots.length > 1 ? 'Reset the rods' : 'Reset the rod'), run: () => this.reset(), disabled: !on });
-    add({ key: '8', name: 'Shared solve', label: () => (A.coupling ? 'Shared solve: on' : 'Shared solve: off'), run: () => { A.coupling = !A.coupling; }, disabled: !A.canCouple });
+    add({ key: '8', name: 'Shared solve', label: () => (A.coupling ? 'Shared solve: on' : 'Shared solve: off'), run: () => { A.coupling = !A.coupling; if (!A.coupling) A.handReset(); }, disabled: !A.canCouple });
     if (A.canCouple) this._coupledControls(add);
     if (!on) return;
     const sci = (v) => v.toExponential(1).replace('e+', 'e');
@@ -241,6 +241,8 @@ export class RodDiag {
   _coupledControls(add) {
     const k = this.arms.rodKnobs;
     add({ type: 'range', name: 'Carry turn', values: [0, 0.04, 0.08, 0.15, 0.3], get: () => k.coupleTurn, set: (v) => { k.coupleTurn = v; }, label: () => `Carry turn ${k.coupleTurn > 0 ? `${(k.coupleTurn * 180 / Math.PI).toFixed(1)}° a tick` : 'unbounded'}` });
+    add({ type: 'range', name: 'Hand back over', values: [0, 0.05, 0.1, 0.15, 0.25, 0.4], get: () => k.handRamp, set: (v) => { k.handRamp = v; }, label: () => `Hand back over ${k.handRamp > 0 ? `${k.handRamp} s` : 'one tick'}` });
+    add({ type: 'range', name: 'Ramp loads over', values: [0, 0.01, 0.02, 0.03, 0.05], get: () => k.handOver, set: (v) => { k.handOver = v; }, label: () => `Ramp loads over ${k.handOver > 0 ? `${Math.round(k.handOver * 100)} cm/s a tick` : 'any'}` });
     add({ type: 'range', name: 'Shared extra iterations', values: [0, 1, 2, 3], get: () => k.coupleExtra, set: (v) => { k.coupleExtra = v; }, label: () => `Shared extra iterations ${k.coupleExtra}` });
     add({ name: 'Stroke bracing', label: () => (k.looseStroke ? 'Stroke: loose' : 'Stroke: braced'), run: () => { k.looseStroke = !k.looseStroke; } });
   }

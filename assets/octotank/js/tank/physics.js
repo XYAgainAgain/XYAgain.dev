@@ -1,4 +1,5 @@
 import { LAYERS, FIXED_DT, MAX_SUBSTEPS, GRAVITY } from '../config.js';
+import { tickAlpha } from './render-interp-core.js';
 
 /* The Jolt world: layers, the fixed step, body bookkeeping, and the destroy discipline. Everything newed
    from Jolt is destroyed here; the frame loop allocates nothing (the temps below are reused). */
@@ -104,6 +105,9 @@ export class Physics {
   }
 
   get time() { return this.stepTotal * FIXED_DT; }
+
+  /* How far the leftover frame time has run toward the next tick, 0–1. */
+  get alpha() { return tickAlpha(this.acc, FIXED_DT); }
 
   /* Jolt's Step alone; `js` is the same summary for the JS work that feeds each step, water included, and `water` that
      part alone. */

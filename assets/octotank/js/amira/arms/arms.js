@@ -8,6 +8,9 @@ import { RodCoupler } from './rod-coupler-core.js';
 import { LOCO_KNOBS } from '../locomotion/locomotion-core.js';
 import { CLIMB_KNOBS } from '../locomotion/loco-climb-core.js';
 import { makeTrail, makeSpread, makeTuck } from './arm-plant-core.js';
+import { makeStream, makeFlat } from './arm-plant-core.js';
+import { makeWrap } from './arm-wrap-core.js';
+import { makeGesture } from './arm-gesture-core.js';
 import { SUCKER_KNOBS, layoutSuckers, SuckerBank, tasteRule, tasteGrip, tasteRecoils, sampleHold, tasteSalience, isDiscovery, TASK_GOALS, Familiarity, SEAL_NONE, SEAL_WORK, SEAL_HARD, toFrame, spanStretch, worstStretch } from './sucker-core.js';
 import { ArmRecords } from './arm-records.js';
 import { ArmCrowd } from './arm-crowd.js';
@@ -36,6 +39,8 @@ export const ARM_KNOBS = {
   gripSkip: 2,           // segments either side of a grip's that may lie into the toy it holds
   gripTau: 0.1,          // s the proxy smooths the grip point over, so the toy follows the arm and not its contact jitter
   toyBodyClear: 0.008,   // m a held toy's proxy keeps it off her skin, past the skin vertices' 4 mm radius; under 0, off
+  keepOutStep: 0.01,     // m a tick a grip's proxy closes on its cleared spot at most, past the grip smoothing's step, so a wedged toy isn't yanked out at m/s
+  smallFix: true,        // false (?smallfix=0): the keep-out uncapped, a thrown toy launched where it lands, the climb's fall watched from any wall hold, any perch spot picked, a den dug on rock
   minGrip: 0.05,         // N of sealed force under which a grip has nothing left holding it
   lostGrace: 0.3,        // s an arm's interest survives without touching the thing, or a grip without a seal
   fetchBeat: 0.25,       // s between food sealing on and the fetch starting
@@ -91,9 +96,11 @@ export class Arms {
     this.joined = new Uint8Array(count);              // per slot, stepped in the shared solve this tick
     this.oneWay = new Uint8Array(count);              // and of those, carried by her spring without pushing back
     this.carried = new Uint8Array(count);             // set by her locomotion each tick: an arm whose stroke carries it, as a driven patch would
+    this.handW = new Float64Array(count).fill(1);     // per slot, the share of a joined rod's root push she takes (rodKnobs.handRamp)
+    this.handBank = new Float64Array(6 * count);      // per slot, the impulse and turn about the world origin a ramp held back and owes her
     this.travelling = false;                          // set by her locomotion each tick: she has somewhere to go, so her arms grip the floor
     this._joinList = [];
-    this._joinEntry = this.arms.map(() => ({ rod: null, p: null, q: null, oneWay: false }));
+    this._joinEntry = this.arms.map(() => ({ rod: null, p: null, q: null, oneWay: false, w: 1 }));
     // The water's velocity at a point, for the rods' drag: set once the tank's currents exist.
     this.ambient = null;
     this.rodMs = new Float32Array(WINDOW);
@@ -468,11 +475,14 @@ export class Arms {
         this.holdDelta[a].set(arm.rest);
         // Seals turned off let go before the solve, not after it.
         if (!this.rodKnobs.seals && rod.rod.nSeals) this._dropSeals(a);
-        if (rod.prepare(dt, ambient, join)) {
+        const joins = rod.prepare(dt, ambient, join);
+        // A rod laid out afresh holds no load: what was owed for it goes with the old pose.
+        if (rod._fresh) this._handClear(a);
+        if (joins) {
           // A patch her spring drives carries its arm and takes nothing back: that spring is already her push and hold. So does
           // an arm her stroke carries between holds, or its swing for the next one shoves her into the wall she climbs.
-          const e = this._joinEntry[a], one = m.drive === 'force' && (m.armMode[a] !== 0 || this.carried[a] === 1);
-          e.rod = rod.rod; e.p = arm.frame.p; e.q = rod._q; e.oneWay = one;
+          const e = this._joinEntry[a], one = m.drive === 'force' && (m.armMode[a] !== 0 || this.carried[a] === 1), w = this._hand(a, one, dt, rod.rod.rootForce, rigid.M);
+          e.rod = rod.rod; e.p = arm.frame.p; e.q = rod._q; e.oneWay = w <= 0; e.w = w;
           list.push(e);
           this.joined[a] = 1; this.oneWay[a] = one ? 1 : 0;
         } else rod.commit();
@@ -490,6 +500,7 @@ export class Arms {
       if (m.addRigidVelocity(out.dv, out.dw, rigid.c)) {
         const sm = rigid.M / wet.M, ss = wet === rigid ? 1 : 1 / (1 + Math.max(0, m.knobs.addedSpin)), dP = this._dP ??= [0, 0, 0], dL = this._dL ??= [0, 0, 0];
         for (let i = 0; i < 3; i++) { dP[i] = out.dP[i] * sm; dL[i] = out.dL[i] * ss; }
+        if (this._bank(list, dt, sm, ss, rigid.c)) for (let i = 0; i < 6; i++) (i < 3 ? dP : dL)[i % 3] += this._rel[i];
         m.owe(dP, dL);
       }
       for (let a = 0; a < arms.length; a++) if (this.joined[a]) this.rods[a].commit();
@@ -741,6 +752,24 @@ export class Arms {
 
   /* Arm i curls in under her and stays there. */
   tuck(i, curl) { return this._goal(this.slotOf(i), makeTuck(curl)); }
+
+  /* Arm i streams behind a mantle-first jet, or trails back and out in the head-first swim, along the wake in src, which
+     its owner refreshes every tick (arm-plant-core.js). */
+  stream(i, src) { const g = makeStream(src); return !!g && this._goal(this.slotOf(i), g); }
+
+  flat(i, src) { const g = makeFlat(src); return !!g && this._goal(this.slotOf(i), g); }
+
+  /* Arm i wraps the feature along path { pts, nrm, count } (loco-perch-core.js wrapPath), suckers in. */
+  wrap(i, path) {
+    const s = this.slotOf(i), arm = this.arms[s], g = arm && makeWrap(arm, path);
+    if (!g || !this._goal(s, g)) return false;
+    // A wrap starts at its programmed length, without stretch drag relax gave the arm's last hold.
+    if (!this.rodKnobs.relaxWraps && arm.relaxGoal) { arm.relaxGoal.fill(0); arm.relaxOn = false; }
+    return true;
+  }
+
+  /* Arm n does one living gesture, spec as arm-gesture-core.js makeGesture takes it. */
+  gesture(n, spec, k) { const s = this.slotOf(n), arm = this.arms[s], g = arm && makeGesture(spec, arm.len0, arm.lim, k); return !!g && this._goal(s, g); }
 
   _goal(i, g) {
     const arm = this.arms[i];
@@ -1020,7 +1049,7 @@ export class Arms {
   _start(a, toy) {
     const taste = toy.taste ?? toy.tag, rule = tasteRule(taste, this.suckerKnobs, this);
     const ep = {
-      toy, taste, rule, t0: this.time, hold: sampleHold(rule.holdMean, rule.holdSd, this.epRng[a]), hard: rule.hard, commanded: false,
+      toy, taste, rule, t0: this.time, hold: sampleHold(rule.holdMean, rule.holdSd, this.epRng[a]), hard: rule.hard, commanded: false, meant: this.track[a] === toy,
       h: null, arc: 0, seg: -1, off: [0, 0, 0], load: [0, 0, 0], vel: null, gripT: 0, ticks: 0, fEma: 0, cap: 0, capEma: 0, seen: this.time, weak: 0, fetched: false,
     };
     // Under keepTask, the reached-for thing holds her interest at least until the reach's own hold is over, and a tenth of a second past it.
@@ -1059,7 +1088,9 @@ export class Arms {
     if (touching) ep.seen = t;
     if (!ep.h) {
       if (t - ep.seen > k.lostGrace) return this._end(a, false, 'lapse');
-      if (cap > k.minGrip && ep.rule.grip > 0 && bestJ >= 0 && this._heldBy(ep.toy) < 0) this._grip(a, ep, bestJ);
+      // A gesture with its suckers quiet tastes what it brushes but takes no grip.
+      const hushed = arm.goal?.kind === 'gesture' && this.assigned?.[a]?.intent === 0;
+      if (cap > k.minGrip && ep.rule.grip > 0 && bestJ >= 0 && this._heldBy(ep.toy) < 0 && !hushed) this._grip(a, ep, bestJ);
     } else {
       ep.weak = cap > k.minGrip ? 0 : ep.weak + dt;
       if (ep.weak > k.lostGrace) return this._end(a, true, 'release');
@@ -1154,8 +1185,9 @@ export class Arms {
     for (let a = 0; a < this.arms.length; a++) {
       const ep = this.episodes[a];
       if (!ep?.h || ep.frozen || !this._gripPoint(a, ep, p)) continue;
-      for (let i = 0; i < 3; i++) G[a * 3 + i] += (p[i] - G[a * 3 + i]) * f;
-      this._keepOut(a, ep.toy, G);
+      const q = this._q3 ??= [0, 0, 0];
+      for (let i = 0; i < 3; i++) { q[i] = G[a * 3 + i]; G[a * 3 + i] += (p[i] - G[a * 3 + i]) * f; }
+      this._keepOut(a, ep.toy, G, q);
       this.phys.moveKinematic(this.proxies[a], G[a * 3], G[a * 3 + 1], G[a * 3 + 2], 0, 0, 0, 1, dt);
       this.phys.wake(ep.toy);
     }
@@ -1163,12 +1195,12 @@ export class Arms {
 
   /* A rigid proxy would drive what it holds into the furniture, or across her own skin dragging every vertex it rides
      over: where the held toy, carried along with the proxy, would sink into either, the proxy's target backs out. */
-  _keepOut(a, toy, G) {
+  _keepOut(a, toy, G, q) {
     const pp = this.proxies[a].body.GetPosition(), px = pp.GetX(), py = pp.GetY(), pz = pp.GetZ();
     const tp = toy.body.GetPosition(), sz = toy.size, nrm = this._f3, k = this.knobs;
     const r = toy.kind === 'box' ? Math.min(sz[0], sz[1], sz[2]) : toy.kind === 'sphere' ? sz[0] : sz[1];
     const o = a * 3, dx = tp.GetX() - px, dy = tp.GetY() - py, dz = tp.GetZ() - pz;
-    const skin = k.toyBodyClear >= 0 && this.body.active;
+    const skin = k.toyBodyClear >= 0 && this.body.active, g0 = G[o], g1 = G[o + 1], g2 = G[o + 2];
     const R = (toy.kind === 'box' ? Math.max(sz[0], sz[1], sz[2]) : toy.kind === 'capsule' ? sz[0] + sz[1] : Math.max(sz[0], sz[1] ?? 0)) + k.toyBodyClear;
     // Two rounds, so a toy the furniture pushes back into her skin goes out again wherever there is room between them.
     for (let round = 0; round < 2; round++) {
@@ -1180,6 +1212,13 @@ export class Arms {
       const pen = this.sdf.collide(G[o] + dx, G[o + 1] + dy, G[o + 2] + dz, r, nrm);
       if (pen > 0 && Number.isFinite(pen)) { G[o] += nrm[0] * pen; G[o + 1] += nrm[1] * pen; G[o + 2] += nrm[2] * pen; }
       if (!skin || !(pen > 0)) break;
+    }
+    // From where the proxy was (q), toward the cleared target no faster than the grip's own smoothing or keepOutStep: a capped
+    // shove alone loses to a smoothing that pulls back into the rock every tick.
+    if (k.smallFix && q) {
+      const dx2 = G[o] - q[0], dy2 = G[o + 1] - q[1], dz2 = G[o + 2] - q[2], dl = Math.hypot(dx2, dy2, dz2);
+      const lim = Math.max(k.keepOutStep, Math.hypot(g0 - q[0], g1 - q[1], g2 - q[2]));
+      if (dl > lim) { const f = lim / dl; G[o] = q[0] + dx2 * f; G[o + 1] = q[1] + dy2 * f; G[o + 2] = q[2] + dz2 * f; }
     }
   }
 
@@ -1343,6 +1382,52 @@ export class Arms {
     return true;
   }
 
+  /* Slot a's share of its rod's root push this tick, ramped toward 1 two-way and 0 one-way: a rod riding her holds a load
+     her spring bore, and handed over in one tick it all lands on her at once. F: its root force last tick (N), M: hers (kg). */
+  _hand(a, one, dt, F, M) {
+    const k = this.rodKnobs, w = this.handW[a], T = k.handRamp;
+    if (one) return (this.handW[a] = 0);
+    // Only a load big enough to jolt her ramps; the rest goes over at once.
+    const light = w === 0 && Math.hypot(F[0], F[1], F[2]) * dt < k.handOver * M;
+    return (this.handW[a] = T > 0 && w < 1 && !light ? Math.min(1, w + dt / T) : 1);
+  }
+
+  /* Banks what each ramping rod held back this tick, in her momentum's units (sm, ss: the solve's ratios), and pays it
+     out over handRamp into _rel (impulse, then turn about her center c): her momentum over a ramp is the whole rod's. False when none is owed. */
+  _bank(list, dt, sm, ss, c) {
+    const B = this.handBank, T = this.rodKnobs.handRamp, f = T > 0 ? Math.min(1, dt / T) : 1, rel = this._rel ??= [0, 0, 0, 0, 0, 0];
+    for (const e of list) {
+      if (!(e.w > 0 && e.w < 1) || e.oneWay || !e.hP) continue;
+      const o = 6 * this._joinEntry.indexOf(e);
+      if (o < 0) continue;
+      if (e.rod.failed) { this._handClear(o / 6); continue; }
+      const P = e.hP, L = e.hL, px = P[0] * sm, py = P[1] * sm, pz = P[2] * sm;
+      // The turn is kept about the world origin: a push paid out after she moved acts about where she is then.
+      B[o] += px; B[o + 1] += py; B[o + 2] += pz;
+      B[o + 3] += L[0] * ss + c[1] * pz - c[2] * py; B[o + 4] += L[1] * ss + c[2] * px - c[0] * pz; B[o + 5] += L[2] * ss + c[0] * py - c[1] * px;
+    }
+    let any = false;
+    rel.fill(0);
+    for (let o = 0; o < B.length; o += 6) {
+      if (!(B[o] || B[o + 1] || B[o + 2] || B[o + 3] || B[o + 4] || B[o + 5])) continue;
+      any = true;
+      for (let i = 0; i < 6; i++) { const x = B[o + i] * f; rel[i] += x; B[o + i] = Math.abs(B[o + i] - x) < 1e-12 ? 0 : B[o + i] - x; }
+    }
+    rel[3] -= c[1] * rel[2] - c[2] * rel[1]; rel[4] -= c[2] * rel[0] - c[0] * rel[2]; rel[5] -= c[0] * rel[1] - c[1] * rel[0];
+    return any;
+  }
+
+  _handClear(a) {
+    this.handW[a] = 1;
+    this.handBank.fill(0, 6 * a, 6 * a + 6);
+  }
+
+  /* Drops every ramp and what it owed her, as an explicit move of her body (Tip her) does to her owed momentum. */
+  handReset() {
+    this.handW.fill(1);
+    this.handBank.fill(0);
+  }
+
   /* Whether slot a's grip already weighs on her through its rod's root, so a carry mustn't pull her patch with it too:
      a rod in the shared solve whose patch hangs free, or the explicit wrench. */
   gripAtRoot(a) {
@@ -1417,6 +1502,8 @@ export class Arms {
       if (st.kind[j]) { rod.sealForce(j + 1, f3); tear(j, Math.hypot(f3[0], f3[1], f3[2]), Math.max(k.minGrip, st.cap[j]), 'rod'); }
     }
     const grace = !!rk.grace && !!this.sealIntent, intent = grace ? this._intent(a) : INTENT.touch, peel = grace && !!rk.peel;
+    // Without grace, a gesture whose suckers are quiet seals nothing and lets go of what it held, as its intent does under grace.
+    const hushed = !grace && body.intent.goal?.kind === 'gesture' && this.assigned?.[a]?.intent === 0;
     this._peelN = 0;
     // Drag relax can run with no seal peeling, so either one left on is cleared.
     if (!peel && (this.peelLive?.[a] || this.relaxing?.[a])) this._peelOff(a);
@@ -1496,10 +1583,10 @@ export class Arms {
       }
       if (!plant) {
         if (Math.abs(j - held) <= k.gripSkip) { if (peel && st.kind[j]) ask(j, 'grip', 0); else drop(j, 'grip'); continue; }
-        const want = bank.segSealed[j] > 0 && !(this.refr[g] > t) && (kind === 1 || (kind === 2 && rk.toySeals && !!entry && !this._ignored(a, entry)) || (grab && !kind && st.kind[j] > 0));
+        const want = !hushed && bank.segSealed[j] > 0 && !(this.refr[g] > t) && (kind === 1 || (kind === 2 && rk.toySeals && !!entry && !this._ignored(a, entry)) || (grab && !kind && st.kind[j] > 0));
         if (st.kind[j]) {
           // Grabby, a seal outlasts its suckers' flicker until its beat is up.
-          const why = (kind && kind !== st.kind[j]) || (kind === 2 && entry !== st.toy[j]) ? 'touch' : this.refr[g] > t ? 'rest'
+          const why = hushed ? 'intent' : (kind && kind !== st.kind[j]) || (kind === 2 && entry !== st.toy[j]) ? 'touch' : this.refr[g] > t ? 'rest'
             : !want && t - st.at[j] > rk.sealGrace && !(grab && t - st.t0[j] < st.beat[j]) ? 'grace' : null;
           if (why && peel) { ask(j, why, 0); continue; }
           if (why) drop(j, why);
@@ -1612,9 +1699,9 @@ export class Arms {
   _letGo(a, dt, intent) {
     const st = this.seals[a], body = this.rods[a], rod = body.rod, arm = body.intent, rk = this.rodKnobs, S = this.S, t = this.time;
     const f3 = this._f3, g = arm.goal, flinch = g?.kind === 'recoil', F2 = INTENT.firm, N = st.N, floor = LOCO_KNOBS.floorCos;
-    // Drag relax may lengthen an arm whose job doesn't need it short: not a grip, a fetch, a hold on what it reached for, or a
-    // station's foot (firm), which is her pivot through a turn.
-    const relax = !!rk.dragRelax && !this.episodes[a]?.h && g?.kind !== 'fetch' && !(g?.kind === 'hold' && this.track[a]) && !(g?.kind === 'plant' && g.firm);
+    // Drag relax may lengthen an arm whose job doesn't need it short: not a grip, a fetch, a wrap, a hold on what it reached
+    // for, or a station's foot (firm), which is her pivot through a turn.
+    const relax = !!rk.dragRelax && !this.episodes[a]?.h && g?.kind !== 'fetch' && !(g?.kind === 'wrap' && !rk.relaxWraps) && !(g?.kind === 'hold' && this.track[a]) && !(g?.kind === 'plant' && g.firm);
     let applied = 0, skid = false, jd = -1;
     for (let j = 0; j < S; j++) {
       const i = j + 1;
@@ -1966,6 +2053,16 @@ export class Arms {
     let n = 0;
     for (const ep of this.episodes) if (ep && ep.rule.grip > 0) { ep.commanded = true; ep.hard = true; n++; }
     return n ? 'hard' : 'none';
+  }
+
+  /* Arm i lets go of the toy it holds or tastes, peels its seals if any is on a toy, and leaves that toy alone a while.
+     True if it had one. */
+  dropToy(n, why = 'drop') {
+    const a = this.slotOf(n), st = this.seals?.[a];
+    if (a < 0 || !this.episodes[a]) return false;
+    this._end(a, true, why);
+    if (st?.toy.some((t, j) => t && st.kind[j])) this.releaseSeals(a);
+    return true;
   }
 
   releaseAll() {

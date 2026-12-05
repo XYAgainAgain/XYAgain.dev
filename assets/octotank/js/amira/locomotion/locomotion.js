@@ -4,7 +4,10 @@ import {
   pickCrew, suspendStep, strokeWait, curiosity, breakAllowed, feetTurn,
 } from './locomotion-core.js';
 import { steerAccel } from './loco-jet-core.js';
+import { STANCE_KNOBS, hzGains } from './stance-core.js';
+import { section } from '../../diag/panel.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
+import { installLiving } from './loco-living.js';
 
 /* Her locomotion: a desire (a target and an urgency) solved by her arms alone. Each arm runs its own stroke machine on
    its own seeded clock; a planted arm drives its skin patch with one spring along its own line, pushing on the floor.
@@ -50,7 +53,7 @@ export class Locomotion {
     this.pose = pose;
     this.attention = attention;
     this.toys = toys;
-    this.knobs = { ...LOCO_KNOBS, ...knobs };
+    this.knobs = { ...LOCO_KNOBS, ...STANCE_KNOBS, ...knobs };
     this.knobs.pairWeights = [...this.knobs.pairWeights];
     // The climb's and squeeze's hold rule weighs her as built, whichever installs first.
     if (typeof mantle.weightInWater === 'function') this.knobs.weightN ??= mantle.weightInWater(true);
@@ -79,6 +82,7 @@ export class Locomotion {
     this.hold = false;        // a probe holds the mantle's arm modes; the controller keeps its hands off them
     this.holdBy = null;       // a hold that gives way to a jet (the den's settle), by its release(why)
     this.flipped = false;     // the righting reflex has her: nothing plants and the stance stays off until she is over
+    this.perching = false;    // the perch mode has her: no stance, and no stroke starts while she lets go of a perch
     this.time = 0;
     this.c = [0, 0, 0]; this._cPrev = [0, 0, 0]; this._started = false;
     this.v = [0, 0, 0];
@@ -90,6 +94,8 @@ export class Locomotion {
     this.listeners = new Set();
     this.stanceP = new Float64Array(n * 3);
     this.stanceOn = false;
+    this._stance = { P: this.stanceP, kT: 0, dT: 0, kY: 0, dY: 0, kL: 0, dL: 0, holdN: 0 };
+    this.perchHold = false;   // the perch mode's hold: every arm, stations and wraps too, stands at its stanceP
     this.settleT = 0;
     this._calmT = 0;
     this.wander = null;
@@ -134,6 +140,12 @@ export class Locomotion {
     this.breakLog = [];
     this._dt = 0;
     if (attention) attention.taken = (a) => !!this.knobs.recruit && (this.task[a] !== null || a === this.breakArm);
+    const loc = section('loco'), k = this.knobs;
+    loc.add({ name: 'Stance', label: () => (k.stanceFrame ? 'Stance: as a body' : 'Stance: eight pins'), run: () => { k.stanceFrame = !k.stanceFrame; } });
+    loc.add({ type: 'range', name: 'Stance tilt hold', values: [0, 0.5, 1, 2], get: () => k.stanceTiltHz, set: (v) => { k.stanceTiltHz = v; }, label: () => (k.stanceTiltHz > 0 ? `Stance tilt hold ${k.stanceTiltHz} Hz` : 'Stance tilt hold: off') });
+    loc.add({ name: 'Station calm', label: () => (k.stationCalmCmd ? 'Stations at rest: only a commanded turn keeps them' : 'Stations at rest: any turn keeps them'), run: () => { k.stationCalmCmd = k.stationCalmZero = !k.stationCalmCmd; } });
+    loc.add({ type: 'range', name: 'Stance hold', values: [1, 3, 6, 12], get: () => k.stanceHoldN, set: (v) => { k.stanceHoldN = v; }, label: () => `Stance hold ${k.stanceHoldN} N` });
+    installLiving(this, { seed });
   }
 
   /* A mode beside the push (the climb's pull): an object with the same calls as PUSH. */
@@ -169,6 +181,12 @@ export class Locomotion {
     this.stop(why); this.arms.resetHistory?.(); for (const f of this.listeners) f.reset?.(why);
     if (this.knobs?.recruit) this._poolOff(why);
     this._fadeCap.fill(0);
+    // The stance starts over from where she lies: a held one re-anchors there, so her arms aren't freed for a settle.
+    if (this.knobs?.stanceFrame) {
+      this.settleT = 0;
+      this.mantle.stanceReset?.();
+      if (this.stanceOn) for (let a = 0; a < this.n; a++) this.stanceP.set(this.mantle.rootWorld(a, this._p3), a * 3);
+    }
   }
 
   _resolve(target) {
@@ -257,6 +275,7 @@ export class Locomotion {
     this.role.fill(IDLE);
     this._fadeCap.fill(0);
     this.mantle.armMode.fill(mode);
+    this.mantle.armFrame?.fill(0);
     this._started = false;
     this.stanceOn = false;
   }
@@ -333,10 +352,10 @@ export class Locomotion {
     const band = pose.knobs?.deadband ?? 0.3, turning = Math.abs(eYaw) > band * 0.3;
     // Standing, she turns only when told to (pose.command), on stations planted from the arms sealed on the floor;
     // attention and the idle drift leave the turning to her eyes, which keeps a resting body still.
-    this._calmT = turning ? 0 : this._calmT + dt;
+    this._calmT = turning && (!k.stationCalmCmd || Number.isFinite(pose.command)) ? 0 : this._calmT + dt;
     if (!d && level && Number.isFinite(pose.command) && Math.abs(eYaw) > band * 0.3 && this.canPlant) { if (this.anchorDown() > 0) this.stanceOn = false; }
     // The stance: with nowhere to go and nothing planted, each patch holds where she settled, until a stroke plants.
-    if (d ? st.planted > 0 : st.stations > 0) this.stanceOn = false;
+    if ((d ? st.planted > 0 : st.stations > 0) || this.perching) this.stanceOn = false;
     else if (!this.stanceOn && !d && !this.flipped && this.settleT >= k.stanceSettle) {
       for (let a = 0; a < this.n; a++) m.rootWorld(a, this._p3), this.stanceP.set(this._p3, a * 3);
       this.stanceOn = true;
@@ -346,6 +365,7 @@ export class Locomotion {
     // Only a commanded turn, on the stations it planted for the job, still turns her through their springs.
     const onFeet = k.feetCouple && (!!d || !Number.isFinite(pose.command));
     const ride = d?.source === 'squeeze' || !!this.modes.get('squeeze')?.carries?.(this, d);
+    const perchHold = this.perching && this.perchHold && k.stanceFrame && !!m.armFrame;
     for (let a = 0; a < this.n; a++) {
       const arm = A.arms[a], g = arm.goal, mine = !!g && g.loco === this;
       let role = this.role[a];
@@ -361,7 +381,8 @@ export class Locomotion {
         this._set(a, role === SEEK ? COOL : RECOVER);
       }
       role = this.role[a];
-      if (role === IDLE) {
+      if (role === IDLE && this.perching) { /* the perch mode plants her feet */ }
+      else if (role === IDLE) {
         if (!k.recruit) this._idle(a, dt, d, helpMin, crowdF, widen);
         else { this._ready(a, dt, d, helpMin, active); if (this.role[a] === SEEK) active++; }
       }
@@ -392,6 +413,7 @@ export class Locomotion {
         m.armAxis[a * 3] = 0; m.armAxis[a * 3 + 1] = 0; m.armAxis[a * 3 + 2] = 0;
         m.armVel[a * 3] = 0; m.armVel[a * 3 + 1] = 0; m.armVel[a * 3 + 2] = 0;
         m.armCap[a] = k.stanceN;
+        if (k.stanceFrame && m.armFrame) m.armFrame[a] = 1;
       } else if (turning && A.coupling && k.turnFreeCoupled > 0 && Number.isFinite(pose.command) && role !== BUSY && !A.episodes?.[a]?.h) {
         // A commanded turn, sharing her arms' solve: every free arm's base pushes along it too, or their drag holds her back.
         const p = m.rootWorld(a, this._p3), y = yawTerm(p[0] - this.c[0], p[2] - this.c[2], eYaw, k, this._f3);
@@ -401,6 +423,14 @@ export class Locomotion {
         m.armVel[a * 3] = 0; m.armVel[a * 3 + 1] = 0; m.armVel[a * 3 + 2] = 0;
         m.armCap[a] = Math.max(k.stationN, k.turnCap) * k.turnFreeCoupled;
       } else m.armCap[a] = Infinity;
+      // The stance's frame needs all eight arms, so the hold overrides a station's spring too.
+      if (perchHold) {
+        m.armMode[a] = 1;
+        m.armTarget[a * 3] = this.stanceP[a * 3]; m.armTarget[a * 3 + 1] = this.stanceP[a * 3 + 1]; m.armTarget[a * 3 + 2] = this.stanceP[a * 3 + 2];
+        m.armAxis[a * 3] = 0; m.armAxis[a * 3 + 1] = 0; m.armAxis[a * 3 + 2] = 0;
+        m.armVel[a * 3] = 0; m.armVel[a * 3 + 1] = 0; m.armVel[a * 3 + 2] = 0;
+        m.armCap[a] = k.stanceN; m.armFrame[a] = 1;
+      }
       if (role === SEEK) seeking++;
       // An arm swinging to its next hold, and in a turn or a squeeze every arm nothing else holds, rides her (Arms.carried):
       // their swing, drag, and contact fight the motion her springs make.
@@ -408,8 +438,15 @@ export class Locomotion {
       st.roles[a] = fading ? 'fade' : springy || !this.stanceOn ? ROLE_NAMES[role] : 'stance';
     }
     st.planted = planted; st.seeking = seeking; st.stations = stations;
+    if ((this.stanceOn && k.stanceFrame && m.armFrame) || perchHold) this._stanceGains();
     if (onFeet && planted + stations > 0 && eYaw) this._turnOnFeet(eYaw);
     if (k.recruit) { this._breaks(d, turning); this._lives(d); }
+  }
+
+  _stanceGains() {
+    const k = this.knobs, s = this._stance, t = hzGains(k.stanceHz, this._gT ??= { k: 0, d: 0 }), l = hzGains(k.stanceTiltHz, this._gL ??= { k: 0, d: 0 });
+    s.kT = s.kY = t.k; s.dT = s.dY = t.d; s.kL = l.k; s.dL = l.d; s.holdN = k.stanceHoldN;
+    this.mantle.stance = s;
   }
 
   /* Her heading as a couple on her whole body with a foot down: through one foot's spring the same push is a sideways shove
@@ -611,6 +648,7 @@ export class Locomotion {
      arm back from a stroke draws its wait before the next. */
   _set(a, role) {
     this.role[a] = role; this.roleT[a] = 0;
+    if (role === STATION && this.knobs.stationCalmZero) this._calmT = 0;
     if (role !== RECOVER) this._fadeCap[a] = 0;
     if (role !== SEEK && role !== PLANTED && role !== STATION) this.arms.unclaim?.(a, 'stroke');
     if (role === IDLE && this.knobs.recruit && this.task[a] === 'stroke') this.strokeAt[a] = this.time + strokeWait(this.rng[a].next(), this.knobs.recruitJitter);
@@ -867,7 +905,7 @@ export class Locomotion {
     // With somewhere to go a station passes no force (its rest length is the chord) and soon lets go.
     if (d) { this.ell[a] = this.chord[a]; if (this.roleT[a] > 0.3) this._release(a, 'done'); return; }
     if (this.lostT[a] > k.anchorGrace) return this._release(a, 'lost');
-    if (this.roleT[a] > k.stationMax || (this._calmT > k.stationLinger && !this.pose.command)) return this._release(a, 'done');
+    if (this.roleT[a] > k.stationMax || (this._calmT > k.stationLinger && (k.stationCalmCmd ? !Number.isFinite(this.pose.command) : !this.pose.command))) return this._release(a, 'done');
     if (this.anchorN[a * 3 + 1] > k.floorCos) this.state.floorT += dt;
   }
 
@@ -929,6 +967,23 @@ export class Locomotion {
 
   /* Let go of everything and leave the patches loose (0) or on the posture (2): for a mode that takes the whole body. */
   standDown(mode = 0) { this._standDown(mode); this._live = false; }
+
+  /* The righting takes her on a tick the gait pinned every base for the perch hold: kept holds get their springs back, the rest go free. */
+  unpinPerch() {
+    // The gait's test for the hold, so with ?stance=0 nothing was pinned and nothing changes.
+    if (!(this.perching && this.perchHold && this.knobs.stanceFrame && this.mantle.armFrame)) return;
+    const m = this.mantle, k = this.knobs;
+    this.perchHold = false;
+    for (let a = 0; a < this.n; a++) {
+      const role = this.role[a];
+      m.armFrame[a] = 0;
+      if (role === STATION || role === PLANTED) {
+        let cap = role === STATION ? k.stationN : capFor(this.desire?.urgency ?? 0, this.holdF[a], k);
+        for (const mo of this._modeList) cap = mo.cap?.(this, a, cap) ?? cap;
+        this._spring(a, 0, cap);
+      } else { m.armMode[a] = 0; m.armCap[a] = Infinity; }
+    }
+  }
 
   /* Hold arm a on one of its anchors ({ seg, p, n, force, taste }) as a station; false if the arm can't be had. */
   plantStation(a, anchor) {

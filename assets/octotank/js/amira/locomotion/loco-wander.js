@@ -99,6 +99,12 @@ export class Wander {
       const there = -tr._side(), spot = tr.farSpot(tunnel, there);
       if (spot) { this.next = this.time + this._paced(k.wanderMin, 'wait'); return this._cross(tr.plan = { target: spot, what: 'the far side', side: there, tries: 0, d: null, passage: tunnel }); }
     }
+    // Sometimes a perch, from the swim's stream, when she could set off swimming.
+    const sw = loco.swimMode;
+    if (tr && !far && sw?.on && sw.ready() === true && sw.perchCoin()) {
+      const spot = sw.pickPerch(c);
+      if (spot) return this._perch(spot);
+    }
     const ok = (p, size, place = true) => Number.isFinite(p[0] + p[1] + p[2]) && (!walled || (p[0] - this.panelX) * side > clear) && Math.hypot(p[0] - c[0], p[2] - c[2]) > k.arriveR + size && (!tr || tr.reachable(p))
       && (place ? clearOfRock(phys, p, reach) : rockDistance(phys, p[0], p[1], p[2]) > 0);
     const nan = (p) => { p[0] = NaN; p[1] = NaN; p[2] = NaN; };
@@ -137,6 +143,18 @@ export class Wander {
     if (far && !tunnel) return this._cross(tr.plan = { target: Array.isArray(target) ? [...target] : target, what: this.what, side, tries: 0, d: null });
     this.desire = loco.want(target, { urgency: k.wanderUrgency, source: 'wander' });
     this.how = this.desire && tr ? tr.go(this.desire, false).label : '';
+    this.state = this.desire ? 'going' : 'wait';
+  }
+
+  /* A trip to a perch spot, which the chooser swims when it can. */
+  _perch(spot) {
+    const loco = this.loco, k = loco.knobs;
+    this.what = spot.name ?? 'a perch';
+    this.lastGlass = false;
+    this.next = this.time + this._paced(k.wanderMin, 'wait');
+    this.desire = loco.want(spot.p, { urgency: k.wanderUrgency, source: 'wander' });
+    if (this.desire) this.desire.perch = spot;
+    this.how = this.desire ? this.travel.go(this.desire, false).label : '';
     this.state = this.desire ? 'going' : 'wait';
   }
 

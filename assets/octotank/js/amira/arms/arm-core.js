@@ -2,6 +2,9 @@
    reach, grip, fetch, and idle programs; and the contact passes that make an arm drape instead of clip. */
 
 import { plantTargets, makePlant, trailTargets, spreadTargets, tuckTargets, makeRecoil, recoilTargets } from './arm-plant-core.js';
+import { swimTargets } from './arm-plant-core.js';
+import { wrapTargets } from './arm-wrap-core.js';
+import { gestureTargets } from './arm-gesture-core.js';
 import { MuscleArm, GROUPS } from './muscle-core.js';
 
 export const ARM_KNOBS = {
@@ -95,6 +98,7 @@ export const ARM_KNOBS = {
   foldJam: 0.85,         // and one squeezed under this share of its length folds the way the surfaces push
   contactFeedback: 1,    // share of the contact-solved shape the bends take where contact moved the arm
   feedbackRest: 1,       // how much of that a resting arm gives up, so its curl keeps pressing into what it wraps
+  wrapFeedback: false,   // true: a wrap takes feedback like any arm, so contact bends its curl open
   contactRelax: 1,       // s for what contact left in the bends to fade, so an arm leans back into its program's shape
   sweepStep: 0.5,        // a point's move is checked for contact every this many of its radii
   sweepMax: 16,          // checks per leg of a move at most; a longer one finishes next tick
@@ -1349,6 +1353,9 @@ export class Arm {
 
   get busy() { return !!this.goal; }
 
+  /* A goal that takes the arm off its idle life; a gesture rides on it. */
+  get _program() { return !!this.goal && this.goal.kind !== 'gesture'; }
+
   /* A touch that's done: a reach or hold lets go and the arm looks elsewhere; an exploring arm picks a new spot now. */
   moveOn() {
     if (this.goal && this.goal.kind !== 'lead') this._letGo(false);
@@ -1403,14 +1410,14 @@ export class Arm {
     // down and in under her, where nothing has room); it fades under a program. A pick into it mirrors to the open side.
     let lu = 0, lv = 0, mirror = 0;
     if (k.crowd) {
-      const p = this.crowd.push, L = this.crowd.lean, on = this.goal ? 0 : 1, fc = this.started ? 1 - Math.exp(-dt / Math.max(1e-3, k.crowdTau)) : 1;
+      const p = this.crowd.push, L = this.crowd.lean, on = this._program ? 0 : 1, fc = this.started ? 1 - Math.exp(-dt / Math.max(1e-3, k.crowdTau)) : 1;
       for (let i = 0; i < 3; i++) L[i] += (p[i] * on - L[i]) * fc;
       if (!Number.isFinite(L[0] + L[1] + L[2])) L[0] = L[1] = L[2] = 0;
       lu = L[0] * F.u[0] + L[1] * F.u[1] + L[2] * F.u[2]; lv = L[0] * F.v[0] + L[1] * F.v[1] + L[2] * F.v[2];
       const so = lu * F.cu + lv * F.cv;
       if (so > 0) { lu -= so * F.cu; lv -= so * F.cv; }
       const ll = len2(lu, lv);
-      if (ll > 1e-9 && !this.goal) mirror = 2 * Math.min(1, ll * k.crowdWander) / (ll * ll);
+      if (ll > 1e-9 && !this._program) mirror = 2 * Math.min(1, ll * k.crowdWander) / (ll * ll);
       // The awake pick, every tick: the bend follows it at its own pace, so a curl into a neighbor swings off it, never whips.
       const q = mirror * Math.min(0, Ap[0] * lu + Ap[1] * lv);
       Ap[0] -= q * lu; Ap[1] -= q * lv;
@@ -1490,6 +1497,9 @@ export class Arm {
     if (g.kind === 'plant') return plantTargets(this, T, K, dt);
     if (g.kind === 'recoil') return recoilTargets(this, T, K);
     if (g.kind === 'trail' || g.kind === 'spread' || g.kind === 'tuck') return (g.kind === 'trail' ? trailTargets : g.kind === 'spread' ? spreadTargets : tuckTargets)(this, T, K);
+    if (g.kind === 'stream' || g.kind === 'flat') return swimTargets(this, T, K);
+    if (g.kind === 'wrap') return wrapTargets(this, T, K, dt);
+    if (g.kind === 'gesture') return gestureTargets(this, T, K, dt);
     return this._reachTargets(T, K, dt);
   }
 
@@ -1755,7 +1765,7 @@ export class Arm {
 
   /* The bends that reproduce chain P from this arm's root frame (P[0] is assumed at the root), under the arm's
      current twist; joints from `count` on are left as they are. */
-  bendsFromPoints(P, out, count = this.n - 1) { return chainBends(this.frame, this.twist, P, out, count, this._f.d, this._a, this._b); }
+  bendsFromPoints(P, out, count = this.n - 1, L = null) { return chainBends(this.frame, this.twist, P, out, count, this._f.d, this._a, this._b, L); }
 
   /* Integrate bends B outward from the root frame into points P and segment directions D, with each segment's
      twist rolling the frame the next joint bends in. */
@@ -1853,10 +1863,10 @@ export class Arm {
     // A reach's bend and a resting curl ride on top as the sucker-side longitudinal (group L0) contracting.
     for (let j = 0; j < S; j++) A[S + j] = Math.min(1, A[S + j] + this.actBump[j] * w + this.actIdle[j] * (1 - w));
     m.equilibrium(A, this._oral, M);
-    // A fetch's folds, a plant's held foot, and a recoil's flinch are placed geometry, past what the map lets a joint bend;
+    // A fetch's folds, a plant's held foot, a wrap's curl, and a recoil's flinch are placed geometry, past what the map lets a joint bend;
     // they keep their bends, fading out with their weight, and the map only braces them (a recoil may ask for the map).
     const kind = this.goal?.kind ?? (w > 1e-3 ? this._lastKind : null);
-    if (kind === 'fetch' || kind === 'plant' || (kind === 'recoil' && !this._recoilMap)) M.bend.set(W.bend);
+    if (kind === 'fetch' || kind === 'plant' || kind === 'wrap' || (kind === 'recoil' && !this._recoilMap)) M.bend.set(W.bend);
     // A held pose is the one the muscles already made; the map's nearest pose to it would drift the arm off.
     else if (kind === 'still') { M.bend.set(W.bend); M.lam.set(W.lam); M.twist.set(W.twist); }
     else { M.bend[0] = W.bend[0]; M.bend[1] = W.bend[1]; }
@@ -1885,7 +1895,7 @@ export class Arm {
   /* The aim fades with the program, unless the program faces something or holds still (a recoil holds its twist, since
      its held bends live in frames the twist rolls); with none it relaxes away on its own. */
   _fadeAim(dt) {
-    if (this.goal?.face || this.goal?.kind === 'still' || this.goal?.kind === 'recoil') return;
+    if (this.goal?.face || this.goal?.kind === 'still' || this.goal?.kind === 'recoil' || this.goal?.kind === 'gesture') return;
     const f = Math.exp(-dt / Math.max(1e-3, this.knobs.release)), Ta = this.twistAim;
     for (let j = 0; j < Ta.length; j++) Ta[j] *= f;
   }
@@ -1923,7 +1933,8 @@ export class Arm {
     let gripWant = 0;
     if (this.goal) gripWant = this._goalTargets(dt);
     else { this.lamGoal.fill(1); this.dragGoal.fill(0); }
-    const wantW = this.goal ? 1 : 0;
+    // A gesture's weight is its envelope; every other program comes in whole.
+    const wantW = this.goal ? (this.goal.kind === 'gesture' ? this.goal.w : 1) : 0;
     const rate = wantW > this.w ? dt / Math.max(1e-3, k.weightRise) : dt / Math.max(1e-3, k.release);
     this.w += Math.max(-rate, Math.min(rate, wantW - this.w));
     const gRate = gripWant > this.gw ? dt / Math.max(1e-3, k.weightRise) : dt / Math.max(1e-3, k.release);
@@ -2256,6 +2267,7 @@ export class Arm {
     // A held pose bakes nothing in: its contact offsets are frozen with it. A recoil holds its flinch the same way, or
     // contact would press it back onto the thing it flinched from.
     if (this.goal?.kind === 'still' || this.goal?.kind === 'recoil') return;
+    if (this.goal?.kind === 'wrap' && !this.knobs.wrapFeedback) return;
     // A resting curl keeps pressing into what it wraps, so feedback fades out with rest.
     const k = this.knobs, w = k.contactFeedback * (1 - this.restW * k.feedbackRest), S = this.n - 1;
     const X = src ? src.X : this.X, h = src ? src.hit : this._hit, Tc = src ? src.touched : this._touched;

@@ -40,6 +40,18 @@ export const PARA_KNOBS = {
   upright: 0.7,           // her body's up (y) over which she landed right side up
 };
 
+/* A routed swim's touchdown on a top, merged onto the swim's knobs; ?land=0 turns it off. */
+export const LAND_KNOBS = {
+  land: true,
+  aimK: 9,                // 1/s² on the gap between the spot and where her drift would carry her, across the surface
+  aimMax: 0.4,            // m/s² that correction may give: about her net weight per kg
+  sinkMax: 0.06,          // m/s she sinks onto a top at most; faster, the parachute brakes her
+  sinkK: 12,              // 1/s on her sink speed past sinkMax
+  touchH: 0.08,           // m: rock this near straight under her centroid puts her over the top
+  touchSeals: 3,          // arms sealed on surfaces facing the top's way that count as down on it
+  touchSpeed: 0.03,       // m/s under which she is down over the top with fewer seals
+};
+
 export function clamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
 export function smoothstep(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 
@@ -134,6 +146,24 @@ export function paraAim(rp, d, p, left, bear, k = PARA_KNOBS, out = [0, 0, 0]) {
   if (!(tl > 1e-6)) { out[0] = bx; out[1] = by; out[2] = bz; return 0; }
   unit(bx + (tx / tl - bx) * w, by + (ty / tl - by) * w, bz + (tz / tl - bz) * w, out);
   return w;
+}
+
+/* The touchdown aim onto spot p of a surface facing n, centroid c, velocity v, linear drag damp (1/s): an acceleration across n
+   toward where her drift would leave her short of p, and along n braking a sink past sinkMax. Written into out; returns the miss. */
+export function landAim(c, v, p, n, damp, k = LAND_KNOBS, out = [0, 0, 0]) {
+  const vn = v[0] * n[0] + v[1] * n[1] + v[2] * n[2], rn = (p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2], tau = 1 / Math.max(1e-3, damp);
+  let ex = p[0] - c[0] - rn * n[0] - (v[0] - vn * n[0]) * tau, ey = p[1] - c[1] - rn * n[1] - (v[1] - vn * n[1]) * tau, ez = p[2] - c[2] - rn * n[2] - (v[2] - vn * n[2]) * tau;
+  const miss = Math.hypot(ex, ey, ez), a = k.aimK * miss, f = a > k.aimMax ? k.aimMax / a : 1;
+  ex *= k.aimK * f; ey *= k.aimK * f; ez *= k.aimK * f;
+  const brake = clamp(k.sinkK * (-vn - k.sinkMax), 0, 2 * k.aimMax);
+  out[0] = ex + n[0] * brake; out[1] = ey + n[1] * brake; out[2] = ez + n[2] * brake;
+  return miss;
+}
+
+/* A step off a perch from centroid c to the floor at floorY: where she lands (restH over it, straight below), her body's up
+   (belly-down), and how far below level the parachute's arms spread. */
+export function dropCourse(c, floorY, k = PARA_KNOBS) {
+  return { land: [c[0], floorY + k.restH, c[2]], up: [0, 1, 0], down: k.paraDown };
 }
 
 /* A landing scored: flat distance from target p to where she came down (c), and whether it counts. */

@@ -130,7 +130,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
           else mantle.knobs.breathDepth = breathDepth;
         },
       },
-      { key: 't', name: 'Tip her', label: () => 'Tip her', run: () => mantle.tip(1.2) },
+      { key: 't', name: 'Tip her', label: () => 'Tip her', run: () => { mantle.tip(1.2); arms?.handReset(); } },
       { type: 'range', name: 'Water she drags', values: [0, 0.5, 1, 2, 4], get: () => mantle.knobs.addedMass, set: (v) => { mantle.knobs.addedMass = v; }, label: () => `Water she drags ${mantle.knobs.addedMass}× her mass` },
       { type: 'range', name: 'Water on her turning', values: [0, 2, 5, 10, 20], get: () => mantle.knobs.addedSpin, set: (v) => { mantle.knobs.addedSpin = v; }, label: () => `Water on her turning ${mantle.knobs.addedSpin}×` },
     ],
@@ -154,8 +154,10 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
         ['Righting tries another way', 'rightSwap', [1.5, 3, 5], ' s'], ['Righting gives up', 'rightMax', [6, 12, 20], ' s'],
         ['Righting rests', 'rightRest', [2, 4, 8], ' s'], ['Righting near a surface', 'rightNear', [0.08, 0.12, 0.16], ' m'],
         ['Righting below', 'rightHigh', [0.2, 0.3, 0.4], ' m'], ['Righting lets a lean be after', 'rightStill', [0.75, 1.5, 3], ' s'],
+        ['Righting waits while she rises at', 'rightRise', [0.15, 0.3, 0.6, 10], ' /s'], ['Righting lets a hold go every', 'rightLetGo', [0, 0.1, 0.2], ' s'],
+        ['Righting eases off over', 'rightFade', [0, 0.2, 0.4, 0.8], ' s'],
       ].map(([name, key, values, unit]) => ({ type: 'range', name, values, get: () => loco.knobs[key], set: (v) => { loco.knobs[key] = v; }, label: () => `${name} ${loco.knobs[key]}${unit}` })),
-      { name: 'Flip her', label: () => 'Flip her', run: () => mantle.tip(2.9) },
+      { name: 'Flip her', label: () => 'Flip her', run: () => { mantle.tip(2.9); arms?.handReset(); } },
       { name: 'Recruit', label: () => (loco.knobs.recruit ? 'Recruit: on' : 'Recruit: off'), run: () => { loco.knobs.recruit = !loco.knobs.recruit; } },
       ...[
         ['Recruit every', 'recruitEvery', [0.1, 0.25, 0.5, 1], ' s'], ['Incumbent bonus', 'keepBonus', [0, 0.1, 0.2, 0.4], ''],
