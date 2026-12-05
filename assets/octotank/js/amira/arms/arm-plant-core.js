@@ -80,6 +80,8 @@ export function plantTargets(arm, T, K, dt) {
   const dx = g.target[0] - F.p[0], dy = g.target[1] - F.p[1], dz = g.target[2] - F.p[2], D = Math.hypot(dx, dy, dz);
   plantStretch(arm, Math.max(D, g.span0 + D - g.c0), seg);
   if (D > 1e-6 && typeof arm._aim === 'function') arm._aim(dx / D, dy / D, dz / D, 1, T);
+  // Past the foot, footCurl of the resting curl toward the suckers replaces the aim's spill, which can stand that part up.
+  if (arm.footCurl > 0 && arm.footGoal === g && typeof arm._curl === 'function') for (let j = gi; j < S; j++) { T[j * 2] = 0; T[j * 2 + 1] = 0; arm._curl(j, T, arm.footCurl); }
   for (let j = 0; j < S; j++) K[j] = j <= seg ? k.stiffBehind : k.stiffDrag;
   aimSuckersAt(arm, g.face, gi, dt);
   arm.w = 1;
@@ -190,7 +192,7 @@ export const SWIM_ARM_KNOBS = {
   closeMax: 0.85,
   undulate: 0,            // m at the tip: the head-first swim's passive wave (a candidate, Hanlon et al. 2010)
   undulateWave: 0.25,     // m, fixed along her path, so it runs back along the arms at her speed
-  armPump: false,         // the arms open on each refill and close on each squeeze, medusoid jetting (Huffard 2006); off until the rods follow it
+  armPump: true,          // the arms open on each refill and close on each squeeze, medusoid jetting (Huffard 2006)
   pumpAmp: 0.5,           // 0–1, the stroke's size (design)
   pumpAngle: 1,           // rad the arms swing about their roots at pumpAmp 1, less where room is tight
   pumpRoom: 0.04,         // m of room around her wake 0.3 m back below which the arms don't swing, full swing at twice it; 0 always swings
@@ -203,11 +205,34 @@ export const SWIM_ARM_KNOBS = {
   pumpLeadMax: 0.3,       // share of a pulse the command may lead by to make up the arms' lag
   pumpLearn: 0.3,         // share of each pulse's reading a learned gain and lag take
   pumpPool: 0.75,         // share of each arm's transfer taken from every arm's pooled fit; 0 fits each arm alone
+  pumpBend: 1,            // share of an arm's swing its outer joints add as an even curl, so it opens curved and closes straight (Kazakidi et al. 2015)
+  pumpTip: 0.1,           // share of stiffBehind the arm past the knee firms to through each close at pumpAmp 1; armTip or less leaves it soft (design)
+  pumpTouch: 0.3,         // s an arm's stroke takes to come back once its rod is off the furniture; while it touches, it doesn't stroke (0: always strokes)
+  pumpStagger: 0.06,      // s the most one arm's stroke leads or trails its side's; "rather synchronous", inside 2 frames at 25 Hz (Kazakidi et al. 2015)
   armStiff: 1,            // the bases' stiffness to the knee, a share of stiffBehind
   armTip: 0.1,            // and past it, where the arm trails soft and lagging
   poseTau: 0.12,          // s the posed chain eases toward a new shape over
   turnShare: 0.65,        // share of each joint's limit the posed chain takes: the muscle map makes up to about 0.7 of it
   rootShare: 0.8,         // and of the turn off her body, which the map leaves to the program, as an aim's does
+  // A trailing pose per arm, scaled by armVary (0 lays every arm by one rule). No source measures per-arm offsets (design).
+  armVary: 1,
+  varySeed: 0x41D12A,     // her arms' traits, the same arm alike on every visit
+  varyOpen: 0.3,          // ± share of the base's opening
+  varyLift: 0.35,         // ± rad the arm rises or dips out of the sheet the others lie in, to the knee
+  varyReach: 0.12,        // share of the arm past the knee its path falls short by, at most
+  tipSplay: 0.5,          // share of the knee's offset off the wake the tip bends by at most (Mather and Alupay 2016: tips bent and splayed)
+  tipFrom: 0.55,          // share of the arm's length the tip's bend starts at
+  sway: 0.3,              // share of the knee's offset at the tip: a slow passive wave along her path, in a phase and plane per arm
+  swayWave: 0.45,         // m
+  varyLag: 0.6,           // share an arm's poseTau runs longer, at most
+  tipLag: 2,              // the tip's poseTau over the root's, less one
+  varyIn: 0.3,            // m of path from the launch over which the per-arm pose grows in, off the rock she leaves
+  varyRoom: 0.08,         // m of room around her wake under which the per-arm offsets fade to none
+  varyEffort: 0,          // share the variety shrinks by at vJetMax (no source ties arm form to effort)
+  proxVary: 1,            // the near half's own channels, scaled with armVary; 0 leaves the near half to the shared ones
+  varyBow: 0.16,          // share of the knee's length an arm's near half bows by at most, mid-way, in a plane per arm (design)
+  swimEase: 0.3,          // m of path over which an arm opens from a tuck into the swim pose; 0 takes the pose at once
+  swimEaseRoom: 0.03,     // m her wake 0.2–0.3 m back runs into rock at launch for the full tuck; none where it is clear (a den, not a perch)
 };
 
 /* Her centroid's recent path, kept every `step` m she moves, and once a tick a table of where she was at every `ds` of path
@@ -315,8 +340,8 @@ export class Wake {
 const _wq = [0, 0, 0], _wr = [0, 0, 0];
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 
-/* A swim goal over shared state src { wake, c centroid, unit v travel, up, and fwd, room 0–1, flare rad the pump swings the
-   arms out by, S path so far, cut wake restarts, k knobs }, which its owner refreshes each tick; null without a usable one. */
+/* A swim goal over src, state its owner refreshes each tick: { wake, c centroid, unit v travel, up, fwd, room 0–1, flare rad the
+   pump swings the arms out by, S path so far, cut wake restarts, tuck the launch's tuck gate, k knobs }; null without a usable one. */
 function makeSwimGoal(kind, src) {
   if (!src?.wake || !finite3(src.c) || !finite3(src.v) || !finite3(src.up) || !src.k) return null;
   return { kind, t: 0, src, X: null };
@@ -368,15 +393,84 @@ function across(w, v, out) {
 const X_AXIS = [1, 0, 0], Z_AXIS = [0, 0, 1], _ua = [0, 0, 0];
 
 const _b = [0, 0, 0], _e = [0, 0, 0], _o = [0, 0, 0], _x = [0, 0, 0], _t0 = [0, 0, 0], _t3 = [0, 0, 0], _i = [0, 0, 0], _dv = [0, 0, 0], _u = [0, 0, 0];
+const _q = [0, 0, 0], _ve = [0, 0, 0], _bq = [0, 0, 0];
+
+/* The share of the per-arm pose a swim goal takes: armVary, grown in over varyIn of path, less varyEffort of it at vJetMax. */
+export function swimVary(s) {
+  const k = s.k;
+  let v = Number.isFinite(k.armVary) ? Math.max(0, k.armVary) : 0;
+  if (!(v > 0)) return 0;
+  if (k.varyIn > 0) { const u = clamp01((s.S || 0) / k.varyIn); v *= u * u * (3 - 2 * u); }
+  if (k.varyEffort > 0) v *= 1 - Math.min(1, k.varyEffort) * clamp01((s.spd ?? 0) / Math.max(1e-6, k.vJetMax ?? 1));
+  return v;
+}
+
+function cross3(a, b, out) {
+  out[0] = a[1] * b[2] - a[2] * b[1]; out[1] = a[2] * b[0] - a[0] * b[2]; out[2] = a[0] * b[1] - a[1] * b[0];
+  return out;
+}
+
+function mix32(h) {
+  h = Math.imul(h ^ (h >>> 16), 0x85EBCA6B);
+  h = Math.imul(h ^ (h >>> 13), 0xC2B2AE35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+const TRAITS = ['open', 'lift', 'reach', 'tipAng', 'tipAmt', 'phase', 'wave', 'swayAng', 'lag', 'pump', 'bow', 'bowAng'], _traits = new Map();
+
+/* Arm index's traits under seed, each in [−0.75, 0.75]: the values ±0.25 and ±0.75 dealt by a hashed shuffle among the four
+   arms of each side (indices 0–3 and 4–7), so a side never has two arms alike and its mean stays at zero. */
+export function swimTraits(index, seed) {
+  const key = seed >>> 0;
+  let all = _traits.get(key);
+  if (!all) {
+    all = Array.from({ length: 8 }, () => ({}));
+    TRAITS.forEach((name, c) => {
+      for (let side = 0; side < 2; side++) {
+        const vals = [-0.75, -0.25, 0.25, 0.75];
+        for (let i = 3; i > 0; i--) {
+          const r = mix32(key ^ mix32((c + 1) * 0x9E3779B1 + side * 0x7F4A7C15 + i)) % (i + 1);
+          [vals[i], vals[r]] = [vals[r], vals[i]];
+        }
+        for (let i = 0; i < 4; i++) all[side * 4 + i][name] = vals[i];
+      }
+    });
+    _traits.set(key, all);
+  }
+  return all[((index % 8) + 8) % 8];
+}
 
 /* The chain a swim goal poses, into X (n × 3): a curve along the base aim to the knee, then along her wake closing in on it,
    chased segment by segment with no joint past turnShare of its limit; its offset turns with the path round a bend. */
 export function wakePoints(arm, g, X) {
   const s = g.src, k = s.k, W = s.wake, F = arm.frame, R = F.p, c = s.c, v = s.v, n = arm.n, S = n - 1, flat = g.kind === 'flat';
-  const th = swimBase(flat, F.d, R, s, _b, _e), ct = Math.cos(th), st = Math.sin(th), room = clamp01(s.room ?? 1);
+  const vary = swimVary(s), tr = vary > 0 ? swimTraits(arm.index, k.varySeed ?? 0) : null;
+  let th = swimBase(flat, F.d, R, s, _b, _e), ct = Math.cos(th), st = Math.sin(th);
+  const room = clamp01(s.room ?? 1);
   let L = 0;
   for (let j = 0; j < S; j++) L += arm.len[j];
-  const aK = Math.max(0.05, Math.min(0.95, k.knee)) * L, close = flat ? k.flatClose + (k.closeMax - k.flatClose) * (1 - room) : k.bundleClose * (1 - clamp01(k.bundle));
+  const aK = Math.max(0.05, Math.min(0.95, k.knee)) * L;
+  const close = flat ? k.flatClose + (k.closeMax - k.flatClose) * (1 - room) : k.bundleClose * (1 - clamp01(k.bundle));
+  let reach = 0, tipA = 0, swayA = 0, phase = 0, wave = 1, aT = L, lift = 0, bow = 0;
+  const ct0 = ct, st0 = st;
+  if (tr) {
+    th = Math.max(0, Math.min(1.4, th * (1 + (k.varyOpen ?? 0) * tr.open * vary))); ct = Math.cos(th); st = Math.sin(th);
+    cross3(v, _e, _ve);
+    lift = Math.sin((k.varyLift ?? 0) * tr.lift * vary);
+    reach = (k.varyReach ?? 0) * (tr.reach + 0.75) / 1.5 * vary;
+    tipA = (k.tipSplay ?? 0) * aK * st * (0.6 + 0.4 * (tr.tipAmt + 0.75) / 1.5) * vary;
+    aT = Math.max(0.05, Math.min(0.95, k.tipFrom ?? 0.55)) * L;
+    // A side's four tips bend 60° and 120° off outward, up and down: half out, half in, so the side's outline holds.
+    const ta = Math.sign(tr.tipAng) * (Math.abs(tr.tipAng) + 0.25) * (2 * Math.PI / 3);
+    _q[0] = _e[0] * Math.cos(ta) + _ve[0] * Math.sin(ta); _q[1] = _e[1] * Math.cos(ta) + _ve[1] * Math.sin(ta); _q[2] = _e[2] * Math.cos(ta) + _ve[2] * Math.sin(ta);
+    swayA = (k.sway ?? 0) * aK * st * vary; phase = Math.PI * (tr.phase + 1); wave = Math.max(0.05, (k.swayWave ?? 0.45) * (1 + 0.25 * tr.wave));
+    if (k.proxVary > 0 && k.varyBow > 0) {
+      // As the tips, so a side's trunks part without widening it.
+      bow = k.varyBow * aK * (0.6 + 0.4 * (tr.bow + 0.75) / 1.5) * vary * k.proxVary;
+      const ba = Math.sign(tr.bowAng) * (Math.abs(tr.bowAng) + 0.25) * (2 * Math.PI / 3);
+      _bq[0] = _e[0] * Math.cos(ba) + _ve[0] * Math.sin(ba); _bq[1] = _e[1] * Math.cos(ba) + _ve[1] * Math.sin(ba); _bq[2] = _e[2] * Math.cos(ba) + _ve[2] * Math.sin(ba);
+    }
+  }
   // How far behind her centroid the root trails along the travel, and its offset off the wake there.
   const sR = Math.max(0, (c[0] - R[0]) * v[0] + (c[1] - R[1]) * v[1] + (c[2] - R[2]) * v[2]);
   W.back(sR, _x);
@@ -392,14 +486,36 @@ export function wakePoints(arm, g, X) {
   let a = 0;
   for (let j = 0; j < S; j++) {
     a += arm.len[j];
-    let sa, m = 1;
-    const out = Math.min(a, aK) * st;
-    if (a <= aK) sa = sR + a * ct;
-    else { const u = (a - aK) / Math.max(1e-6, L - aK); sa = sR + aK * ct + (a - aK); m = 1 - close * u * u * (3 - 2 * u); }
+    let sa, m = 1, out, fade = 1;
+    if (tr) {
+      // The per-arm pose fades to the shared one where rock is near her wake, read where the shared pose would sit.
+      const sa0 = a <= aK ? sR + a * ct0 : sR + aK * ct0 + (a - aK);
+      fade = clamp01((W.roomAt(sa0) - (arm.rad?.[j + 1] ?? 0) - (k.wakeGap ?? 0)) / Math.max(1e-3, k.varyRoom ?? 0.08));
+      const cf = ct0 + (ct - ct0) * fade;
+      out = Math.min(a, aK) * (st0 + (st - st0) * fade);
+      if (a <= aK) sa = sR + a * cf;
+      else { const u = (a - aK) / Math.max(1e-6, L - aK); sa = sR + aK * cf + (a - aK) * (1 - reach * fade); m = 1 - close * u * u * (3 - 2 * u); }
+    } else {
+      out = Math.min(a, aK) * st;
+      if (a <= aK) sa = sR + a * ct;
+      else { const u = (a - aK) / Math.max(1e-6, L - aK); sa = sR + aK * ct + (a - aK) * (1 - reach); m = 1 - close * u * u * (3 - 2 * u); }
+    }
     _o[0] = (oRx + _e[0] * out) * m; _o[1] = (oRy + _e[1] * out) * m; _o[2] = (oRz + _e[2] * out) * m;
     if (amp > 0 && a > aK) {
       const u = (a - aK) / Math.max(1e-6, L - aK), w = amp * u * Math.sin((2 * Math.PI * ((s.S || 0) - sa)) / Math.max(0.01, k.undulateWave));
       _o[0] += _u[0] * w; _o[1] += _u[1] * w; _o[2] += _u[2] * w;
+    }
+    if (tr) {
+      // Out of the sheet by the lift, from her body to the knee and closing past it with the rest of the offset.
+      const h = Math.min(a, aK) * lift * m * fade;
+      _o[0] += _ve[0] * h; _o[1] += _ve[1] * h; _o[2] += _ve[2] * h;
+      if (bow > 0 && a < aK) { const w = bow * Math.sin((Math.PI * a) / aK) * fade; _o[0] += _bq[0] * w; _o[1] += _bq[1] * w; _o[2] += _bq[2] * w; }
+      if (a > aT) { const u = (a - aT) / Math.max(1e-6, L - aT), w = tipA * u * u * fade; _o[0] += _q[0] * w; _o[1] += _q[1] * w; _o[2] += _q[2] * w; }
+      if (swayA > 0 && a > aK) {
+        // Fixed along her path: it runs back along the arm at her speed, and holds when she stops.
+        const u = (a - aK) / Math.max(1e-6, L - aK), w = swayA * fade * u * Math.sin((2 * Math.PI * ((s.S || 0) - sa)) / wave + phase), ca = Math.cos(tr.swayAng * 2), sn = Math.sin(tr.swayAng * 2);
+        _o[0] += (_ve[0] * ca + _e[0] * sn) * w; _o[1] += (_ve[1] * ca + _e[1] * sn) * w; _o[2] += (_ve[2] * ca + _e[2] * sn) * w;
+      }
     }
     turnOffset(_t0, W.tangent(sa, _t3), _u, _o, bendW);
     // Inside the room around her wake there, so the arm passes where she passed; from the knee on, as the base sits on her.
@@ -443,6 +559,12 @@ export function swingAxis(arm, n) {
   if (!(nl > 1e-6)) return 0;
   n[0] = nx / nl; n[1] = ny / nl; n[2] = nz / nl;
   return nl * Math.max(-1, Math.min(1, ax / cl / Math.cos(Math.PI / 3)));
+}
+
+/* Arm index's stroke phase off its side's, in pulses at hz: one of four steps per side, summing to zero. 0 with no stagger. */
+export function pumpPhase(index, k, hz) {
+  const s = k.pumpStagger;
+  return s > 0 && hz > 0 ? (s * hz * swimTraits(index, k.varySeed ?? 0).pump) / 0.75 : 0;
 }
 
 /* That swing as chain X turned about its root, into out. Null when there's no swing. */
@@ -498,12 +620,48 @@ export function swimTargets(arm, T, K) {
   // Eased toward the new pose as seen from the root, so she carries it at once and a sudden change of it arrives over poseTau.
   const Y = (g.Y ??= new Float64Array(n3)), f = g.eased ? 1 - Math.exp(-(arm._dt || 0) / Math.max(1e-3, k.poseTau ?? 0.12)) : 1;
   if (Number.isFinite(X[n3 - 1] + X[n3 - 2] + X[n3 - 3])) {
-    for (let i = 0; i < n3; i++) { Y[i] += (X[i] - R[i % 3] - Y[i]) * f; X[i] = R[i % 3] + Y[i]; }
+    const vary = g.eased ? swimVary(g.src) : 0;
+    if (vary > 0) {
+      // Each arm eases at a separate pace, and its far part slower, so a turn travels from the root out to the tip.
+      const tau = Math.max(1e-3, k.poseTau ?? 0.12) * (1 + (k.varyLag ?? 0) * (swimTraits(arm.index, k.varySeed ?? 0).lag + 0.75) / 1.5 * vary), dt = arm._dt || 0, tl = (k.tipLag ?? 0) * vary, N = arm.n - 1;
+      for (let p = 0; p <= N; p++) {
+        const u = p / Math.max(1, N), fp = 1 - Math.exp(-dt / (tau * (1 + tl * u * u)));
+        for (let i = p * 3; i < p * 3 + 3; i++) { Y[i] += (X[i] - R[i % 3] - Y[i]) * fp; X[i] = R[i % 3] + Y[i]; }
+      }
+    } else for (let i = 0; i < n3; i++) { Y[i] += (X[i] - R[i % 3] - Y[i]) * f; X[i] = R[i % 3] + Y[i]; }
     g.eased = true;
     arm.bendsFromPoints(X, T);
   }
-  trailingStiffness(arm, K, ak.stiffBehind * (k.armStiff ?? 1), Math.max(0.05, Math.min(0.95, k.knee)), ak.stiffBehind * (k.armTip ?? 0.1));
+  trailingStiffness(arm, K, ak.stiffBehind * (k.armStiff ?? 1), Math.max(0.05, Math.min(0.95, k.knee)), ak.stiffBehind * tipShare(arm, g, k));
+  const S0 = g.src.S || 0;
+  if (k.swimEase > 0 && S0 < k.swimEase && (g.src.tuck ??= tuckGate(g.src.wake, k)) > 0) {
+    // Tucked as she leaves, opening into the pose over swimEase of path: spread before her wake exists, the arms meet the rock she sits in.
+    const Tt = (g.Tt ??= new Float64Array(T.length)), u = S0 / k.swimEase, w = 1 - (1 - u * u * (3 - 2 * u)) * g.src.tuck, kt = ak.stiffIdle * 2;
+    Tt.fill(0);
+    for (let j = 0; j < arm.n - 1; j++) {
+      arm._curl(j, Tt, 2);
+      T[j * 2] = Tt[j * 2] + (T[j * 2] - Tt[j * 2]) * w; T[j * 2 + 1] = Tt[j * 2 + 1] + (T[j * 2 + 1] - Tt[j * 2 + 1]) * w;
+      K[j] = kt + (K[j] - kt) * w;
+    }
+  }
   return 0;
+}
+
+/* How tucked a swim's arms leave, 0–1, read once per wake into src.tuck, which its owner clears: by how far the wake straight behind her runs into rock. */
+function tuckGate(W, k) {
+  const m = (W.roomAt(0.2) + W.roomAt(0.3)) / 2, u = clamp01(-m / Math.max(1e-3, k.swimEaseRoom ?? 0.03));
+  return u * u * (3 - 2 * u);
+}
+
+/* The share of stiffBehind past the knee: armTip, firmed toward pumpTip while this arm's swing shrinks (its stroke closing). */
+function tipShare(arm, g, k) {
+  const tip = k.armTip ?? 0.1, s = g.src, phi = s.flares?.[arm.index] ?? s.flare ?? 0;
+  if (!(k.pumpTip > tip) || !k.armPump || !phi) { g.pf = phi; g.cw = 0; return tip; }
+  const want = phi < g.pf ? 1 : 0, dt = arm._dt || 0;
+  g.pf = phi;
+  // Eased over a muscle's twitch, so a joint's stiffness never steps from one tick to the next.
+  g.cw = (g.cw ?? 0) + (want - (g.cw ?? 0)) * (dt > 0 ? 1 - Math.exp(-dt / 0.05) : 0);
+  return tip + (k.pumpTip - tip) * g.cw * Math.min(1, Math.max(0, k.pumpAmp ?? 1));
 }
 
 /* The recoil: the arm holds the pose it has, and the joints at and behind a noxious touch bend so the touched segment

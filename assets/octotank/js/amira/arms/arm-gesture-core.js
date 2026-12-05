@@ -3,8 +3,10 @@
 
 export const GESTURE_KNOBS = {
   on: false,
+  calm: 1,               // how calm her awake idle grows while she rests (arm-core.js calm knobs)
+  drape: false,          // and whether her idle arms rest then, gathered onto what they lie on
   gap: 8,                // s, mean start to start at rest; a gesture due while `max` run waits for one to end
-  gapPerch: 6,           // and on a perch
+  gapPerch: 10,          // and on a perch, where few arms are free and each owes its refractory time
   max: 2,                // gestures at once, never on neighboring arms
   refract: 20,           // s an arm waits after its last gesture
   kinds: { curl: 1, reach: 1, resettle: 1, wave: 1 },   // pick weights; 0 turns a kind off

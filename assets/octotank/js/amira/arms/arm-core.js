@@ -60,6 +60,10 @@ export const ARM_KNOBS = {
   wanderSnap: 0.18,      // m: a target this near a surface is pulled onto it
   wanderGap: 0.015,
   wanderTau: 1.6,        // s, smoothing on the target the base actually follows
+  calmIn: 4,             // s for a calm idle (arm.calm, settled at rest) to take hold; it lets go at the restTau pace
+  calmRate: 0.25,        // share of its wander rate a calm arm keeps
+  calmFollow: 3,         // × wanderTau, the pace a calm arm's aim and awake bend follow a new pick
+  calmNoise: 0.35,       // share of the idle ripple a calm arm keeps
   aimShare: 0.7,         // fraction of a joint's limit each aiming joint may take
   reachSpeed: 0.35,      // m/s, the bend's peak speed unless a reach asks for another
   bendSpeedMax: 0.5,     // m/s the bend never passes
@@ -1161,7 +1165,11 @@ export class Arm {
     this.reachB = 0;          // where the traveling bend is, 0 at the root to 1 at the tip, by rest arc
     this.contact = 0.5;       // the last reach's contact point, as a fraction of the rest length
     this.resting = false;
+    this.restCurl = 0;        // a share of the resting curl its gathered rest keeps at least (loco-perch.js: arms held close on a perch)
+    this.restAsks = null;     // controllers asking it to rest apart from `resting` (a Set of names); either one rests it
     this.restW = 0;
+    this.calm = 0;            // 0–1, how calm its awake idle is told to be (loco-living.js); calmW follows it
+    this.calmW = 0;
     this.awake = [0, 0];      // the awake idle bend's direction in the root frame, smoothed
     this.awakePick = [1, 0];
     this.wander = [0, 0, 0];
@@ -1399,10 +1407,24 @@ export class Arm {
     this.awakePick[0] = F.cu * c - F.cv * s; this.awakePick[1] = F.cu * s + F.cv * c;
   }
 
+  /* A clean calm for a new scenario: none asked, none applied, and no pick the calm put off past wanderMax. */
+  calmReset() {
+    this.calm = 0; this.calmW = 0;
+    if (this.wanderAt > this.time + this.knobs.wanderMax) this.wanderAt = this.time + this.knobs.wanderMax;
+  }
+
+  /* calmW toward calm: in over calmIn, out at the rest pace; waking, a pick the calm put off comes due within wanderMax. */
+  _calmStep(dt) {
+    const k = this.knobs, want = Math.max(0, Math.min(1, this.calm || 0)), was = this.calmW;
+    const rate = dt / Math.max(1e-3, want > was ? k.calmIn : k.restTau);
+    this.calmW = !this.started ? want : Math.max(0, Math.min(1, was + Math.max(-rate, Math.min(rate, want - was))));
+    if (want < was && this.wanderAt > this.time + k.wanderMax) this.wanderAt = this.time + k.wanderMax;
+  }
+
   _idleTargets(dt, world) {
     const k = this.knobs, F = this.frame, S = this.n - 1, T = this.idleT, t = this.time, ph = this.phase;
-    const rw = this.restW, noise = k.noiseAmp * (1 - rw * (1 - k.restNoise));
-    const f = 1 - Math.exp(-dt / Math.max(1e-3, k.wanderTau));
+    const rw = this.restW, cw = this.calmW, quiet = cw > 0 ? 1 - cw * (1 - k.calmNoise) : 1, noise = k.noiseAmp * (1 - rw * (1 - k.restNoise)) * quiet;
+    const f = 1 - Math.exp(-dt / Math.max(1e-3, k.wanderTau * (cw > 0 ? 1 + cw * (k.calmFollow - 1) : 1)));
     const A = this.awake, Ap = this.awakePick;
     if (!this.started) { this._pickAwake(); A[0] = Ap[0]; A[1] = Ap[1]; }
     A[0] += (Ap[0] - A[0]) * f; A[1] += (Ap[1] - A[1]) * f;
@@ -1434,11 +1456,11 @@ export class Arm {
       T[j * 2] += amp * (Math.sin(2 * Math.PI * k.noiseHz * t + ph[0] - w) + 0.6 * Math.sin(2 * Math.PI * k.noiseHz2 * t + ph[1] - 1.7 * w));
       T[j * 2 + 1] += amp * (Math.sin(2 * Math.PI * k.noiseHz * 1.13 * t + ph[2] - w) + 0.6 * Math.sin(2 * Math.PI * k.noiseHz2 * 0.87 * t + ph[3] - 1.3 * w));
       // Twist lives in the middle and far end of the arm, never at the base.
-      this.twistIdle[j] = k.twistAmp * smoothstep(0.2, 0.5, s) * Math.sin(2 * Math.PI * k.noiseHz * 0.7 * t + ph[4] - 0.8 * w) * (1 - rw * (1 - k.restNoise));
+      this.twistIdle[j] = k.twistAmp * smoothstep(0.2, 0.5, s) * Math.sin(2 * Math.PI * k.noiseHz * 0.7 * t + ph[4] - 0.8 * w) * (1 - rw * (1 - k.restNoise)) * quiet;
     }
     // The exploration target: a fresh pick every few seconds, pulled onto a nearby surface, followed smoothly.
     if (this.time >= this.wanderAt || !this.started) {
-      const ini = this.initiative, low = ini !== 1;
+      const ini = cw > 0 ? this.initiative * (1 - cw * (1 - k.calmRate)) : this.initiative, low = ini !== 1;
       if (!low) this.wanderAt = this.time + k.wanderMin + this.rng() * (k.wanderMax - k.wanderMin);
       else this.wanderAt = this.time + (k.wanderMin + this.rng() * (k.wanderMax - k.wanderMin)) / Math.max(0.05, ini);
       const cone = Math.min(1.4, k.wanderCone);
@@ -1928,7 +1950,9 @@ export class Arm {
     const Fp = this.frame.p;
     this._jumped = this.started && !(len3(Fp[0] - this.P[0], Fp[1] - this.P[1], Fp[2] - this.P[2]) <= k.jumpReset);
     const restRate = dt / Math.max(1e-3, k.restTau);
-    this.restW = !this.started ? (this.resting ? 1 : 0) : Math.max(0, Math.min(1, this.restW + (this.resting ? restRate : -restRate)));
+    const resting = this.resting || this.restAsks?.size > 0;
+    this.restW = !this.started ? (resting ? 1 : 0) : Math.max(0, Math.min(1, this.restW + (resting ? restRate : -restRate)));
+    if (this.calm > 0 || this.calmW > 0) this._calmStep(dt);
     this._idleTargets(dt, world);
     let gripWant = 0;
     if (this.goal) gripWant = this._goalTargets(dt);

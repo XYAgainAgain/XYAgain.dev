@@ -3,7 +3,9 @@ import {
   wantPushers, crowd, hazard, fires, releaseReason, surfaceMode, capFor, arrivedPlace, arrivedEpisode, stallStep, yawTerm, toneAccel,
   pickCrew, suspendStep, strokeWait, curiosity, breakAllowed, feetTurn,
 } from './locomotion-core.js';
-import { steerAccel } from './loco-jet-core.js';
+import { steerAccel, swimSpeed } from './loco-jet-core.js';
+import { CONTACT_KNOBS, assistNeed, gapAhead, strokeWork, mantlePaid } from './contact-core.js';
+import { TRAVEL_KNOBS } from './loco-travel-core.js';
 import { STANCE_KNOBS, hzGains } from './stance-core.js';
 import { section } from '../../diag/panel.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
@@ -83,6 +85,7 @@ export class Locomotion {
     this.holdBy = null;       // a hold that gives way to a jet (the den's settle), by its release(why)
     this.flipped = false;     // the righting reflex has her: nothing plants and the stance stays off until she is over
     this.perching = false;    // the perch mode has her: no stance, and no stroke starts while she lets go of a perch
+    this.routing = false;     // a routed trip's waypoint stands in the travel, so she can't arrive there
     this.time = 0;
     this.c = [0, 0, 0]; this._cPrev = [0, 0, 0]; this._started = false;
     this.v = [0, 0, 0];
@@ -139,6 +142,9 @@ export class Locomotion {
     this.breakArm = -1; this._breakP = [0, 0, 0]; this._breakRecent = [];
     this.breakLog = [];
     this._dt = 0;
+    // The crawl's assist: its spell, course, and a session tally.
+    this.assist = { on: false, wait: 0, why: null, vT: 0, dir: [0, 0, 0], axis: [0, 1, 0], on8: new Uint8Array(n), acc: null, n3: [0, 0, 0], c: [0, 0, 0], v: [0, 0, 0], read: false, moved: 0, tick: 0, sqE: 0, armE: 0, paid: 0,
+      stats: { spells: 0, squeezes: 0, pushT: 0, dv: 0, firstT: null, firstSqT: null, ticks: 0, why: { stall: 0, gap: 0, climb: 0 }, ends: {} } };
     if (attention) attention.taken = (a) => !!this.knobs.recruit && (this.task[a] !== null || a === this.breakArm);
     const loc = section('loco'), k = this.knobs;
     loc.add({ name: 'Stance', label: () => (k.stanceFrame ? 'Stance: as a body' : 'Stance: eight pins'), run: () => { k.stanceFrame = !k.stanceFrame; } });
@@ -178,7 +184,7 @@ export class Locomotion {
   /* A clean slate between scenarios: the desire stops, the arms forget their stings and seal history, every listener
      with a reset (a carry) drops what it holds, and the recruiter's assignments and break end. */
   reset(why = 'reset') {
-    this.stop(why); this.arms.resetHistory?.(); for (const f of this.listeners) f.reset?.(why);
+    this.stop(why); this._assistEnd?.(why); this.arms.resetHistory?.(); for (const f of this.listeners) f.reset?.(why);
     if (this.knobs?.recruit) this._poolOff(why);
     this._fadeCap.fill(0);
     // The stance starts over from where she lies: a held one re-anchors there, so her arms aren't freed for a settle.
@@ -222,8 +228,9 @@ export class Locomotion {
     if (this.pose.focus?.point === d.point) this.pose.attend(null);
     for (let a = 0; a < this.n; a++) if (this.role[a] === PLANTED || this.role[a] === SEEK) this._release(a, 'done');
     if (this.knobs.recruit) for (let a = 0; a < this.n; a++) if (this.task[a] === 'stroke') this._unassign(a, 'done');
-    // A break ends with its desire, before a replacement desire can inherit it.
+    // A break and an assist spell end with their desire, before a replacement desire can inherit them.
     this._breakEnd('desire ended');
+    this._assistEnd?.('desire ended');
     if (this._recoverBase !== null) { this.arms.knobs.recoverRate = this._recoverBase; this._recoverBase = null; }
     d.resolve({ arrived, failed, t: +(this.time - d.t0).toFixed(3), source: d.source });
   }
@@ -234,9 +241,13 @@ export class Locomotion {
     this.ms = performance.now() - t0;
     if (dt > 0) this.msBuf[this.msCount++ % WINDOW] = this.ms;
     if (dt > 0) for (const f of this.listeners) f(dt);
+    // After the listeners, so a righting, a jet, or a climb's pin started this tick stops the squeeze before the mantle takes it.
+    if (this._assistLive) this._assistTick(dt);
   }
 
   _tick(dt) {
+    this._assistLive = false;
+    this.routing = false;
     if (!(dt > 0)) return;
     this.time += dt;
     this._dt = dt;
@@ -246,7 +257,7 @@ export class Locomotion {
     this.arms.travelling = !!this.desire && !this.hold;
     if (k.recruit) { this._recruitWas = true; this._sleepTick(); this._interrupts(); this._quietOff(); }
     else if (this._recruitWas) this._recruitOff();
-    if (this.hold) { m.wetIdle = !!this.holdBy && !this.desire; st.mode = 'held'; this._started = false; this._fadeCap.fill(0); return; }
+    if (this.hold) { this._assistEnd('held'); m.wetIdle = !!this.holdBy && !this.desire; st.mode = 'held'; this._started = false; this._fadeCap.fill(0); return; }
     if (this.pose.rigid || m.drive !== 'force') {
       if (this._live) this._standDown(2);
       this._live = false;
@@ -266,11 +277,13 @@ export class Locomotion {
     this._desire(dt);
     this._arms(dt);
     this._tone();
+    this._assistLive = true;
     st.mode = this.desire ? 'crawl' : st.stations ? 'station' : 'idle';
   }
 
   /* Off the body: everything planted lets go and the patches go back to the posture (2) or loose (0). */
   _standDown(mode) {
+    this._assistEnd('stand down');
     for (let a = 0; a < this.n; a++) if (this.role[a] !== IDLE && this.role[a] !== BUSY) this._release(a, 'done');
     this.role.fill(IDLE);
     this._fadeCap.fill(0);
@@ -298,6 +311,7 @@ export class Locomotion {
     if (!d) { st.stallT = 0; return; }
     if (d.entry) this._entryPoint(d.entry, d.point);
     if (!d.point.every(Number.isFinite)) return this._finish(false, 'lost target');
+    if (!this.c.every(Number.isFinite)) return this._finish(false, 'lost body');
     const wall = d.kind === 'place' && d.point[1] > 0.05, climb = this.modes.has('pull');
     // Up a wall with no climb registered, she goes to the floor below it and stops a standoff short.
     const T = this.travel;
@@ -328,6 +342,7 @@ export class Locomotion {
     // A thing arrives only when a sucker tastes that very thing: a taste episode on it, or any segment's sucker side
     // touching it. Never by nearness; one she can't reach runs into the stall's give-up instead.
     if (d.kind === 'toy' || d.kind === 'furniture') return arrivedEpisode(A.episodes ?? [], d.entry) >= 0 || this._touching(d.entry);
+    if (this.routing) return false;
     for (const m of this._modeList) { const r = m.arrived?.(this, d, T); if (r !== undefined) return r; }
     const up = d.point[1] > 0.05;
     return arrivedPlace(this.c, T, d.arriveR + (up && !wall ? k.wallStandoff : 0), !wall);
@@ -954,6 +969,99 @@ export class Locomotion {
     }
     this.mantle.armMode[a] = 0;
     this._set(a, role === SEEK ? COOL : role === STATION ? IDLE : RECOVER);
+  }
+
+  /* Whether the crawl may pulse this tick: the shortfall a squeeze may cover (m/s), 0 for none, or null when it mustn't (off, held, righting,
+     perching, threading a slot, another's breath hold, out of breath, calm and mantle-first, or steep with no haul). Sets the course and target speed. */
+  _assistNeed() {
+    const k = this.knobs, E = this.pulseEngine, m = this.mantle, d = this.desire, as = this.assist;
+    if (!E || !d || !(k.assist > 0) || !k.hybrid || !k.pulse || this.hold || !this._live || this.flipped || this.perching || this.arms.lead || this.modes.get('squeeze')?.active) return null;
+    if (m.breathHold && m.breathHold !== E.hold) return null;
+    const tr = this.wander?.travel, calm = !tr || tr.spell() === 'calm';
+    if (E.debt.jetting || !(E.debt.debt < (tr?.knobs ?? TRAVEL_KNOBS).breathLimit)) return null;
+    const pull = this.modes.get('pull'), steep = !!pull?.pullOn, D = steep ? this.d3 : this.dFlat, dir = as.dir;
+    dir[0] = D[0]; dir[1] = D[1]; dir[2] = D[2];
+    if (calm) {
+      // Calm spells never jet mantle-first: a squeeze pushes her along her mantle axis that way.
+      const ax = k.assistCalm > 0 ? m.mantleAxis(as.axis) : null;
+      if (!ax || ax[0] * dir[0] + ax[1] * dir[1] + ax[2] * dir[2] >= k.assistMantle) return null;
+    }
+    const S = this.swimMode, cap = S ? (calm ? S.knobs.speedCalm : S.speedAt(tr.energy.value)) : swimSpeed(d.urgency, k);
+    as.vT = Math.min(lerp(k.speedCalm, k.speedHurried, d.urgency), cap);
+    // On a steep travel her pulls carry her and the climb holds her between them (a hang pins its stations): a squeeze joins a haul
+    // and stops the tick it ends, mid-squeeze or not.
+    if (steep && !(k.assistHaul && this._hauling(pull))) { as.why = null; return null; }
+    // A gap is a floor crawl's: a steep course reaches open water whenever it rises toward a wall.
+    const dist = this.arms.sdf?.distance, gap = !steep && !!dist && gapAhead(this.c, dir, dist, k.assistAhead, (this.contact?.knobs ?? CONTACT_KNOBS).snap, as.n3);
+    const need = assistNeed(this.stall.ema, as.vT, this.phase, gap, steep, k);
+    as.why = !(need > 0) ? null : this.phase >= 1 ? 'stall' : gap ? 'gap' : 'climb';
+    return need;
+  }
+
+  _hauling(pull) {
+    for (let a = 0; a < this.n; a++) if (this.role[a] === PLANTED && this.strokeMode[a] === pull) return true;
+    return false;
+  }
+
+  /* The mantle covers what the arms don't: after assistWait of shortfall, a spell of squeezes along her travel, each sized as it
+     begins; the spell ends once a squeeze plans nothing, at once when it mustn't run. Her heading and dome are the crawl's. */
+  _assistTick(dt) {
+    const as = this.assist, E = this.pulseEngine;
+    if (!E || !(this.knobs.assist > 0)) return this._assistEnd('off');
+    const need = this._assistNeed(), tipped = as.read && as.moved !== this.mantle.moved;
+    this._massVel(dt);
+    // A Tip is no motion of hers: a spell under way ends with it.
+    if (tipped) this._assistEnd('moved');
+    if (!as.on) {
+      as.wait = need > 0 ? as.wait + dt : 0;
+      if (!(as.wait >= this.knobs.assistWait)) return;
+      E.startAssist();
+      as.on = true; as.wait = 0;
+      const S = as.stats;
+      S.spells++; S.firstT ??= this.time;
+      as.sqE = 0; as.armE = 0; as.paid = 0;
+    }
+    if (need === null) return this._assistEnd('gate');
+    const k = this.knobs, m = this.mantle, S = as.stats, dir = as.dir, v = as.v;
+    E.need = need; E.capV = as.vT;
+    E.readPosture(dir, v, Math.hypot(v[0], v[1], v[2]), m.mantleAxis(as.axis));
+    const n0 = E.clock.squeezes, a = E.assist(dt, this.time, v, as.vT, dir);
+    S.ticks++; if (as.why) S.why[as.why] += dt;
+    if (E.clock.squeezes !== n0 && E.clock.dv > 0) { S.squeezes++; S.dv += E.clock.dv; S.firstSqT ??= this.time; }
+    if (a > 0) {
+      const n = m.shell.count, A = as.acc ??= new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) { A[i * 3] = dir[0] * a; A[i * 3 + 1] = dir[1] * a; A[i * 3 + 2] = dir[2] * a; }
+      m.addAccel(A, { neutral: false });
+      S.pushT += dt;
+    }
+    // Breath pays for the mantle's share of the meters she makes along her travel, at the swim's price; the planted strokes pay the rest.
+    const on = as.on8, f = 1 - Math.exp(-dt);
+    for (let i = 0; i < this.n; i++) on[i] = this.role[i] === PLANTED ? 1 : 0;
+    as.sqE += (a - as.sqE) * f; as.armE += ((m.armForces ? strokeWork(m.armForces, on, dir, m.knobs.mass) : 0) - as.armE) * f;
+    as.paid = as.sqE > 0 ? mantlePaid(as.sqE, as.armE) : 0;
+    E.debt.add(Math.max(0, v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2]) * dt * as.paid, k.swimDebt);
+    if (!(need > 0) && !(E.clock.dv > 0)) this._assistEnd('done');
+  }
+
+  /* Her mass centroid's velocity into assist.v, as the jet reads hers: her crown swings with every stroke. A tick she didn't live
+     through (a hold, a rigid spell) or a Tip starts it over. */
+  _massVel(dt) {
+    const as = this.assist, m = this.mantle, P = m.positions, w = m.vertexMass, o = m.origin, c = as.c;
+    let M = 0, x = 0, y = 0, z = 0;
+    for (let i = 0, n = m.shell.count; i < n; i++) { M += w[i]; x += w[i] * P[i * 3]; y += w[i] * P[i * 3 + 1]; z += w[i] * P[i * 3 + 2]; }
+    x = x / M + o[0]; y = y / M + o[1]; z = z / M + o[2];
+    const fresh = as.read && as.moved === m.moved && Math.abs(this.time - dt - as.tick) < 1e-6;
+    as.v[0] = fresh ? (x - c[0]) / dt : 0; as.v[1] = fresh ? (y - c[1]) / dt : 0; as.v[2] = fresh ? (z - c[2]) / dt : 0;
+    c[0] = x; c[1] = y; c[2] = z;
+    as.read = true; as.moved = m.moved; as.tick = this.time;
+  }
+
+  _assistEnd(why) {
+    const as = this.assist;
+    if (!as?.on) { if (as) as.wait = 0; return; }
+    as.on = false; as.wait = 0; as.why = null;
+    as.stats.ends[why] = (as.stats.ends[why] ?? 0) + 1;
+    this.pulseEngine?.endAssist();
   }
 
   /* Tone: free patches pulled toward their rest shape in her live body frame, momentum-neutral. */

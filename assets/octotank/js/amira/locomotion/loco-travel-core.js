@@ -120,7 +120,8 @@ export function paceOf(e, k = TRAVEL_KNOBS) {
 
 /* Each way of making a trip, priced: { flat, rise, cross, energy, debt, jet } with jet true or why a jet can't start, and speeds { speedCalm, speedHurried, jetMeters }.
    Cost is seconds plus breath at what a full debt is worth to her; best is the cheapest that can go. Over the divider only the slot crosses, through the rock (cross 'tunnel') its passage.
-   With `swim` ({ length of its route or null, speed, launch, settle, cost per meter of a jet's, ready, lift, start, drop, perch, crawl }) a swim is priced too; a calm spell may swim. */
+   With `swim` ({ length of its route or null, speed, launch, settle, cost per meter of a jet's, ready, lift, start, drop, perch, crawl }) a swim is priced too; a calm spell may swim.
+   A swim with `routed` (and `flatR`, its route's flat length, and `share`) is one route at one price: the `one` row stands in for the swim and the crawl. */
 export function priceTrip({ flat = 0, rise = 0, cross = false, energy = 0, debt = 0, jet = true, swim = null } = {}, speeds, k = TRAVEL_KNOBS) {
   const e = clamp(energy, 0, 1), u = cross ? Math.max(paceOf(e, k).urgency, k.slotUrgency) : paceOf(e, k).urgency;
   const v = Math.max(1e-3, lerp(speeds.speedCalm, speeds.speedHurried, u) * k.crawlEff), up = Math.max(0, rise) / Math.max(1e-3, k.climbSpeed);
@@ -138,6 +139,12 @@ export function priceTrip({ flat = 0, rise = 0, cross = false, energy = 0, debt 
   h.ok = h.why === null;
   if (h.ok) h.cost = h.t + h.breath * worth;
   if (swim) priceSwim(modes, swim, { cross, debt, worth, jetMeters: speeds.jetMeters, urgency: u }, k);
+  if (swim?.routed && !cross) {
+    priceOne(modes, swim, { debt, worth, v, up }, k);
+    let best = 'one';
+    for (const m of ['hop', 'swing']) if (modes[m].ok && (!modes[best].ok || modes[m].cost < modes[best].cost)) best = m;
+    return { modes, best };
+  }
   let best = 'crawl';
   for (const m of ['hop', 'swing', 'swim']) if (modes[m]?.ok && (!modes[best].ok || modes[m].cost < modes[best].cost)) best = m;
   return { modes, best };
@@ -148,7 +155,7 @@ export function priceTrip({ flat = 0, rise = 0, cross = false, energy = 0, debt 
 function priceSwim(modes, s, { cross, debt, worth, jetMeters, urgency }, k) {
   const m = modes.swim = { label: 'swim', t: Infinity, breath: 0, cost: Infinity, ok: false, why: null, urgency };
   const L = Number.isFinite(s.length) ? s.length : null;
-  m.why = cross ? 'only the crawl crosses' : s.ready !== true ? String(s.ready) : !(s.lift >= k.swimRise) ? 'floor' : L === null ? 'no route' : null;
+  m.why = cross ? 'only the crawl crosses' : s.ready !== true ? String(s.ready) : !(s.lift >= k.swimRise || s.routed) ? 'floor' : L === null ? 'no route' : null;
   if (!m.why) {
     m.breath = (L * s.cost) / Math.max(1e-3, jetMeters);
     m.t = s.launch + L / Math.max(1e-3, s.speed) + s.settle;
@@ -160,6 +167,21 @@ function priceSwim(modes, s, { cross, debt, worth, jetMeters, urgency }, k) {
   if (s.drop > 0) { c.t += s.drop / Math.max(1e-3, k.climbSpeed); if (c.ok) c.cost = c.t; }
   if (s.perch || s.start >= k.swimRise) Object.assign(modes.hop, { ok: false, why: s.perch ? 'perch' : 'off the floor', cost: Infinity });
   if (s.perch && s.crawl === false) Object.assign(c, { ok: false, why: 'unreachable', cost: Infinity });
+}
+
+/* A routed trip's one row: the route at swim pace with the mantle paying `share` of the swim's breath, or crawled along the
+   route's flat length when the mantle can't fly it; `via` says which. The crawl row keeps the straight price as the fallback's. */
+function priceOne(modes, s, { debt, worth, v, up }, k) {
+  const sw = modes.swim, c = modes.crawl, share = clamp(Number.isFinite(s.share) ? s.share : 1, 0, 1);
+  const o = modes.one = { label: c.label, t: Infinity, breath: 0, cost: Infinity, ok: false, why: null, urgency: sw.urgency, via: null, share };
+  if (sw.why === null || sw.why === 'breath') {
+    const breath = share === 1 ? sw.breath : sw.breath * share;
+    if (!(debt + breath > k.breathLimit)) Object.assign(o, { label: 'swim', t: sw.t, breath, cost: sw.t + breath * worth, ok: true, via: 'swim' });
+  }
+  const flatR = Number.isFinite(s.flatR) ? s.flatR : null;
+  const t = flatR === null ? c.t : flatR / v + up + (s.drop > 0 ? s.drop / Math.max(1e-3, k.climbSpeed) : 0);
+  if (c.ok && (!o.ok || t < o.cost)) Object.assign(o, { label: c.label, t, breath: 0, cost: t, ok: true, via: 'crawl', urgency: c.urgency });
+  if (!o.ok) o.why = sw.why === null ? 'breath' : `${sw.why}; ${c.why ?? 'crawl'}`;
 }
 
 /* The floor spot a hop to target p lands on: p itself, or for a spot up or by the glass or the divider (panel { x, t }) the

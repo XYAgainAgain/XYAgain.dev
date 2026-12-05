@@ -35,6 +35,41 @@ export function relaxBends(R, L, lim, f, n) {
   return R;
 }
 
+/* The gesture the gathered rest rides (s.g), how fully (s.k), and at what weight (s.w), kept in s between ticks.
+   When a program takes the arm, s.w holds its last value and s.k fades to 0 over fade s. */
+export function rideStep(s, goal, w, dt, fade) {
+  if (goal?.kind === 'gesture' && goal.D) { s.g = goal; s.k = 1; s.w = w; s.t = -1; }
+  else if (s.g && !goal && s.t < 0) { s.w = w; if (!(w > 1e-3)) s.g = null; }
+  else if (s.g) {
+    s.t = Math.max(0, s.t) + dt;
+    const u = fade > 0 ? Math.min(1, s.t / fade) : 1;
+    s.k = 1 - u * u * (3 - 2 * u);
+    if (!(s.k > 0)) s.g = null;
+  }
+  if (!s.g) { s.k = 0; s.w = 0; s.t = -1; }
+  return s;
+}
+
+/* Each joint's live bend L raised to floor[j] toward the suckers (cu, cv) where it curls less, so a free arm coils in instead of hanging straight.
+   A joint beside a node marked in blocked (touching last tick) keeps its live bend, so the floor never loads it against the rock. */
+export function curlFloor(L, cu, cv, floor, n, blocked = null) {
+  for (let j = 0; j < n; j++) {
+    if (blocked && (blocked[j] || blocked[j + 1])) continue;
+    const p = L[2 * j] * cu + L[2 * j + 1] * cv, e = floor[j] - p;
+    if (e > 0) { L[2 * j] += e * cu; L[2 * j + 1] += e * cv; }
+  }
+  return L;
+}
+
+/* The gathered rest, blended into B by gw. With a gesture's bends d at weight w riding, R holds where it was (live bends
+   that include the gesture would walk it) and the target is R + d·w; without, R creeps a share f onto the live bends L. */
+export function gatherRest(B, R, L, lim, f, gw, d, w, n) {
+  if (!d) { relaxBends(R, L, lim, f, n); return blendBends(B, R, gw, B); }
+  const s = Math.min(1, Math.max(0, gw));
+  for (let i = 0; i < 2 * n; i++) B[i] += (R[i] + d[i] * w - B[i]) * s;
+  return B;
+}
+
 /* out = a + (b − a)·w per entry; w 0 copies a exactly, w 1 b. */
 export function blendBends(a, b, w, out) {
   if (!(w > 0)) { if (out !== a) out.set(a); return out; }

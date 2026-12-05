@@ -553,8 +553,9 @@ export class Arms {
       // What the hold, from whichever chain gave it, added to the rest shape this tick.
       const H = this.holdDelta[a], R = arms[a].rest;
       for (let i = 0; i < H.length; i++) H[i] = R[i] - H[i];
-      // A rod in the shared solve already moved her; the explicit wrench is only for her loads with ?couple=0.
-      if (this.rodKnobs.wrench && !shadow && dt > 0 && !this.joined[a]) this._rootWrench(a);
+      // A joined rod moves her in the shared solve; the explicit wrench is for a rod sitting out a shared tick. Fed back a
+      // tick late on every tick, as it would be with the solve off, it grows at her mass.
+      if (this.rodKnobs.wrench && this.coupling && !shadow && dt > 0 && !this.joined[a]) this._rootWrench(a);
       rodMs += performance.now() - t1;
     }
     const her = this.coupled ? this._her : null;
@@ -1428,12 +1429,12 @@ export class Arms {
     this.handBank.fill(0);
   }
 
-  /* Whether slot a's grip already weighs on her through its rod's root, so a carry mustn't pull her patch with it too:
-     a rod in the shared solve whose patch hangs free, or the explicit wrench. */
+  /* Whether slot a's grip weighs on her through its rod's root, so a carry mustn't pull her patch with it too:
+     a rod in the shared solve whose patch hangs free, or the explicit wrench, which runs only while the solve is on. */
   gripAtRoot(a) {
     if (!this.rods[a] || this.shadow || !this.rodKnobs.gripLoad) return false;
     if (this.joined[a]) return !(this.mantle.drive === 'force' && this.mantle.armMode[a] !== 0);
-    return !!this.rodKnobs.wrench;
+    return !!this.rodKnobs.wrench && !!this.coupling;
   }
 
   /* keepPlant leaves the released plant on record, so the same plant can't seal its foot again until the goal changes. */

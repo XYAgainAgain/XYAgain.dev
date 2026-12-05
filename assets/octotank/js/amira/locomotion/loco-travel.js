@@ -5,6 +5,7 @@ import { section } from '../../diag/panel.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 import { passageFit } from './loco-squeeze-core.js';
 import { passageOut } from './loco-passage-core.js';
+import { massCentroid } from './loco-swim.js';
 
 /* How she gets where Wander sends her, and how much she wants to go: her energy drifts through calm and restless spells,
    each trip is priced by mode (crawl, climb, the squeeze, a hop, a swing once she has one), and she takes the cheapest.
@@ -169,16 +170,20 @@ export class Travel {
     let can = this.calm ? 'calm' : this.canHop();
     // A hop whose launch meets rock straight away is refused, so the swim or the crawl takes the trip.
     if (sw && can === true && sw.hopBlocked(hopSpot(p, TANK, k, [0, 0, 0], panel))) can = 'blocked';
-    const swim = sw ? sw.offer(d, e) : null;
+    // One route: a guided hop whose course meets rock at every apex is priced as the routed trip instead.
+    const hop = L.hopMode, rock = !!sw && !!L.tripMode?.on && can === true && !!hop?.on && hop.clearTop(massCentroid(L.mantle), hopSpot(p, TANK, k, [0, 0, 0], panel)) === null;
+    if (rock) { can = 'course meets rock'; L.tripMode.stats.hopRock++; }
+    const swim = sw ? sw.offer(d, e, e, rock) : null;
     const price = priceTrip({ flat, rise, cross, energy: e, debt: jet?.debt.debt ?? 0, jet: can, swim }, { speedCalm: L.knobs.speedCalm, speedHurried: L.knobs.speedHurried, jetMeters: jet?.k.jetMeters ?? 3 }, k);
     const pick = price.modes[price.best];
+    let chosen = pick;
     d.urgency = clamp(pick.urgency, 0, 1);
-    let mode = price.best, label = pick.label;
+    let mode = price.best === 'one' ? (pick.via === 'swim' ? 'swim' : 'crawl') : price.best, label = pick.label;
     // A landing her body can't fit beside the rock is crawled instead.
     const spot = mode === 'hop' ? hopSpot(p, TANK, k, [0, 0, 0], panel) : null;
     if (spot && !clearOfRock(L.arms.phys, spot, this._reach ??= bodyReach(L.mantle))) {
       this.refusals.rock = (this.refusals.rock ?? 0) + 1;
-      mode = 'crawl'; label = price.modes.crawl.label; d.urgency = clamp(price.modes.crawl.urgency, 0, 1);
+      mode = 'crawl'; chosen = price.modes.crawl; label = chosen.label; d.urgency = clamp(chosen.urgency, 0, 1);
     }
     if (mode === 'hop') {
       const aim = [0, 0, 0];
@@ -192,10 +197,11 @@ export class Travel {
     if (cross) this.counts.far++;
     if (cross === 'tunnel') this.counts.tunnel = (this.counts.tunnel ?? 0) + 1;
     this.last = { mode, label, flat: +flat.toFixed(2), energy: +e.toFixed(2), crawl: +price.modes.crawl.cost.toFixed(1), hop: Number.isFinite(price.modes.hop.cost) ? +price.modes.hop.cost.toFixed(1) : price.modes.hop.why };
-    const sm = price.modes.swim;
+    const sm = price.modes.swim, one = price.modes.one;
     if (sm) this.last.swim = Number.isFinite(sm.cost) ? +sm.cost.toFixed(1) : sm.why;
-    // A perch neither the swim nor the crawl can reach is no trip.
-    if (!price.modes[mode].ok) L.stop('no way there');
+    if (one) this.last.one = one.ok ? `${one.via} ${one.cost.toFixed(1)}` : one.why;
+    // A perch neither the swim nor the crawl can reach is no trip. Judged on the chosen row: a routed swim's share can fit where the full swim row can't.
+    if (!chosen.ok) L.stop('no way there');
     return this.last;
   }
 

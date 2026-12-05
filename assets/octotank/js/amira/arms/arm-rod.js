@@ -2,7 +2,7 @@ import { ROD_KNOBS, frameQuat, jointQuat } from './arm-rod-core.js';
 import { CoupledRod } from './arm-rod-coupled.js';
 import { restArm, armVolume, projectPoint, travelPoint, focusChain, chainBends, bodyRadius } from './arm-core.js';
 import { solidsOf, capLength, sidePush, foldTarget } from './arm-clear-core.js';
-import { gatherWeight, liveBends, relaxBends, blendBends } from './arm-gather-core.js';
+import { gatherWeight, liveBends, gatherRest, rideStep, curlFloor } from './arm-gather-core.js';
 import { pumpTurn, pumpAxis } from './arm-plant-core.js';
 
 /* A rod arm's body chain: the intent Arm keeps its programs and its chain, its chain's bends set the rod's rest shape, and the
@@ -22,7 +22,7 @@ export const ROD_ARM_KNOBS = {
   limitGain: 10,         // that spring's reach: at the limit it bears this many times (limit − soft limit) of the joint's own stiffness, its slope 3× that
   limitTwist: 0.33,      // share of that spring the joint's twist takes: stiff in bend alone, a joint's twist rate ran 4–30× a free joint's and her time on her back rose
   restFollow: 0.05,      // s the rest shape takes to follow the chain's bends: its contact moves them a little every tick, and a soft rod takes each as a shove
-  pumpAt: 'rest',        // the arm pump turns joint 0's finished rest ('rest'), or the intent chain before its easing and limits ('chain')
+  pumpAt: 'rest',        // the arm pump turns joint 0's finished rest ('rest'), or the intent chain before its easing and limits ('chain': the root swing alone, for comparison, with no curl or quiet on rock)
   rest: 'chain',         // the rest shape: the intent's chain as its contact laid it, its posed bends ('bends', which can
                          // run through her body), or 'targets' (its programs' own, with the rod as their spring)
   // The gathered rest (arm-gather-core.js): resting with nothing to do, the rest shape creeps onto the rod's own bends, so the
@@ -31,6 +31,8 @@ export const ROD_ARM_KNOBS = {
   gatherFrom: 0.3,       // restW where the rest shape starts letting go of the chain
   gatherTo: 0.9,         // and where it has let go
   relaxTau: 1,           // s the relaxed rest shape takes to creep onto the rod's own bends
+  gatherRide: true,      // a gesture adds its bends to the gathered rest instead of taking the arm back to the chain
+  rideFade: 0.3,         // s for that ride to hand over when a program takes the arm mid-gesture
   hold: 'rod',           // whose contact bends later rest shapes: 'rod', 'ghost' (the intent chain's own), or 'off'
   stiffRef: 90,          // 1/s² of authored joint stiffness that leaves the rod's bending as is, in targets mode
   rootShare: 0.033,      // the drawn arm's root radius over the full arm's length, the front pair's too
@@ -111,7 +113,7 @@ export const ROD_ARM_KNOBS = {
   gripCos: 0.7,          // a surface whose normal is this near up is a floor
   gripSoft: 0.1,         // share of its stiffness a joint on the floor keeps: its rest shape rides her, and held to it the arm skates whatever the grip does
   gripSoftTau: 0.15,     // s a joint takes to soften and firm: read tick by tick, contact's flicker would shake it
-  wrench: false,         // the root's force and torque reach her body, a tick late; explicit, so at her mass it grows
+  wrench: false,         // a rod sitting out a shared-solve tick hands her its root's force and torque, a tick late; never with the solve off, where it grows
   wrenchSpread: 'body',  // over all of her as a rigid body would take it, or 'patch', the arm's own
   // The shared solve (?couple=1) alone reads these.
   coupleTurn: 0.08,      // rad a carry may turn a rod onto her shell's root frame in one tick
@@ -305,15 +307,17 @@ export class RodArm {
         for (let a = 0; a < E.length; a++) B[a] = E[a] += (B[a] - E[a]) * f;
       } else this._Be = null;
       // Resting with nothing to do, the shape lets go of the chain for one creeping onto the rod's own bends (a program, a tuck or
-      // a reach, takes it back); awake, the relaxed shape tracks the chain, so letting go starts with no jump.
-      const gw = k.gather && fromChain && this.started ? gatherWeight(arm.restW, k.gatherFrom, k.gatherTo) * (1 - arm.w) : 0, R = this._Br ??= new Float64Array(B.length);
+      // a reach, takes it back, and a gesture rides on it); awake, the relaxed shape tracks the chain, so letting go starts with no jump.
+      const ride = rideStep(this._ride ??= { g: null, k: 0, w: 0, t: -1 }, k.gatherRide ? arm.goal : null, arm.w, Math.max(0, dt), k.rideFade), rk = ride.k;
+      const gw = k.gather && fromChain && this.started ? gatherWeight(arm.restW, k.gatherFrom, k.gatherTo) * (rk + (1 - rk) * (1 - arm.w)) : 0, R = this._Br ??= new Float64Array(B.length);
       if (gw > 0) {
-        relaxBends(R, liveBends(rod.q, rod.qg, arm.twist, rod.n, this._Bl ??= new Float64Array(B.length)), lim, dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.relaxTau)) : 0, rod.n);
-        blendBends(B, R, gw, B);
+        const L = ride.g ? null : liveBends(rod.q, rod.qg, arm.twist, rod.n, this._Bl ??= new Float64Array(B.length));
+        if (L && arm.restCurl > 0 && !this.gripping && (!arm.goal || arm.goal.kind === 'gesture')) curlFloor(L, arm.frame.cu, arm.frame.cv, this._curlFloor(arm.restCurl, arm.restCurlBase ?? 0), rod.n, this._touched);
+        gatherRest(B, R, L, lim, dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.relaxTau)) : 0, gw, ride.g?.D ?? null, ride.w * rk, rod.n);
       } else R.set(B);
       this.gatherW = gw;
       rod.setRestFromBends(B, arm.twist, arm.lam);
-      if (!viaChain) this._pumpRest();
+      if (!viaChain) { this._pumpQuiet(dt); this._pumpRest(); }
       // Soft tissue, firmed where the program braces: a braced stretch of arm is braceFactor times stiffer, a relaxed one is
       // the passive tissue (with the muscle map's own small change in muscle mode).
       const M = arm.knobs.muscle ? arm.mus : null, g = this.grab;
@@ -324,19 +328,65 @@ export class RodArm {
       if (k.grip > 0 && k.gripSoft < 1) this._floorJoints(dt);
       if (lim && k.limitGain > 0 && this.started) this._limitSpring(B, lim, dt);
       else this._Ls.fill(0);
+      if (!viaChain) this._pumpCurl();
     }
+  }
+
+  /* The resting curl per joint (arm-core.js _curl) times share, plus base rad: the least a relaxed shape curls toward the suckers. */
+  _curlFloor(share, base) {
+    const ak = this.intent.knobs, n = this.rod.n, F = this._cf ??= new Float64Array(n), S = Math.max(1, this.intent.n - 2);
+    for (let j = 0; j < n; j++) F[j] = base + share * (ak.curlBase + ak.curlTip * Math.pow(j / S, ak.curlPow));
+    return F;
   }
 
   /* The arm pump as a turn of joint 0's rest about the pump's axis: the whole rest shape swings about the root, after the rest's
      easing and limit spring, which would hold a pulse back. */
   _pumpRest() {
-    const n = this._pn ??= [0, 0, 0], phi = pumpAxis(this.intent, n);
+    const n = this._pn ??= [0, 0, 0], phi = pumpAxis(this.intent, n) * (this._pq ?? 1);
     if (!phi) return;
     const F = this.intent.frame, R = this.rod.rest, h = Math.sin(phi / 2), w = Math.cos(phi / 2);
     const ax = h * (n[0] * F.u[0] + n[1] * F.u[1] + n[2] * F.u[2]), ay = h * (n[0] * F.v[0] + n[1] * F.v[1] + n[2] * F.v[2]), az = h * (n[0] * F.d[0] + n[1] * F.d[1] + n[2] * F.d[2]);
     const bx = R[0], by = R[1], bz = R[2], bw = R[3];
     R[0] = w * bx + ax * bw + ay * bz - az * by; R[1] = w * by - ax * bz + ay * bw + az * bx;
     R[2] = w * bz + ax * by - ay * bx + az * bw; R[3] = w * bw - ax * bx - ay * by - az * bz;
+  }
+
+  /* How much of the pump this arm takes, 0–1: it lets go of the stroke over a tenth of pumpTouch while its rod touches the furniture
+     (last tick's contact), and takes it back over pumpTouch once clear. */
+  _pumpQuiet(dt) {
+    // A rod restarting (a reset, a root jump) has no contact yet.
+    if (!this.started) { this._rock = false; this._pq = 1; }
+    const T = this.intent.goal?.src?.k?.pumpTouch, q = this._pq ?? 1;
+    if (!(T > 0)) { this._pq = 1; return; }
+    this._pq = this._rock ? Math.max(0, q - (dt > 0 ? (10 * dt) / T : 0)) : Math.min(1, q + (dt > 0 ? dt / T : 0));
+  }
+
+  /* Whether a node this pass touched lies on the furniture (world.distance: rock, walls, sand), not only on her skin or a toy.
+     Only a swim goal's fade reads it. */
+  _onFurniture(world) {
+    if (!(this.intent.goal?.src?.k?.pumpTouch > 0) || !world?.distance) return false;
+    const X = this.X, t = this._touched, nb = this._fn ??= [0, 0, 0];
+    for (let i = 1; i < this.n; i++) if (t[i] && world.distance(X[i * 3], X[i * 3 + 1], X[i * 3 + 2], nb) < 1.5 * this.rad[i]) return true;
+    return false;
+  }
+
+  /* The swing carried on past the root as an even curl: each later joint's rest turns about the pump's axis, read in the live
+     frame before it, by pumpBend of the swing times the segment's share of the arm. After the limit spring, which would hold it. */
+  _pumpCurl() {
+    const arm = this.intent, b = arm.goal?.src?.k?.pumpBend;
+    if (!(b > 0)) return;
+    const n = this._pn ??= [0, 0, 0], phi = pumpAxis(arm, n) * (this._pq ?? 1), L = arm.arc0[this.n - 1];
+    if (!phi || !(L > 0)) return;
+    const q = this.rod.q, R = this.rod.rest, S = this.n - 1;
+    for (let j = 1; j < S; j++) {
+      const a = 4 * (j - 1), qx = -q[a], qy = -q[a + 1], qz = -q[a + 2], qw = q[a + 3];
+      const tx = 2 * (qy * n[2] - qz * n[1]), ty = 2 * (qz * n[0] - qx * n[2]), tz = 2 * (qx * n[1] - qy * n[0]);
+      const lx = n[0] + qw * tx + qy * tz - qz * ty, ly = n[1] + qw * ty + qz * tx - qx * tz, lz = n[2] + qw * tz + qx * ty - qy * tx;
+      const th = (phi * b * arm.len0[j - 1]) / L, h = Math.sin(th / 2), w = Math.cos(th / 2), ax = h * lx, ay = h * ly, az = h * lz, o = 4 * j;
+      const bx = R[o], by = R[o + 1], bz = R[o + 2], bw = R[o + 3];
+      R[o] = w * bx + ax * bw + ay * bz - az * by; R[o + 1] = w * by - ax * bz + ay * bw + az * bx;
+      R[o + 2] = w * bz + ax * by - ay * bx + az * bw; R[o + 3] = w * bw - ax * bx - ay * by - az * bz;
+    }
   }
 
   /* Each joint's limit this tick: the turn off her body as the intent has it, the rest on the intent's ramp up to limitTip, a fetch's raise kept. */
@@ -394,7 +444,7 @@ export class RodArm {
     this._sync();
     const rod = this.rod, F = arm.frame, q = frameQuat(F.u, F.v, F.d, this._q);
     // A root that jumped (a reset, a teleport) laid the intent chain afresh; dragged there, the rod would whip.
-    if (arm._jumped) this.started = false;
+    if (arm._jumped) { this.started = false; this._ride = null; }
     this._rest(dt);
     if (!this.started) {
       // On the intent chain as it lies, which its own contact has already laid clear at full length.
@@ -470,6 +520,7 @@ export class RodArm {
       }
     }
     if (S) this._clear(world, body, S);
+    if (last) this._rock = this._onFurniture(world);
     Q.set(X);
     this._fresh = false;
     this._first = false;
@@ -649,7 +700,10 @@ export class RodArm {
   get contactHold() { return { X: this.X, touched: this._touched, hit: this._hit }; }
 
   /* Seat the rod on the intent chain again, at rest. */
-  reset() { this.started = false; this.rod.gripRate.fill(0); this.rod._gLive = false; }
+  reset() { this.started = false; this._ride = null; this.rod.gripRate.fill(0); this.rod._gLive = false; }
+
+  /* Ends a gesture's ride at once, without the fade a program taking the arm gets. */
+  dropRide() { this._ride = null; }
 
   /* The same report as Arm.health, measured on the rod: lengths against its rest stretch, bends against the intent's limits. */
   health() {

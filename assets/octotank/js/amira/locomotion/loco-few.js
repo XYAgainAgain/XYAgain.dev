@@ -177,7 +177,7 @@ export class Few {
       const arm = A.arms[i];
       if (typeof A.tuck === 'function') A.tuck(i);
       else arm.idle();
-      arm.resting = true;
+      (arm.restAsks ??= new Set()).add('few');
     }
     this._at = -1;
     return [...this.bound.keys()];
@@ -192,7 +192,7 @@ export class Few {
       A.unclaim(i, tier);
       const arm = A.arms[i];
       if (arm.goal?.kind === 'tuck') arm.idle();
-      arm.resting = A.resting;
+      arm.restAsks?.delete('few');
     }
     this._at = -1;
   }

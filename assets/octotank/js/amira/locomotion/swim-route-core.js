@@ -100,9 +100,10 @@ export function segmentClearance(space, a, b, need = 0, floor = 0.001) {
   return trace(space, a, b, need, 0, floor);
 }
 
-/* The least clearance along a→b, never more than `tol` above the true least. */
+/* The least clearance along a→b, never more than `tol` above the true least; −Infinity when an end isn't finite. */
 export function segmentMin(space, a, b, tol = 0.002) {
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz), e = Math.max(1e-6, tol);
+  if (!(L < Infinity)) return -Infinity;
   let s = 0, least = Infinity;
   for (;;) {
     const t = L > 0 ? s / L : 0, d = space(a[0] + dx * t, a[1] + dy * t, a[2] + dz * t);
@@ -363,6 +364,22 @@ export function pathLeft(pts, i, c) {
   const w = pts[i];
   let s = Math.hypot(w[0] - c[0], w[1] - c[1], w[2] - c[2]);
   for (let j = i + 1; j < pts.length; j++) s += Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1], pts[j][2] - pts[j - 1][2]);
+  return s;
+}
+
+/* The index of route pts' last waypoint a crawl follows on the floor: the foot of its first leg past the start's that climbs
+   more than rise × its flat run, else the last. */
+export function routeFoot(pts, rise = 1) {
+  for (let i = 2; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b[1] - a[1] > rise * Math.hypot(b[0] - a[0], b[2] - a[2])) return i - 1;
+  }
+  return pts.length - 1;
+}
+
+export function flatLength(pts) {
+  let s = 0;
+  for (let i = 1; i < pts.length; i++) s += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][2] - pts[i - 1][2]);
   return s;
 }
 

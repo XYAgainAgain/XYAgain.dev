@@ -28,7 +28,10 @@ export const PERCH_KNOBS = {
   feet: 4,                // stations at most from the arms sealed on the top
   feetEvery: 0.5,         // s between top-ups of her feet
   drape: true,            // the arms neither wrapping nor feet rest (curl in and gather) while perched
+  closeCurl: 1,           // share of the resting curl a draped arm keeps however it lies, so it coils in by the feet; 0 lets it hang
+  closeBase: 0.2,         // rad per joint that curl adds along the whole arm, so the part near her bends in too
   hold: true,             // once settled, the stance holds her as at rest, every arm in it, stations and wraps too
+  footCurl: 0.5,          // share of the resting curl the arm past a foot takes toward its suckers; 0 keeps the base aim's bends there
 };
 
 const sub = (a, b, out) => { out[0] = a[0] - b[0]; out[1] = a[1] - b[1]; out[2] = a[2] - b[2]; return out; };

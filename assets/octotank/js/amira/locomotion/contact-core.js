@@ -160,3 +160,38 @@ export function mantlePaid(squeeze, arms) {
   const s = Math.max(0, squeeze), a = Math.max(0, arms);
   return s + a > 1e-9 ? s / (s + a) : 1;
 }
+
+/* A planted stroke's engagement, 0–1: rising over one peel from its plant (t s ago) and falling over the last peel before the
+   soonest release it can see coming, tLeft s away, so its push neither starts nor stops in one tick. */
+export function strokeEase(t, tLeft, peel) {
+  if (!(peel > 0)) return 1;
+  return Math.min(t > 0 ? Math.min(1, t / peel) : 0, tLeft > 0 ? Math.min(1, tLeft / peel) : 0);
+}
+
+/* The crawl's jet assist. Every number is design; assist and assistCalm are taste calls. */
+export const ASSIST_KNOBS = {
+  assist: 0,              // ?assist=1: 0 off, 1 gaps and stalls, 2 also climbs whose pulls run slow
+  assistCalm: 1,          // in a calm spell: 0 none, 1 never mantle-first, never past the calm swim speed
+  assistSlow: 0.6,        // a climb runs slow under this share of the pace
+  assistMantle: 0.5,      // cos with her mantle axis past which a calm push is mantle-first
+  assistWait: 0.3,        // s a shortfall must stand before a spell of squeezes starts
+  assistHaul: true,       // on a steep travel, a squeeze only while a pull hauls her; false, never on one
+  assistAhead: CLIMB_KNOBS.reachAhead,   // m ahead along her crawl a surface must lie within snap of, or it is a gap
+};
+
+/* Whether nothing lies within snap (m) of the point `ahead` m from c along unit dir: a drop or open water where her arms would
+   reach next. distance(x, y, z, n) is the world's; n is scratch. */
+export function gapAhead(c, dir, distance, ahead, snap, n = [0, 0, 0]) {
+  const s = distance(c[0] + dir[0] * ahead, c[1] + dir[1] * ahead, c[2] + dir[2] * ahead, n);
+  return Number.isFinite(s) ? s > snap : true;
+}
+
+/* The shortfall (m/s) under pace vWant a crawl's squeeze may cover at her speed `along` on the travel, else 0: stalled (phase 1 or
+   more), with no spot ahead (gapAhead), or, with assist 2, on a steep travel under assistSlow of the pace. */
+export function assistNeed(along, vWant, phase, gapAhead, steep, k = ASSIST_KNOBS) {
+  if (!(k.assist > 0) || !(vWant > 0)) return 0;
+  const v = Number.isFinite(along) ? along : 0, short = vWant - Math.max(0, v);
+  if (!(short > 0)) return 0;
+  if (phase >= 1 || gapAhead) return short;
+  return k.assist >= 2 && steep && v < k.assistSlow * vWant ? short : 0;
+}

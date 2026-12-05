@@ -45,7 +45,7 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?bench=arm (her set aside, one arm on a mount: diag/bench.js)  ?rod=0 (the bench arm authored, no rod)  ?twin=1 (the bench's twin check; with ?toys=0)
    ?rods=none (her authored arms; all eight are rods by default)  ?rods=3,4 (only those arms rods)  ?rodmode=shadow (the rods run beside her
    authored arms, touching nothing)  ?couple=0 (each rod steps alone on a root dragged to her, nothing fed back; by default
-   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; with them, a rod outside the shared solve passes them on through the explicit root wrench, unstable)  ?den=0 (no settling in)
+   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)
    ?grabby=0 (seals as they were: no beat, no stretch and pop; the bench keeps them as they were unless ?grabby=1)  ?peel=0 (seals let go in one tick, not over a peel)  ?latch=0 (no wide berth after two stings)  ?firm=0 (stations' feet flicker like exploring ones)
    ?recruit=0 (no recruiter: each idle arm starts its strokes on its own hazard, every arm explores as it would at rest)
    ?glide=0 (her body answers force without the water she drags; ?addedMass= and ?addedSpin= set each share)
@@ -57,15 +57,23 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?pulse=0 (jets and swims push at one constant force against the mantle's linear drag: no squeezes, no coasts between)
    ?swimarms=0 (a jet's arms trail and a swim's tuck under her, not following her wake)
    ?armpump=0 (a swim's or jet's arms hold their opening through each pulse: no opening on the refill, no closing on the squeeze)
+   ?armvary=0 (a swim's or jet's trailing arms all laid by one rule: no per-arm opening, lift, reach, tip bend, sway, or lag)
+   ?pumpcurl=0 (the arm pump swings only the base: no curl down the arm, no staggered strokes, no firmer tip, no quieting on rock)  ?proxvary=0 (no per-arm bow in the trailing arms' near half)
+   ?swimease=0 (a swim's or jet's arms take the trailing pose at launch instead of opening out of a tuck over her first path)
    ?land=0 (a swim onto a top is called down as soon as her crown nears it: no aim over the rock, no braked sink, no feet planted)
    ?tightpace=0 (a swim slows to 0.4 of its speed where the room around her is down to the route's clearance)
    ?perch=0 (no perch anchoring: on a top nothing holds her but the stance, and no arm wraps a feature)  ?perchleave=0 (the swim's thrust pulls her seals off when she leaves an anchored perch)
-   ?wrapfix=0 (a wrap takes feedback and drag relax like any arm: contact bends its curl open, and relax lengthens it)
+   ?wrapfix=0 (a wrap takes feedback and drag relax like any arm: contact bends its curl open, and relax lengthens it)  ?perchfoot=0 (past a perch foot the arm keeps the base aim's bends, which can stand it up)  ?perchclose=0 (a perched arm that is neither foot nor wrap relaxes however it lies, so it can hang to the floor)
+   ?gatherride=0 (a gesture takes a gathered arm back to its intent chain)
    ?calm=0 (at rest, a turn from her eyes or the drift keeps her stations down, and a new station gets no fresh linger)
    ?smallfix=0 (a grip's proxy backs a toy out of rock at any speed, the Toy thrown check launches inside rock, the Climb check watches for falls from any wall hold, the perch key may pick a spot no swim lands on, the den digs wherever she rests)
-   ?hybrid=0 (no hybrid crawl-swim: no contact reading along her course, no crew in a swim)
+   ?hybrid=0 (no hybrid crawl-swim: no contact reading along her course, no crew in a swim, no pulse in a crawl)
    ?swimtouch=1 (a swim's crew strokes on the rock she passes; off, its arms trail the whole way)
+   ?assist=1 (a crawl pulses: a squeeze to cross a gap, leave a stall, or speed a slow climb)
+   ?onetrip=0 (no routed trips: a trip behind rock crawls straight at it, a hop into rock still flies, and the chooser prices the swim and the crawl apart)
+   ?pushoff=0 (a swim never starts from a face she holds: off the glass or a steep rock it is refused as not upright)  ?pushden=1 (a swim out of a den pushes off any two holds there, floor and roof included)
    ?gesture=1 (living gestures: a resting or perched arm's slow tip curl, stretch wave, reach, or resettle; off, only the idle drift)
+   ?restcalm=0 (with gestures on, the awake idle keeps its full drift at rest)  ?restdrape=1 (with gestures on, her idle arms rest at rest, gathered onto what they lie on)
    ?clear=0 (no whole-segment check against the divider and the rocks and no stretch cap: a segment's middle fixes as before)
    ?gather=0 (resting arms keep the chain's walked bends as their rest shape instead of relaxing onto their own; the bench too unless ?gather=1)
    ?tunnel=0 (the layout's squeeze zones fit no route: no passage trips, and a desire asking for one crawls straight)
@@ -152,8 +160,8 @@ async function boot() {
     // Her body answers her arms: they share one solve, the arms her locomotion moves riding her (Shared-Solve-On-Notes.md).
     // The panel's Shared solve switch turns it off live.
     const rods = rodArms(params.get('rods')), couple = params.get('couple') !== '0';
-    // Her rod arms push toys, bear their grips, and seal unless ?loads=0; a rod outside the shared solve passes
-    // it on through the explicit root wrench, which fed back a tick late grows tick on tick at her mass.
+    // Her rod arms push toys, bear their grips, and seal unless ?loads=0; a rod sitting out one shared tick passes
+    // them on through the explicit root wrench, off with the solve, since fed back every tick it grows at her mass.
     const rodKnobs = params.get('loads') !== '0' ? { toyPush: 'rod', gripLoad: true, seals: true, wrench: true } : {};
     // Before the build, whose first tick lays the rods' rest shapes.
     if (params.get('bends') === '0') rodKnobs.bendLimit = false;
@@ -208,15 +216,28 @@ async function boot() {
   if (params.get('pulse') === '0' && loco) loco.knobs.pulse = false;
   if (params.get('swimarms') === '0' && loco) loco.knobs.swimArms = false;
   if (params.get('armpump') === '0' && loco) loco.knobs.armPump = false;
+  if (params.get('armvary') === '0' && loco) loco.knobs.armVary = 0;
+  if (params.get('pumpcurl') === '0' && loco) { loco.knobs.pumpBend = 0; loco.knobs.pumpStagger = 0; loco.knobs.pumpTip = loco.knobs.armTip; loco.knobs.pumpTouch = 0; }
+  if (params.get('proxvary') === '0' && loco) loco.knobs.proxVary = 0;
+  if (params.get('swimease') === '0' && loco) loco.knobs.swimEase = 0;
   if (params.get('smallfix') === '0') arms.knobs.smallFix = false;
   if (params.get('land') === '0' && loco?.swimMode) loco.swimMode.knobs.land = false;
   if (params.get('tightpace') === '0' && loco?.swimMode) loco.swimMode.knobs.slowMin = 0.4;
   if (params.get('gesture') === '1' && loco?.living) loco.living.knobs.on = true;
+  if (params.get('restcalm') === '0' && loco?.living) loco.living.knobs.calm = 0;
+  if (params.get('restdrape') === '1' && loco?.living) loco.living.knobs.drape = true;
   if (params.get('hybrid') === '0' && loco) loco.knobs.hybrid = false;
   if (params.get('swimtouch') === '1' && loco) loco.knobs.swimTouch = true;
+  if (params.get('assist') === '1' && loco) loco.knobs.assist = 1;
+  if (params.get('onetrip') === '0' && loco) loco.knobs.oneTrip = false;
+  if (params.get('pushoff') === '0' && loco) loco.knobs.pushOff = false;
+  if (params.get('pushden') === '1' && loco?.pushMode) loco.pushMode.knobs.den = true;
   if (params.get('perch') === '0' && loco?.perchMode) loco.perchMode.knobs.on = false;
   if (params.get('perchleave') === '0' && loco?.perchMode) loco.perchMode.knobs.leave = false;
   if (params.get('wrapfix') === '0') { arms.knobs.wrapFeedback = true; arms.rodKnobs.relaxWraps = true; }
+  if (params.get('perchfoot') === '0' && loco?.perchMode) loco.perchMode.knobs.footCurl = 0;
+  if (params.get('perchclose') === '0' && loco?.perchMode) loco.perchMode.knobs.closeCurl = 0;
+  if (params.get('gatherride') === '0') arms.rodKnobs.gatherRide = false;
   if (params.get('calm') === '0' && loco) { loco.knobs.stationCalmCmd = false; loco.knobs.stationCalmZero = false; }
 
   // A long lens keeps the exhibit readable from the front while preserving its depth.

@@ -276,7 +276,9 @@ export class BodyParts {
 
   /* Point the funnel's mouth along a world direction (the jet's outflow) until called with null, when it swings again. */
   aimSiphon(dir) {
-    this._aim = dir && Number.isFinite(dir[0] + dir[1] + dir[2]) && Math.hypot(dir[0], dir[1], dir[2]) > 1e-6 ? [dir[0], dir[1], dir[2]] : null;
+    if (!(dir && Number.isFinite(dir[0] + dir[1] + dir[2]) && Math.hypot(dir[0], dir[1], dir[2]) > 1e-6)) { this._aim = null; return; }
+    const a = this._aim = this._aimAt ??= [0, 0, 0];
+    a[0] = dir[0]; a[1] = dir[1]; a[2] = dir[2];
   }
 
   /* The siphon's mouth direction in world space, for the jet. */

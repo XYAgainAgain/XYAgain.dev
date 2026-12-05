@@ -1,12 +1,12 @@
-import { JET_KNOBS, PULSE_KNOBS, OxygenDebt, jetSpeed, swimSpeed, jetThrust, swimThrust, steerAlpha, yawPitchAlpha, steerAccel, domeCancel, adrift, stopDistance, rayHit, smoothstep, clamp, PulseClock, PumpTune, refillOpen, pulseImpulse, pulseRate, strokeDepth, waterDrag, entrained, frontalArea, dampBack } from './loco-jet-core.js';
+import { JET_KNOBS, PULSE_KNOBS, jetSpeed, swimSpeed, jetThrust, swimThrust, steerAlpha, yawPitchAlpha, steerAccel, domeCancel, adrift, stopDistance, rayHit, smoothstep, clamp, PumpTune, refillOpen } from './loco-jet-core.js';
 import { register, until } from '../../diag/scenarios.js';
 import { installHop } from './loco-hop.js';
 import { installSwim } from './loco-swim.js';
 import { installContact } from './loco-contact.js';
 import { installReach } from './loco-reach.js';
-import { mantlePaid } from './contact-core.js';
-import { breathWeights, vertexAreas } from '../body/mantle-core.js';
-import { SWIM_ARM_KNOBS, Wake, pumpAxis } from '../arms/arm-plant-core.js';
+import { PulseEngine } from './pulse-engine.js';
+import { ASSIST_KNOBS } from './contact-core.js';
+import { SWIM_ARM_KNOBS, Wake, pumpAxis, pumpPhase } from '../arms/arm-plant-core.js';
 import { GRAVITY } from '../../config.js';
 import { seedFromUrl } from '../../../../pond/js/rng.js';
 import { section } from '../../diag/panel.js';
@@ -22,30 +22,19 @@ export class Jet {
     this.loco = loco;
     this.mantle = loco.mantle;
     this.arms = loco.arms;
-    this.parts = parts;
     for (const key in JET_KNOBS) loco.knobs[key] ??= JET_KNOBS[key];
     for (const key in PULSE_KNOBS) loco.knobs[key] ??= PULSE_KNOBS[key];
     for (const key in SWIM_ARM_KNOBS) loco.knobs[key] ??= SWIM_ARM_KNOBS[key];
+    for (const key in ASSIST_KNOBS) loco.knobs[key] ??= ASSIST_KNOBS[key];
     this.k = loco.knobs;
     // The wake her swimming arms follow, and the state their goals read, refreshed each tick of a jet or swim.
     this.wake = new Wake();
     this._src = { wake: this.wake, c: [0, 0, 0], v: [0, 0, -1], up: [0, 1, 0], fwd: [1, 0, 0], room: 1, flare: 0, S: 0, cut: 0, k: this.k };
     this._wakeT = 0; this._wakeOn = false;
-    this.debt = new OxygenDebt(this.k);
     // Squeezes and coasts on one clock with the mantle's visible stroke; hops keep their single push.
-    this.clock = new PulseClock(this.k);
+    this.engine = new PulseEngine(this.mantle, this.k, { parts });
     this.pulsing = false;
     this.pulseAsk = false;     // the Pulse switch as this jet launched; a flip mid-jet waits for the next launch
-    this._breathWas = null;
-    this._depthGain = 1;
-    this._posture = { cd: 0, area: 0, meff: 1, dir: [0, 0, 0] };
-    this._pv = 0; this._pa = 0;
-    this._dragAt = (s) => waterDrag(s, this._posture.cd, this._posture.area, this._posture.meff, this.k);
-    this._extra = 0; this._vEnd = null; this._tEnd = 0; this._brakeAt = Infinity; this._braked = 0;
-    // A swim's crew (loco-reach.js): its smoothed push, its push over the coast, and the squeezes' share of the work.
-    this._armPlan = 0; this._armDv = 0; this._sqE = 0; this._armE = 0; this.paid = 1;
-    this._dragPlan = (s) => this._dragAt(s) + this._extra - this._armPlan;
-    this._plan = (ck) => this._planSqueeze(ck);
     this.phase = 'off';        // 'thrust', 'glide', or 'off'
     this.kind = 'jet';         // or 'swim', head-first
     this.reason = '';
@@ -56,7 +45,6 @@ export class Jet {
     this.meters = Infinity;    // the thrust's length, when one is asked for
     this.guide = null;         // a hop's flight plan (loco-hop.js), or null for a plain jet
     this.heartStopped = false;
-    this.siphonDir = null;     // world direction the funnel blows while thrusting, null otherwise
     this.t = 0;
     this.owned = new Uint8Array(loco.n);
     this.coasting = false;
@@ -68,7 +56,6 @@ export class Jet {
     this.c = [0, 0, 0]; this._cPrev = [0, 0, 0]; this.v = [0, 0, 0]; this.speed = 0;
     this.axis = [0, 1, 0]; this._axisPrev = [0, 1, 0]; this.w = [0, 0, 0]; this.apex = [0, 0, 0];
     this._alpha = [0, 0, 0]; this._d = [0, 0, 0]; this._n = [0, 0, 0]; this._p = [0, 0, 0];
-    this._hold = null;
     this._read = false;
     this.last = null;          // how the last jet went, for scenarios and the panel
     this.listeners = new Set();
@@ -87,6 +74,15 @@ export class Jet {
 
   get busy() { return this.phase !== 'off'; }
 
+  get debt() { return this.engine.debt; }
+  get clock() { return this.engine.clock; }
+  get paid() { return this.engine.paid; }
+  get siphonDir() { return this.engine.siphonDir; }
+  get parts() { return this.engine.parts; }
+  set parts(p) { this.engine.parts = p; }
+  // loco-squeeze.js hands its breath hold back to a thrusting jet's.
+  get _hold() { return this.phase === 'thrust' ? this.engine.hold : null; }
+
   /* Arm a leaves the arms the jet owns for a stroke of the swim's crew; take(a) has it back. */
   lend(a) { if (!this.owned[a]) return false; this._letGo(a); return true; }
 
@@ -100,6 +96,16 @@ export class Jet {
 
   // The swim's crew, while it may stroke.
   _crew() { const R = this.loco.reachMode; return R?.on ? R : null; }
+
+  /* This tick's swim thrust again with share `lift` of the guide's lift, the difference added to her. */
+  liftCrew(lift) {
+    const s = this._lift, m = this.mantle, n = m.shell.count;
+    if (!s || s.at !== this.loco.time || !(lift < 1)) return;
+    const b = swimThrust(this._d, this.v, s.vw, s.drag, s.sink, this._swk, s.gate, s.ramp * lift, this._a3b ??= [0, 0, 0], s.pull);
+    const x = b[0] - s.a3[0], y = b[1] - s.a3[1], z = b[2] - s.a3[2], T = this._liftT ??= new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { T[i * 3] = x; T[i * 3 + 1] = y; T[i * 3 + 2] = z; }
+    m.addAccel(T, this._raw ??= { neutral: false });
+  }
 
   /* The course she flies this tick: the thrust's steering course, the glide's travel, or null once the glide is under 2 cm/s. */
   get course() {
@@ -147,21 +153,12 @@ export class Jet {
     if (this._tunes) for (const t of this._tunes) t?.reset();
     if (this._wakes()) { this._wakeOn = false; this._wakeTick(0); }
     this._claimArms();
-    this._hold = { exhale: 0.5, depth: 0, outflow: 1 };
-    if (!m.breathHold) m.breathHold = this._hold;
+    this.engine.holdBreath();
+    this.engine.kind = this.kind;
     this.pulseAsk = !!k.pulse;
     this.pulsing = this.pulseAsk && (!guide || !!guide.vector);
-    if (this.pulsing) {
-      this.clock.reset(this.kind === 'jet');
-      this._extra = 0; this._vEnd = null; this._braked = 0;
-      this._armPlan = 0; this._armDv = 0; this._sqE = 0; this._armE = 0; this.paid = 1;
-      // A jet squeezes the whole mantle, not the resting breath's front half; _endThrust puts it back.
-      if (m.breathHold === this._hold) {
-        this._breathWas = [m.knobs.breathStart, m.knobs.breathFull];
-        this._depthGain = this._skinRatio(m.knobs.breathStart, m.knobs.breathFull, k.pulseStart, k.pulseFull);
-        m.knobs.breathStart = k.pulseStart; m.knobs.breathFull = k.pulseFull;
-      }
-    }
+    // A jet squeezes the whole mantle, not the resting breath's front half; _endThrust puts it back.
+    if (this.pulsing) this.engine.begin(this.kind);
     this.phase = 'thrust';
     this.t = 0;
     this.last = { kind: this.kind, reason, v: +this.vWant.toFixed(3), from: c.map((x) => +x.toFixed(3)), peak: 0, meters: 0, thrustT: 0, ended: null, glideT: 0, landed: false };
@@ -242,10 +239,10 @@ export class Jet {
      shell wobble, and turn in a tight den; her up; the room a swim's guide knows; the arms' pump with the pulse; the wake. */
   _wakeTick(dt) {
     const s = this._src, k = this.k, c = this.c, d = this._d, l = Math.hypot(d[0], d[1], d[2]);
-    if (!this._wakeOn) { this.wake.clear(); s.S = 0; this._wakeOn = true; }
+    if (!this._wakeOn) { this.wake.clear(); s.S = 0; s.tuck = null; this._wakeOn = true; }
     // A jump no swim makes in a tick (a teleport, a reset that skipped her locomotion) would join both places in the wake.
-    else if (Math.hypot(c[0] - s.c[0], c[1] - s.c[1], c[2] - s.c[2]) > k.wakeJump) { this.wake.clear(); s.S = 0; s.cut++; }
-    this._wakeT += dt; s.S += this.speed * dt;
+    else if (Math.hypot(c[0] - s.c[0], c[1] - s.c[1], c[2] - s.c[2]) > k.wakeJump) { this.wake.clear(); s.S = 0; s.tuck = 0; s.cut++; }
+    this._wakeT += dt; s.S += this.speed * dt; s.spd = this.speed;
     if (l > 1e-9) { s.v[0] = d[0] / l; s.v[1] = d[1] / l; s.v[2] = d[2] / l; } else { s.v[0] = this.dir[0]; s.v[1] = this.dir[1]; s.v[2] = this.dir[2]; }
     s.c[0] = c[0]; s.c[1] = c[1]; s.c[2] = c[2];
     this.mantle.up(s.up);
@@ -259,7 +256,7 @@ export class Jet {
     const pump = this.phase === 'thrust' && this.pulsing && k.armPump ? clamp(k.pumpAmp, 0, 1) : 0, ph = this.clock.phase - k.pumpLag;
     const roomy = pump && k.pumpRoom > 0 ? clamp((this.wake.roomAt(0.3) - k.pumpRoom) / k.pumpRoom, 0, 1) : 1, size = pump * k.pumpAngle * s.room * roomy;
     s.flare = pump ? size * (refillOpen(ph, k.pumpClose) - 0.5) : 0;
-    if (pump && k.pumpTune) this._tuneArms(size, ph);
+    if (pump && (k.pumpTune || k.pumpStagger > 0)) this._tuneArms(size, ph);
     else this._pumpDrop();
   }
 
@@ -269,13 +266,14 @@ export class Jet {
     for (let a = 0; a < 8; a++) {
       const arm = A.arms[a], g = arm?.goal, t = (T[a] ??= new PumpTune());
       if (!this.owned[a] || g?.src !== s || !(g.kind === 'stream' || g.kind === 'flat')) { t.reset(); F[a] = s.flare; continue; }
-      F[a] = t.gain * size * (refillOpen(ph + t.lead, k.pumpClose) - 0.5);
+      if (!k.pumpTune) { t.drop(); F[a] = size * (refillOpen(ph - pumpPhase(a, k, this.clock.hz), k.pumpClose) - 0.5); continue; }
+      F[a] = t.gain * size * (refillOpen(ph + t.lead - pumpPhase(a, k, this.clock.hz), k.pumpClose) - 0.5);
       const c = pumpAxis(arm, n);
       t.sample(this.clock.squeezes, ph, c, c ? this._armSwing(a, n) : NaN, k);
     }
     // One pulse of one arm is a noisy reading, so each arm's transfer leans on the pool of every arm's fit by pumpPool.
     const p = clamp(k.pumpPool ?? 0, 0, 1);
-    if (!(p > 0)) return;
+    if (!(p > 0) || !k.pumpTune) return;
     let re = 0, im = 0, den = 0;
     for (const t of T) if (t?.H) { re += t.H[0]; im += t.H[1]; den += t.H[2]; }
     if (!(den > 0)) return;
@@ -376,6 +374,13 @@ export class Jet {
     const c = L.mantle.ring().c, dist = sdf.distance(c[0], c[1], c[2], this._n);
     if (!adrift(this.adriftClock, dist, anchors, dt, k)) return;
     this.adriftClock.t = 0;
+    // A routed crawl's straight line meets rock: only its swim route may fly her, and with none she keeps crawling the route.
+    const trip = L.tripMode, S = L.swimMode;
+    if (trip?.on && trip.d === d && trip.plan && !trip.plan.done) {
+      const tr = L.wander?.travel, o = S?.offer(d, tr?.active ? tr.energy.value : d.urgency);
+      if (o?.plan) S.start(o.plan, { speed: o.speed, reason: 'adrift', d });
+      return;
+    }
     const far = Math.hypot(d.point[0] - c[0], d.point[1] - c[1], d.point[2] - c[2]);
     // In a calm spell she swims however far it is: calm, she never leaps to get somewhere.
     const kind = (far <= k.swimDist && d.urgency < k.jetUrgency) || L.wander?.travel?.calm ? 'swim' : 'jet';
@@ -402,25 +407,31 @@ export class Jet {
     // Thrust waits until the funnel's push points near enough the course, so she turns before she goes.
     const ramp = this.guide?.ramp > 0 ? smoothstep(0, this.guide.ramp, this.t) : 1;
     const gate = smoothstep(this.guide?.align0 ?? k.jetAlign0, this.guide?.align1 ?? k.jetAlign1, t[0] * s[0] + t[1] * s[1] + t[2] * s[2]) * ramp;
-    const T = this._thrust, P = this.pulsing;
-    if (P) this._readPosture(u);
+    const T = this._thrust, P = this.pulsing, E = this.engine;
+    if (P) E.readPosture(u, this.v, this.speed, this.axis);
     if (this.guide?.vector) {
       // A swim holds her weight up through every turn, not only once she points along the course; pulsing, only the
       // squeezes push her along it, while the lift, the side damping, and the track spring stay on.
       const sw = this.guide.knobs, sk = this._swk ??= {}, vw = this.vWant * (this.guide.slow?.(this.c) ?? 1);
       sk.kv = P ? 0 : k.jetKv; sk.side = sw.sideKv; sk.aMax = sw.accelMax;
-      // The holds the crew has sealed bear their share of her weight.
-      const C = this._crew(), lift = C ? ramp * C.lift : ramp;
-      this._armPlan = C ? C.armPlan : 0;
-      const a3 = swimThrust(d, this.v, P ? 0 : vw, P ? 0 : drag, -GRAVITY * m.knobs.gravityFactor, sk, gate, lift, this._a3 ??= [0, 0, 0], this.guide.pull?.(this._pull ??= [0, 0, 0], this.c, this.v, d, dt) ?? null);
-      if (P) { const a = this._squeeze(dt, vw, d, gate); a3[0] += d[0] * a; a3[1] += d[1] * a; a3[2] += d[2] * a; this._brakeAt = this._squeezeTop(vw); }
+      // Full lift here; the crew takes its holds' share (liftCrew) once it has checked this tick's strokes.
+      const C = this._crew(), sink = -GRAVITY * m.knobs.gravityFactor, pull = this.guide.pull?.(this._pull ??= [0, 0, 0], this.c, this.v, d, dt) ?? null;
+      E.armPlan = C ? C.armPlan : 0;
+      const a3 = swimThrust(d, this.v, P ? 0 : vw, P ? 0 : drag, sink, sk, gate, ramp, this._a3 ??= [0, 0, 0], pull);
+      if (this.loco.reachMode) {
+        const s = this._lift ??= { a3: [0, 0, 0] };
+        s.at = this.loco.time; s.vw = P ? 0 : vw; s.drag = P ? 0 : drag; s.sink = sink; s.gate = gate; s.ramp = ramp; s.pull = pull;
+        s.a3[0] = a3[0]; s.a3[1] = a3[1]; s.a3[2] = a3[2];
+      }
+      if (P) { const a = this._squeeze(dt, vw, d, gate); a3[0] += d[0] * a; a3[1] += d[1] * a; a3[2] += d[2] * a; E.brakeAt = E.squeezeTop(vw); }
       for (let i = 0; i < n; i++) { T[i * 3] = a3[0]; T[i * 3 + 1] = a3[1]; T[i * 3 + 2] = a3[2]; }
     } else {
-      this._brakeAt = Infinity;
+      E.brakeAt = Infinity;
       const a = P ? this._squeeze(dt, this.vWant, u, gate) : (jetThrust(M, drag, this.vWant, along, k) * gate) / M;
       for (let i = 0; i < n; i++) { T[i * 3] = u[0] * a; T[i * 3 + 1] = u[1] * a; T[i * 3 + 2] = u[2] * a; }
     }
-    if (P) this._waterDrag(T, dt);
+    // A hold bearing her keeps Jolt's linear damping on; mirrors coastDrag in loco-push-core.js.
+    if (P && !this.guide?.supported) E.waterDrag(T, dt, this.v, this.speed);
     m.addAccel(T, { neutral: false });
     const R = this._turn;
     const al = (this.guide?.yawFirst ? yawPitchAlpha : steerAlpha)(t, s, this.w, k, this._alpha);
@@ -432,21 +443,9 @@ export class Jet {
     steerAccel(m.positions, m.vertexMass, n, al, R);
     domeCancel(m.dome, m.knobs.righting, this.guide?.dome ?? k.jetDome, R);
     m.addAccel(R, { neutral: 'force' });
-    // The visible stroke: pulsing, the squeeze that pushes her, as deep as the water it ejects, the funnel flaring with
-    // the outflow; otherwise the breathing muscles at jetHz with water leaving the whole time.
-    if (m.breathHold === this._hold) {
-      if (P) {
-        this._hold.exhale = this.clock.exhale; this._hold.depth = this.clock.depth * this._depthGain * k.pulseShow * gate; this._hold.outflow = this.clock.outflow;
-      } else {
-        this._hold.exhale = 0.5 + 0.5 * Math.sin(2 * Math.PI * k.jetHz * this.t);
-        this._hold.depth = (this.kind === 'jet' ? k.jetDepth : k.swimDepth) * gate;
-        this._hold.outflow = 1;
-      }
-    }
+    E.show(P, gate, this.t, this.kind);
     this.heartStopped = this.kind === 'jet';
-    this.siphonDir = this.siphonDir ?? [0, 0, 0];
-    this.siphonDir[0] = -u[0]; this.siphonDir[1] = -u[1]; this.siphonDir[2] = -u[2];
-    this.parts?.aimSiphon?.(this.siphonDir);
+    E.aim(u);
     const step = this.speed * dt;
     L.meters += step; L.thrustT += dt; L.peak = Math.max(L.peak, this.speed);
     // Breath pays for the squeezes alone: what the crew's strokes carry costs none.
@@ -469,94 +468,19 @@ export class Jet {
   // An arm that caught a toy on the way stays two-way: its grip's reaction is hers to feel.
   _carry(a) { if (this.arms.carried && !this.arms.episodes?.[a]?.h) this.arms.carried[a] = 1; }
 
-  /* The resting breath's skin over the squeeze's, weighted by area: LEVEL_BREATH calibrates a depth on the resting
-     breath's skin, and pressing a wider stretch at the same depth swings her volume that much more. */
-  _skinRatio(s0, f0, s1, f1) {
-    const m = this.mantle, key = `${s0},${f0},${s1},${f1}`;
-    if (this._skinKey === key) return this._skin;
-    const A = vertexAreas(m.shell.positions, m.shell.faces, new Float32Array(m.shell.count * 3)), W0 = breathWeights(m.shell, { ...m.knobs, breathStart: s0, breathFull: f0 }), W1 = breathWeights(m.shell, { ...m.knobs, breathStart: s1, breathFull: f1 });
-    let a0 = 0, a1 = 0;
-    for (let i = 0; i < m.shell.count; i++) { const a = Math.hypot(A[i * 3], A[i * 3 + 1], A[i * 3 + 2]); a0 += W0[i] * a; a1 += W1[i] * a; }
-    this._skinKey = key; this._skin = a1 > 0 ? Math.min(1, a0 / a1) : 1;
-    return this._skin;
-  }
-
-  /* Her drag coefficient, outline across her travel (or the thrust u, barely moving), and mass with the water she carries. */
-  _readPosture(u) {
-    const k = this.k, m = this.mantle, p = this._posture, d = p.dir, s = this.speed;
-    if (s > 0.02) { d[0] = this.v[0] / s; d[1] = this.v[1] / s; d[2] = this.v[2] / s; } else { d[0] = u[0]; d[1] = u[1]; d[2] = u[2]; }
-    p.cd = this.kind === 'jet' ? k.cdJet : k.cdSwim;
-    p.area = frontalArea(m.positions, m.shell.faces, d);
-    p.meff = m.knobs.mass * (1 + entrained(this.axis, d, k.entrainAlong, Math.max(k.entrainAlong, m.knobs.addedMass)));
-  }
-
-  /* This tick's squeeze as m/s² along unit dir toward vWant, times the alignment gate; a jet never squeezes past vJetMax. */
-  _squeeze(dt, vWant, dir, gate) {
-    const k = this.k, along = this.v[0] * dir[0] + this.v[1] * dir[1] + this.v[2] * dir[2];
-    this._pv = vWant; this._pa = along;
-    if (this.clock.squeezing) { this._vEnd = along; this._tEnd = this.t; this._braked = 0; this._armDv = 0; }
-    const a = Math.min(k.pulseAccelMax, this.clock.tick(dt, this._plan) / dt) * gate;
-    const out = this.kind === 'jet' ? Math.min(a, Math.max(0, (k.vJetMax - along) / dt + this._dragAt(Math.max(0, along)))) : a;
-    const C = this._crew();
-    if (C) {
-      // Over about a second, a few pulses: the squeezes' push against the crew's, for the breath and the coast reading.
-      const f = 1 - Math.exp(-dt);
-      this._armDv += C.armA * dt;
-      this._sqE += (out - this._sqE) * f; this._armE += (C.armA - this._armE) * f;
-      this.paid = mantlePaid(this._sqE, this._armE);
-    }
-    return out;
-  }
-
-  // As a squeeze begins: its rate, its Δv from her current speed, and how deep it looks from the water it ejects.
-  _planSqueeze(ck) {
-    const k = this.k, vol = this.mantle.restVolume, meff = this._posture.meff, coast = this.t - this._tEnd;
-    // Drag the law doesn't hold (her arms, a brush with the rock) shows as a faster coast than it predicts; the speed her
-    // flare took (_braked) is not that.
-    if (this._vEnd !== null && coast > 0.1) {
-      let seen = (this._vEnd - this._pa - this._braked) / coast - this._dragAt(Math.max(0, (this._vEnd + this._pa) / 2));
-      // The speed the crew's strokes gave her over the coast hid that much drag.
-      if (this._armDv) seen += this._armDv / coast;
-      this._extra += (clamp(seen, 0, k.pulseExtraMax) - this._extra) * 0.5;
-    }
-    ck.hz = pulseRate(meff * this._dragPlan(this._pv), vol, k);
-    const dv = pulseImpulse(this._pa, this._pv, this._dragPlan, 1 / ck.hz, k.pulseShare, this.kind === 'jet' ? k.vJetMax : Infinity);
-    ck.depth = strokeDepth(meff * dv, 1 / ck.hz, vol, k);
-    return dv;
-  }
-
-  /* The peak her squeezes aim for at wanted speed vw: past it she has outrun what she wants (tighter room, the approach). */
-  _squeezeTop(vw) {
-    const k = this.k, c = clamp(k.pulseShare, 0.05, 0.95);
-    return vw + ((1 - c) * Math.max(0, this._dragPlan(vw))) / (2 * this.clock.hz);
-  }
-
-  /* Into T: the posture drag on her rigid travel, less the mantle's linear damping, which Jolt takes from every particle.
-     Past _brakeAt she flares to brake, and the damping (the parachute's stand-in, as in the glide) stays on. */
-  _waterDrag(T, dt) {
-    const s = this.speed, n = this.mantle.shell.count, top = this._brakeAt;
-    if (!(s > 1e-5)) return;
-    const brake = Number.isFinite(top) ? smoothstep(top, top * 1.25, s) : 0;
-    this._braked += brake * dampBack(this.mantle.knobs.damping, dt) * s * dt;
-    // The drag takes at most her speed in one step, so a light body under a big outline never reverses.
-    const f = dampBack(this.mantle.knobs.damping, dt) * (1 - brake) - Math.min(this._dragAt(s), s / dt) / s, x = this.v[0] * f, y = this.v[1] * f, z = this.v[2] * f;
-    for (let i = 0; i < n; i++) { T[i * 3] += x; T[i * 3 + 1] += y; T[i * 3 + 2] += z; }
-  }
+  _squeeze(dt, vWant, dir, gate) { return this.engine.squeeze(dt, this.t, this.v, vWant, dir, gate, this._crew()); }
 
   _endThrust(why) {
-    const m = this.mantle;
     // The pump stops with the thrust, before any arm reads the source again.
     this._src.flare = 0; this._pumpDrop();
-    if (this._breathWas) { m.knobs.breathStart = this._breathWas[0]; m.knobs.breathFull = this._breathWas[1]; this._breathWas = null; }
+    this.engine.endBreath();
     if (this.pulsing) this.last.squeezes = this.clock.squeezes;
     this.last.ended = why;
     this.last.peak = +this.last.peak.toFixed(3); this.last.meters = +this.last.meters.toFixed(3); this.last.thrustT = +this.last.thrustT.toFixed(3);
     this.debt.end();
     this.heartStopped = false;
-    this.siphonDir = null;
-    this.parts?.aimSiphon?.(null);
-    if (m.breathHold === this._hold) m.breathHold = null;
-    this._hold = null;
+    this.engine.aim(null);
+    this.engine.releaseBreath();
     this.phase = 'glide';
     this.t = 0;
     this.coasting = this.kind === 'jet';
@@ -619,9 +543,9 @@ export class Jet {
     this.phase = 'off';
     this.pulsing = false;
     L.hold = false;
-    L.reachMode?.land(!!(L.canPlant && (!this.guide || this.guide.plant)));
+    const plants = L.canPlant && (!this.guide || this.guide.plant), feet = L.reachMode?.land(!!onFloor && plants) ?? 0;
     // Arms sealed on the floor as she settles become stations, so she lands planted; a hop's guide may decline.
-    const stations = L.canPlant && (!this.guide || this.guide.plant) ? L.anchorDown() : 0;
+    const stations = feet + (plants ? L.anchorDown() : 0);
     Object.assign(this.last, { landed: !!onFloor, glideT: +this.last.glideT.toFixed(3), stations });
     this._emit('land');
     this.guide = null;
@@ -732,6 +656,8 @@ const jetLabel = (jet) => (jet.phase === 'thrust' ? 'Jet: thrusting' : jet.debt.
 export function installJet(loco, opts = {}) {
   const jet = new Jet(loco, opts);
   loco.jetMode = jet;
+  // The crawl's assist squeezes run on the jet's engine, between jets.
+  loco.pulseEngine = jet.engine;
   // Registered for its Gait line while it holds her; it has none of a stroke mode's hooks, so it is never chosen.
   loco.registerMode('jet', jet);
   loco.jet = (o) => jet.start(o);
@@ -748,10 +674,17 @@ export function installJet(loco, opts = {}) {
   loc.add({ name: 'Swim arms', label: () => (k.swimArms ? 'Swim arms: in her wake' : 'Swim arms: trail and tuck'), run: () => { k.swimArms = !k.swimArms; } });
   loc.add({ type: 'range', name: 'Jet arm bundle', values: [0, 0.25, 0.5, 0.75, 1], get: () => k.bundle, set: (v) => { k.bundle = v; }, label: () => `Jet arms: ${k.bundle === 0 ? 'tight bundle' : k.bundle === 1 ? 'spread wide' : `bundle ${k.bundle}`}` });
   loc.add({ type: 'range', name: 'Wake lag', values: [1, 2, 5, 8], get: () => k.wakeLag, set: (v) => { k.wakeLag = v; }, label: () => `Arms follow ${k.wakeLag} s of her path (design)` });
+  loc.add({ type: 'range', name: 'Arm variety', values: [0, 0.5, 1, 1.5], get: () => k.armVary, set: (v) => { k.armVary = v; }, label: () => (k.armVary ? `Trailing arms vary: ${k.armVary} (design)` : 'Trailing arms all alike') });
+  loc.add({ type: 'range', name: 'Trunk bow', values: [0, 0.08, 0.16, 0.24], get: () => (k.proxVary > 0 ? k.varyBow : 0), set: (v) => { k.varyBow = v; if (v > 0 && !(k.proxVary > 0)) k.proxVary = 1; }, label: () => (k.varyBow && k.proxVary > 0 ? `Trailing arms bow apart near the body: ${k.varyBow} (design)` : 'Trailing arms straight near the body') });
+  loc.add({ type: 'range', name: 'Launch tuck', values: [0, 0.15, 0.3, 0.45], get: () => k.swimEase, set: (v) => { k.swimEase = v; }, label: () => (k.swimEase ? `Arms open out of a tuck over ${Math.round(k.swimEase * 100)} cm of path (design)` : 'Arms take the swim pose at launch') });
   loc.add({ type: 'range', name: 'Arm undulation', values: [0, 0.01, 0.02, 0.04], get: () => k.undulate, set: (v) => { k.undulate = v; }, label: () => `Swim arm wave ${Math.round(k.undulate * 100)} cm (a candidate)` });
   loc.add({ name: 'Arm pump', label: () => (k.armPump ? 'Arms pump with the pulse' : 'Arms hold through the pulse'), run: () => { k.armPump = !k.armPump; } });
   loc.add({ type: 'range', name: 'Arm pump size', values: [0.25, 0.5, 0.75, 1], get: () => k.pumpAmp, set: (v) => { k.pumpAmp = v; }, label: () => `Arm pump size ${k.pumpAmp} (design)` });
+  loc.add({ name: 'Arm pump stroke', label: () => (k.pumpBend || k.pumpStagger || k.pumpTouch ? 'Arm pump: curled, staggered, quiet on rock' : 'Arm pump: base swing only'), run: () => { const on = !(k.pumpBend || k.pumpStagger || k.pumpTouch); k.pumpBend = on ? SWIM_ARM_KNOBS.pumpBend : 0; k.pumpStagger = on ? SWIM_ARM_KNOBS.pumpStagger : 0; k.pumpTip = on ? SWIM_ARM_KNOBS.pumpTip : k.armTip; k.pumpTouch = on ? SWIM_ARM_KNOBS.pumpTouch : 0; } });
+  loc.add({ type: 'range', name: 'Arm pump curl', values: [0, 0.5, 1, 1.5], get: () => k.pumpBend, set: (v) => { k.pumpBend = v; }, label: () => (k.pumpBend ? `Arm pump curls down the arm ${k.pumpBend}× the base's swing (design)` : 'Arm pump swings the base only') });
   loc.add({ type: 'range', name: 'Arm pump lag', values: [-0.1, 0, 0.1, 0.2], get: () => k.pumpLag, set: (v) => { k.pumpLag = v; }, label: () => `Arm pump ${k.pumpLag < 0 ? 'leads' : 'trails'} the mantle by ${Math.abs(k.pumpLag)} of a pulse` });
+  loc.add({ type: 'range', name: 'Jet assist', values: [0, 1, 2], get: () => k.assist, set: (v) => { k.assist = v; }, label: () => `Jet assist: ${['off', 'gaps and stalls', 'gaps, stalls, and climbs'][k.assist] ?? k.assist}` });
+  loc.add({ name: 'Assist when calm', label: () => (k.assistCalm ? 'Assist when calm: never mantle-first' : 'Assist when calm: off'), run: () => { k.assistCalm = k.assistCalm ? 0 : 1; } });
   loc.add({ type: 'range', name: 'Arm pump close', values: [0.29, 0.33, 0.36, 0.4], get: () => k.pumpClose, set: (v) => { k.pumpClose = v; }, label: () => `Arms close over ${k.pumpClose} of a pulse (Kazakidi et al. 2015 at 0.4)` });
   register('jetCheck', { label: 'Jet check', run: jetScenario });
   installHop(loco, jet);

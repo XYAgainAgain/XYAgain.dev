@@ -28,7 +28,11 @@ export class Living {
     this._n = [0, 0, 0]; this._p = [0, 0, 0]; this._look = [0, 0, 0]; this._up = [0, 1, 0];
     this.touchAt = null;      // per arm and segment, when it last touched or was sealed
     this._listen = (dt) => this._tick(dt);
-    this._listen.reset = () => { this._stopAll('reset'); this.clock.forget(); this.touchAt?.fill(-Infinity); };
+    this._listen.reset = () => {
+      this._stopAll('reset'); this.clock.forget(); this.touchAt?.fill(-Infinity);
+      this._drape(false); this._calmV = 0;
+      for (const arm of loco.arms?.arms ?? []) arm.calmReset?.();
+    };
     loco.listeners.add(this._listen);
   }
 
@@ -46,7 +50,7 @@ export class Living {
   _tick(dt) {
     const L = this.loco, A = L.arms, k = this.knobs;
     if (!(dt > 0)) return;
-    if (!k.on || !A?.touchKind || typeof A.gesture !== 'function') { if (this.live.size || this.place) this._stopAll('off'); return; }
+    if (!k.on || !A?.touchKind || typeof A.gesture !== 'function') { if (this.live.size || this.place) this._stopAll('off'); this._calm(0); this._drape(false); return; }
     this._touches();
     const where = this._where();
     if (where !== this.place) {
@@ -55,11 +59,35 @@ export class Living {
       if (where) this.clock.arm(L.time, where === 'perch' ? k.gapPerch : k.gap);
       this.place = where;
     }
+    this._calm(where === 'rest' ? k.calm : 0);
+    this._drape(where === 'rest' && k.drape);
     this._watch();
     if (!where) return;
     if (!this.clock.ready(L.time)) return;
     const c = this.clock.pick(L.time, this._candidates());
     if (c) this._start(c.arm, c.kind, where);
+  }
+
+  /* Every arm's calm (arm-core.js), written on a change only. */
+  _calm(v) {
+    const A = this.loco.arms;
+    if (v === (this._calmV ?? 0) || !A?.arms) return;
+    this._calmV = v;
+    for (const arm of A.arms) arm.calm = v;
+  }
+
+  /* At rest, each idle or gesturing arm is told to rest, as the perch drapes, so the gather lays it still between gestures. */
+  _drape(on) {
+    if (!on && !this._draping) return;
+    const L = this.loco, A = L.arms, D = this.draped ??= new Uint8Array(L.n);
+    let n = 0;
+    for (let a = 0; a < L.n; a++) {
+      const arm = A.arms[a], want = on && ((A.owner?.[a] ?? 'idle') === 'idle' || this.live.has(a));
+      if (want && !D[a]) { D[a] = 1; (arm.restAsks ??= new Set()).add('living'); }
+      else if (!want && D[a]) { D[a] = 0; arm.restAsks?.delete('living'); }
+      n += D[a];
+    }
+    this._draping = n > 0;
   }
 
   /* False on the tick a foot stops being a station, so the perch's next top-up finds every draped arm free. */
@@ -240,7 +268,9 @@ export function installLiving(loco, opts) {
   const living = new Living(loco, opts), k = living.knobs, loc = section('loco');
   loco.living = living;
   loc.add({ name: 'Living motion', label: () => (k.on ? `Living motion${living.show ? `: ${living.describe()}` : ''}` : 'Living motion: off'), run: () => { k.on = !k.on; } });
-  loc.add({ type: 'range', name: 'A gesture every', values: [4, 8, 15, 30], get: () => k.gap, set: (v) => { k.gap = v; k.gapPerch = Math.max(2, v * 0.75); }, label: () => `A gesture every ${k.gap} s (${k.gapPerch} s on a perch)` });
+  loc.add({ type: 'range', name: 'A gesture every', values: [4, 8, 15, 30], get: () => k.gap, set: (v) => { k.gap = v; k.gapPerch = Math.max(2, v * 1.25); }, label: () => `A gesture every ${k.gap} s (${k.gapPerch} s on a perch)` });
+  loc.add({ type: 'range', name: 'Calm at rest', values: [0, 0.5, 1], get: () => k.calm, set: (v) => { k.calm = v; }, label: () => `Calm at rest: ${k.calm ? `${k.calm}` : 'off'}` });
+  loc.add({ name: 'Drape at rest', label: () => `Drape at rest: ${k.drape ? 'on' : 'off'}`, run: () => { k.drape = !k.drape; } });
   loc.add({ type: 'range', name: 'Gestures at once', values: [1, 2], get: () => k.max, set: (v) => { k.max = v; }, label: () => `Gestures at once: ${k.max}` });
   loc.add({ type: 'range', name: 'Tip curl depth', values: [0.5, 1, 1.5], get: () => k.curlTurns, set: (v) => { k.curlTurns = v; }, label: () => `Tip curl depth ${k.curlTurns} turns` });
   loc.add({ type: 'range', name: 'Gesture pace', values: [0.03, 0.06, 0.1], get: () => k.speed, set: (v) => { k.speed = v; }, label: () => `Gesture pace ${Math.round(k.speed * 100)} cm/s at the tip` });

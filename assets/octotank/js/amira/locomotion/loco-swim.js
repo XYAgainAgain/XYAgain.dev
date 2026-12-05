@@ -1,4 +1,4 @@
-import { SWIM_KNOBS, buildGrid, route, findPerches, bodyGirth, levelPose, nextWaypoint, pursuit, pathLeft, perchAim, segmentClearance, surfaceKind, perchGroups } from './swim-route-core.js';
+import { SWIM_KNOBS, buildGrid, route, findPerches, bodyGirth, levelPose, nextWaypoint, pursuit, pathLeft, perchAim, segmentClearance, surfaceKind, perchGroups, flatLength } from './swim-route-core.js';
 import { PARA_KNOBS, LAND_KNOBS, landAim } from './loco-para-core.js';
 import { TRAVEL_KNOBS, priceTrip, reachable, lerp, clamp } from './loco-travel-core.js';
 import { rayHit } from './loco-jet-core.js';
@@ -7,6 +7,8 @@ import { TANK } from '../../config.js';
 import { section } from '../../diag/panel.js';
 import { bodyReach } from '../../tank/rock-clear.js';
 import { installPerch } from './loco-perch.js';
+import { installTrip } from './loco-trip.js';
+import { installPush } from './loco-push.js';
 
 /* Her head-first swim to real places: a route through the rock from a clearance grid, flown as the Jet's guide with her
    weight held up and her body kept near level, ending over a perch she parachutes onto. ?swim=0 turns it off. */
@@ -22,7 +24,7 @@ export const SWIM_FLOW_KNOBS = {
 };
 
 /* Mirrors the centroid Jet._body reads, for a swim planned before the Jet runs. */
-function massCentroid(m, out = [0, 0, 0]) {
+export function massCentroid(m, out = [0, 0, 0]) {
   const P = m.positions, o = m.origin, w = m.vertexMass, n = m.shell.count;
   let M = 0, x = 0, y = 0, z = 0;
   for (let i = 0; i < n; i++) { M += w[i]; x += w[i] * P[i * 3]; y += w[i] * P[i * 3 + 1]; z += w[i] * P[i * 3 + 2]; }
@@ -76,6 +78,7 @@ export class Swim {
       get plant() { return self._landing() && !!self._touched; },
       // Onto a top she turns belly-down as she sinks; onto a face she meets it belly-first, as she arrived.
       get right() { return self.trip?.target.kind === 'face' && !self.trip.failed ? 0 : pk.right; },
+      get supported() { return !!self.loco.pushMode?.supported; },
     };
     jet.listeners.add((what, j) => this._heard(what, j));
   }
@@ -144,8 +147,8 @@ export class Swim {
     return { p: s, n: u, a: [s[0] + u[0] * r, s[1] + u[1] * r, s[2] + u[2] * r], kind };
   }
 
-  /* Why she can't set off on a swim, or true. */
-  ready() {
+  /* Why she can't set off on a swim, or true; a launch off a perch never pushes, so its tilt is never excused. */
+  ready(offPerch = false) {
     const L = this.loco, jet = this.jet, A = L.arms;
     if (!this.on) return 'swims off';
     if (jet.phase === 'thrust') return 'jetting';
@@ -153,7 +156,8 @@ export class Swim {
     if (L.flipped) return 'righting';
     if (A.lead) return 'arms busy';
     if (L.modes.get('squeeze')?.active) return 'squeezing';
-    if (!(L.mantle.up(this._up)[1] > UPRIGHT)) return 'not upright';
+    const pushes = !L.perching && !offPerch && L.pushMode?.allows();
+    if (!(L.mantle.up(this._up)[1] > UPRIGHT) && !pushes) return 'not upright';
     return true;
   }
 
@@ -161,33 +165,40 @@ export class Swim {
 
   /* The chooser's swim row for desire d at energy e (her speed from `pace`): priceTrip's `swim` input, with the plan to
      launch. Null while off. */
-  offer(d, e, pace = e) {
+  offer(d, e, pace = e, rock = false) {
     if (!this.on || !this.ensure()) return null;
     const c = massCentroid(this.loco.mantle, this._c), target = this.surfaceAt(d.perch?.p ?? d.point), k = this.knobs;
     const y = target ? target.p[1] : d.point[1], high = Math.max(c[1], y) >= (this.loco.wander?.travel?.knobs ?? TRAVEL_KNOBS).swimRise;
-    const ready = !target ? 'nothing to land on' : target.kind === 'face' && !k.faces ? 'a face' : this.ready(), r = ready === true && high ? this.route(c, target.a) : null;
+    // One route: a trip off the floor, a hop that would meet rock, or a straight crawl that would.
+    const trip = this.loco.tripMode, routed = !!trip?.on && (high || rock || trip.blockedTo(target));
+    const ready = !target ? 'nothing to land on' : target.kind === 'face' && !k.faces ? 'a face' : this.ready(), r = (ready === true || routed) && (high || routed) && target ? this.route(c, target.a) : null;
+    const plan = ready === true && r ? { target, route: r } : null;
     return {
       length: r ? r.length : null, speed: this.speedAt(pace), launch: k.launchT, settle: k.settleT, cost: this.jet.k.swimDebt,
       ready, lift: Math.max(c[1], y), start: c[1], drop: Math.max(0, c[1] - y - this.para.restH), perch: !!d.perch || (target?.kind === 'top' && target.p[1] >= k.minY),
-      crawl: reachable(d.point, TANK, this.loco.wander?.travel?.knobs ?? TRAVEL_KNOBS), plan: r ? { target, route: r } : null,
+      crawl: reachable(d.point, TANK, this.loco.wander?.travel?.knobs ?? TRAVEL_KNOBS), plan,
+      ...(routed ? { routed: true, flatR: r ? flatLength(r.points) : null, share: trip.shareFor(r) } : {}),
     };
   }
 
   /* Flies plan { target, route } as a swim at `speed` m/s for desire d (or none). Returns true, or why not; a launch the
      perch defers and that is then refused goes to refused(why) instead. */
-  start(plan, { speed = null, reason = 'swim', d = null, refused = null } = {}) {
-    const ready = this.ready();
+  start(plan, { speed = null, reason = 'swim', d = null, refused = null, offPerch = false } = {}) {
+    const ready = this.ready(offPerch);
     if (ready !== true) return ready;
     if (!plan?.route || !plan.target) return 'no route';
     // Perched, she lets go of her anchors before she sets off, and the perch launches this once she has.
     const later = () => {
       if (d && this.loco.desire !== d) return;
-      const r = this.start(plan, { speed, reason, d });
+      const r = this.start(plan, { speed, reason, d, offPerch: true });
       if (r !== true) refused?.(r);
     };
     if (this.loco.perchMode?.defer(later)) return true;
     const k = this.knobs, v = Number.isFinite(speed) && speed > 0 ? speed : k.speedCalm, was = this.trip;
-    const R = plan.route, target = plan.target;
+    const R = plan.route, target = plan.target, P = this.loco.pushMode;
+    // Off a face she pushes from the arms holding it, taken before the launch lets them go; a perch's feet never push,
+    // even on its deferred launch.
+    const holds = P?.on && !this.loco.perching && !offPerch ? P.prepare() : null;
     this._touched = false;
     this.trip = { target, points: R.points, idx: 1, off: [0, 0, 0], d, speed: v, maxT: this._expectT(R.points, v) * k.slack + k.launchT, replans: 0, ticks: 0, dir: [0, 0, 0], bear: null };
     const r = this.jet.start({ guide: this.guide, kind: 'swim', speed: v, urgency: 0, reason, stopAtWalls: false });
@@ -196,7 +207,8 @@ export class Swim {
     const ax = this.jet.axis, up = this.loco.mantle.up(this._up);
     this.trip.tilt = Math.asin(clamp(-(ax[0] * up[0] + ax[1] * up[1] + ax[2] * up[2]), -1, 1));
     // Sealed arms she launches with let go; an arm gripping a toy keeps it.
-    for (let a = 0; a < this.jet.owned.length; a++) if (this.jet.owned[a]) this.loco.arms.releaseSeals?.(a);
+    P?.begin(holds);
+    for (let a = 0; a < this.jet.owned.length; a++) if (this.jet.owned[a] && !P?.holding(a)) this.loco.arms.releaseSeals?.(a);
     this.last = { reason, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(R.length), minClear: r3(R.minClear), startLeg: r3(R.startLeg), replans: 0, cut: null, landed: null };
     this._drawRoute();
     return true;
@@ -209,9 +221,9 @@ export class Swim {
     const L = this.loco, tk = L.wander?.travel?.knobs ?? TRAVEL_KNOBS, target = this.surfaceAt(p), jet = L.jetMode;
     if (!target || (target.kind === 'face' && !this.knobs.faces)) return false;
     const c = massCentroid(L.mantle, this._c);
-    // The floor from the floor, and the glass low enough to climb, stay the crawl's.
+    // The floor from the floor, and the glass low enough to climb, stay the crawl's, unless the straight way meets rock.
     const up = target.kind === 'top' ? target.p[1] >= this.knobs.minY : target.p[1] > tk.reachY;
-    if (!up && !(c[1] >= tk.swimRise)) return false;
+    if (!up && !(c[1] >= tk.swimRise) && !L.tripMode?.blockedTo(target)) return false;
     // Mid-swim she turns for the new place when it has a route from where she is and her breath covers it.
     const T = this.trip;
     if (T && jet.phase === 'thrust' && jet.guide === this.guide) {
@@ -219,7 +231,9 @@ export class Swim {
       if (r && jet.debt.debt + this.breathFor(r.length) <= tk.breathLimit) {
         const d = L.want(p, { urgency, source });
         if (!d) return false;
+        L.reachMode?.rerouted();
         Object.assign(T, { target, points: r.points, idx: 1, d, replans: 0, maxT: jet.t + this._expectT(r.points, T.speed) * this.knobs.slack + this.knobs.launchT });
+        L.pushMode?.end('redirect');
         this.last = { ...this.last, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(r.length), minClear: r3(r.minClear), replans: 0 };
         this._drawRoute();
         return true;
@@ -232,11 +246,12 @@ export class Swim {
     const tr = L.wander?.travel, e = tr?.active ? tr.energy.value : urgency, swim = this.offer(d, e, urgency);
     const flat = Math.hypot(p[0] - L.c[0], p[2] - L.c[2]);
     const price = priceTrip({ flat, rise: Math.max(0, p[1] - 0.05), energy: e, debt: jet.debt.debt, jet: 'asked to swim', swim }, { speedCalm: L.knobs.speedCalm, speedHurried: L.knobs.speedHurried, jetMeters: jet.k.jetMeters }, tk);
-    this.priced = { best: price.best, swim: price.modes.swim?.why ?? null };
+    const one = price.modes.one, best = one && price.best === 'one' ? (one.via === 'swim' ? 'swim' : 'crawl') : price.best;
+    this.priced = { best, swim: price.modes.swim?.why ?? null, ...(one ? { one: one.via } : {}) };
     // A refused launch falls back to the crawl, as Travel's does; a place the crawl can't reach either is no trip, a face
     // included, though the chooser rules the crawl out only for perches.
     const crawls = price.modes.crawl.ok && swim.crawl !== false;
-    const r = price.best === 'swim' ? this.start(swim.plan, { speed: swim.speed, reason: source, d, refused: () => { if (!crawls) L.stop('no way there'); } }) : null;
+    const r = best === 'swim' ? this.start(swim.plan, { speed: swim.speed, reason: source, d, refused: () => { if (!crawls) L.stop('no way there'); } }) : null;
     if (r === true) return true;
     if (crawls) return true;
     L.stop('no way there');
@@ -323,6 +338,10 @@ export class Swim {
     if (!r) return 'blocked';
     T.points = r.points; T.idx = 1; T.replans++;
     if (this.last) this.last.replans = T.replans;
+    // As a redirect does: a live push ends and this tick's thrust takes the new course (?pushoff=0 leaves it to the next tick).
+    this.loco.reachMode?.rerouted();
+    const P = this.loco.pushMode;
+    if (P?.run) { P.end('replan'); this._course(c, this.jet._d); }
     this._drawRoute();
     return null;
   }
@@ -454,7 +473,7 @@ export class Swim {
     // A plain jet or a hop started over this swim's glide ends the swim unscored.
     if (j.guide !== this.guide) { if (what === 'start') { if (this.last) this.last.cut ??= 'superseded'; this.trip = null; } return; }
     // Her trailing arms hold onto nothing while she swims: a seal on the rock she threads past holds her back.
-    if (what === 'thrust') { const A = this.loco.arms; for (let a = 0; a < j.owned.length; a++) if (j.owned[a] && A.anchorCount?.[a] > 0) A.releaseSeals?.(a); }
+    if (what === 'thrust') { const A = this.loco.arms, P = this.loco.pushMode; for (let a = 0; a < j.owned.length; a++) if (j.owned[a] && A.anchorCount?.[a] > 0 && !P?.holding(a)) A.releaseSeals?.(a); }
     if (what === 'end') {
       if (this.last) this.last.cut = j.last.ended;
       if (j.last.ended !== 'coast') T.failed = j.last.ended;
@@ -499,6 +518,8 @@ export class Swim {
     return L?.landed != null ? `Swims: last landed ${(L.off * 100).toFixed(0)} cm off its ${L.kind}` : 'Swims';
   }
 
+  get pushStats() { return this.loco.pushMode?.stats ?? null; }
+
   stats() { return { last: this.last, perches: this.perches.length, groups: this.groups.map((g) => ({ name: g.name, spots: g.spots.length })), buildMs: +this.buildMs.toFixed(1) }; }
 }
 
@@ -509,6 +530,8 @@ export function installSwim(loco, jet, { seed = 1 } = {}) {
   const swim = new Swim(loco, jet, { seed });
   loco.swimMode = swim;
   installPerch(loco, jet, swim);
+  installTrip(loco, swim);
+  installPush(loco, swim);
   loco.swim = (p, o) => swim.ask(p, o);
   const k = swim.knobs, loc = section('loco');
   loc.add({ name: 'Swimming', label: () => swim.label(), run: () => { k.on = !k.on; } });

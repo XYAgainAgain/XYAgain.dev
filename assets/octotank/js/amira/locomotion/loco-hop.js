@@ -73,9 +73,12 @@ export class Hop {
 
   /* The apex over launch o that carries her centroid `clear` off any rock, glass, or divider along the way to p, its ends
      aside (she may launch from beside the glass or land by it). No height clears: the plain apex, not a climb into the lid. */
-  _clearTop(o, p) {
+  _clearTop(o, p) { return this.clearTop(o, p) ?? o[1] + this.knobs.apex; }
+
+  /* That apex, or null when none up to apexMax clears or there is no world to read. */
+  clearTop(o, p) {
     const k = this.knobs, sdf = this.loco.arms.sdf, n = this._n ??= [0, 0, 0], base = o[1] + k.apex;
-    if (!sdf) return base;
+    if (!sdf) return null;
     sdf.unfocus?.();
     const dx = p[0] - o[0], dz = p[2] - o[2], flat = Math.hypot(dx, dz), N = 12;
     for (let top = base; top <= o[1] + k.apexMax + 1e-9; top += k.apexStep) {
@@ -88,7 +91,7 @@ export class Hop {
       }
       if (ok) return top;
     }
-    return base;
+    return null;
   }
 
   _aim(arm, out) {

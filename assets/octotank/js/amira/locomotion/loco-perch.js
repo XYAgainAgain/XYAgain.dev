@@ -100,12 +100,16 @@ export class Perch {
     let n = 0;
     for (let a = 0; a < L.n; a++) { this.feet[a] = L.role[a] === STATION ? 1 : 0; n += this.feet[a]; }
     for (let a = 0; a < L.n && n < this.knobs.feet && L.canPlant; a++) {
-      if (L.role[a] !== ROLE.idle || A.arms[a].goal || this.anchors.some((x) => x.arm === a) || !(A.anchorCount?.[a] > 0)) continue;
+      const g = A.arms[a].goal, gest = !!g && L.living?.live?.get(a)?.goal === g && !A.episodes?.[a]?.h;
+      // A running gesture leaves its arm busy to the gait; only the living controller's gesture may be stopped for a foot.
+      if ((L.role[a] !== ROLE.idle && !(gest && L.role[a] === ROLE.busy)) || (g && !gest) || this.anchors.some((x) => x.arm === a) || !(A.anchorCount?.[a] > 0)) continue;
       const list = A.anchorList[a];
       for (let i = 0; i < A.anchorCount[a]; i++) {
         const o = list[i];
         if (!(o.n[1] > L.knobs.floorCos) || c[1] - o.p[1] > 0.15) continue;
-        if (L.plantStation(a, o)) { this.feet[a] = 1; n++; }
+        if (gest) { this._ungesture(a); if (A.arms[a].goal) break; if (L.role[a] === ROLE.busy) L._set(a, ROLE.idle); }
+        // The foot holds from its first tick: a gesture's fading ride would bend the whole arm off it.
+        if (L.plantStation(a, o)) { this.feet[a] = 1; n++; A.rods?.[a]?.dropRide?.(); }
         break;
       }
     }
@@ -126,6 +130,7 @@ export class Perch {
     if (this.state === 'settle') {
       if (this.t >= k.perchSettle) { this._anchor(); this.state = 'perched'; this.y0 = c[1]; }
       this._drape();
+      this._footCurl();
       return;
     }
     if (L.time - this._feetAt >= k.feetEvery) {
@@ -136,6 +141,7 @@ export class Perch {
     this._keepAnchors();
     this._hold();
     this._drape();
+    this._footCurl();
     this._recordGrip();
     if (slipLimit(c[1], this.y0, up[1], k)) return this._startLeave(null, 'slip limit');
     const slip = slipping(this.watch, this.down, k);
@@ -167,6 +173,7 @@ export class Perch {
 
   /* Up to `want` more anchors, never past the knob's count (auto: 2 past autoSlope, else 1). */
   _anchor(want = null) {
+    this._ungesture();
     const L = this.loco, A = L.arms, k = this.knobs, m = L.mantle, rock = A.phys?.rockwork?.field;
     const dist = rock ? (x, y, z, o) => rock.distance(x, y, z, o) : (x, y, z, o) => { A.sdf.unfocus?.(); return A.sdf.distance(x, y, z, o); };
     const auto = this.slope > k.autoSlope ? 2 : 1, cap = (k.anchors > 0 ? k.anchors : auto) - this.anchors.length, max = Math.min(want ?? cap, cap);
@@ -221,9 +228,29 @@ export class Perch {
   _drape() {
     const L = this.loco, A = L.arms, on = !!this.knobs.drape && this.state !== 'leave';
     for (let a = 0; a < L.n; a++) {
-      const want = on && !this.feet[a] && !this.anchors.some((x) => x.arm === a);
-      if (want && !this.draped[a]) { this.draped[a] = 1; A.arms[a].resting = true; }
-      else if (!want && this.draped[a]) { this.draped[a] = 0; A.arms[a].resting = A.resting; }
+      const arm = A.arms[a], g = arm.goal;
+      // Only while nothing else has the arm: a grip, a program, or a reflex takes the rest and the curl away at once.
+      const free = ((A.owner?.[a] ?? 'idle') === 'idle' || (!!g && L.living?.live?.get(a)?.goal === g)) && !A.episodes?.[a]?.h;
+      const want = on && free && !this.feet[a] && !this.anchors.some((x) => x.arm === a);
+      if (want && !this.draped[a]) { this.draped[a] = 1; (arm.restAsks ??= new Set()).add('perch'); }
+      else if (!want && this.draped[a]) { this.draped[a] = 0; arm.restAsks?.delete('perch'); }
+      arm.restCurl = this.draped[a] ? this.knobs.closeCurl : 0; arm.restCurlBase = this.knobs.closeBase;
+    }
+  }
+
+  /* Ends running gestures (all, or arm a's) and frees their arms this tick for the perch to take. */
+  _ungesture(a = -1) {
+    const lv = this.loco.living, A = this.loco.arms;
+    if (!lv?.knobs?.on || !lv.live?.size) return;
+    for (const [b, rec] of [...lv.live]) if (a < 0 || a === b) { lv._stop(b, rec, 'perch'); A.unclaim(b, 'attend'); }
+  }
+
+  /* The curl is bound to the station's plant goal, so a plant that replaces it before the next top-up never curls. */
+  _footCurl(off = false) {
+    const L = this.loco, A = L.arms, c = off ? 0 : this.knobs.footCurl;
+    for (let a = 0; a < L.n; a++) {
+      const arm = A.arms[a], g = arm.goal, on = c > 0 && this.feet[a] && L.role[a] === STATION && g?.kind === 'plant';
+      arm.footCurl = on ? c : 0; arm.footGoal = on ? g : null;
     }
   }
 
@@ -256,6 +283,8 @@ export class Perch {
   _startLeave(d, why = 'desire') {
     const L = this.loco, k = this.knobs, c = L.mantle.centroid(this._c);
     if (!k.leave) { this._end(why); return; }
+    this._ungesture();
+    this._footCurl(true);
     this.state = 'leave'; this.leaveT = 0; this.desire = d;
     this.lastLeave = { why, t0: L.time, launchT: null, backstop: false, by: this._leaveBy(d, why, c) };
     L.perchHold = false;
@@ -352,9 +381,11 @@ export class Perch {
     const L = this.loco, A = L.arms;
     for (let a = 0; a < L.n; a++) {
       if (this.anchors.some((x) => x.arm === a) || this.mine[a]) this._free(a);
-      if (this.draped[a]) { this.draped[a] = 0; A.arms[a].resting = A.resting; }
+      if (this.draped[a]) { this.draped[a] = 0; A.arms[a].restAsks?.delete('perch'); }
+      A.arms[a].restCurl = 0;
     }
     this.anchors.length = 0;
+    this._footCurl(true);
     this.feet.fill(0);
     L.perchHold = false;
     this.state = 'off'; this.t = 0; this.leaveT = -1; this.desire = null; this.pending = null;
@@ -403,6 +434,8 @@ export function installPerch(loco, jet, swim) {
   const k = perch.knobs, loc = section('loco');
   loc.add({ name: 'Perch anchoring', label: () => (k.on ? `Perch anchoring${perch.active ? `: ${perch.describe().slice(7)}` : ''}` : 'Perch anchoring: off'), run: () => { k.on = !k.on; } });
   loc.add({ name: 'Wrap fix', label: () => `Wraps: ${loco.arms?.knobs?.wrapFeedback ? 'as before, contact bends them open and drag lengthens them' : 'keep their curl'}`, run: () => { const A = loco.arms; if (!A) return; const on = !A.knobs.wrapFeedback; A.knobs.wrapFeedback = on; A.rodKnobs.relaxWraps = on; } });
+  loc.add({ type: 'range', name: 'Arms close', values: [0, 1, 2], get: () => k.closeCurl, set: (v) => { k.closeCurl = v; }, label: () => `Draped arms: ${k.closeCurl ? `held close, ${k.closeCurl}× the resting curl` : 'hang as they lie'}` });
+  loc.add({ type: 'range', name: 'Foot curl', values: [0, 0.5, 1, 2], get: () => k.footCurl, set: (v) => { k.footCurl = v; }, label: () => `Past a foot: ${k.footCurl ? `${k.footCurl}× the resting curl` : "the aim's bends"}` });
   loc.add({ name: 'Perch hold', label: () => `Perch hold: ${k.hold ? 'the stance, every arm' : 'feet springs only'}`, run: () => { k.hold = !k.hold; } });
   loc.add({ type: 'range', name: 'Anchor arms', values: [0, 1, 2], get: () => k.anchors, set: (v) => { k.anchors = v; }, label: () => `Anchor arms: ${k.anchors || 'auto'}` });
   loc.add({ type: 'range', name: 'Anchor grip', values: [1, 1.5, 2, 3], get: () => k.gripSafety, set: (v) => { k.gripSafety = v; }, label: () => `Anchor grip ${k.gripSafety}× her downhill weight` });

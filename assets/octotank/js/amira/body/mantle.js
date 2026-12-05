@@ -35,6 +35,7 @@ export const MANTLE_KNOBS = {
                           // raised with her drawn mass so a stroke still moves her as fast
   patchRadius: 0.02,      // meters around a root that one arm base grips
   lateralDamp: 0,         // 1/s across a spring arm's own line when set (0 keeps forceDamp on every axis)
+  strokeK: 400,           // 1/s², a swim crew stroke's undamped spring (armMode 3); forceK's stiffness jerks her
   breathPa: null,         // muscle pressure per unit of breath depth on the mantle's front; null takes LEVEL_BREATH
   ...BREATH_KNOBS,
   rootDroop: 0.6,         // radians below the crown ring's plane that an arm leaves the body
@@ -89,8 +90,8 @@ export class Mantle {
     this.exhale = 0.5;        // 0 drawn in, 1 breathed out
     this.outflow = 1;         // 0–1, how fast the breath is leaving through the siphon, which flares with it
     this.armForce = new Float32Array(this.shell.roots.length);   // newtons each arm base pulled with last tick
-    // Per arm: 0 free (its patch is left alone), 1 spring (the patch follows armTarget, its root's target), 2 rigid
-    // (the posture's per-vertex targets). armAxis, when nonzero, is the line lateralDamp splits the damper about.
+    // Per arm: 0 free (its patch is left alone), 1 spring (the patch follows armTarget, its root's target), 2 rigid (the
+    // posture's per-vertex targets), 3 stroke (the spring alone, undamped, toward armTarget). armAxis splits lateralDamp's damper.
     const arms = this.roots.length;
     this.armMode = new Uint8Array(arms).fill(2);
     this.armCap = new Float32Array(arms).fill(Infinity);
@@ -277,9 +278,9 @@ export class Mantle {
       const i = this.driven[d], po = this.posAt + i * s, vo = this.velAt + i * s, arm = this.drivenArm[d], am = pin ? 2 : mode[arm];
       if (am === 0) continue;
       let dx, dy, dz, wx = 0, wy = 0, wz = 0;
-      if (am === 1) {
+      if (am === 1 || am === 3) {
         dx = delta[arm * 3]; dy = delta[arm * 3 + 1]; dz = delta[arm * 3 + 2];
-        wx = dt * D * this.armVel[arm * 3]; wy = dt * D * this.armVel[arm * 3 + 1]; wz = dt * D * this.armVel[arm * 3 + 2];
+        if (am === 1) { wx = dt * D * this.armVel[arm * 3]; wy = dt * D * this.armVel[arm * 3 + 1]; wz = dt * D * this.armVel[arm * 3 + 2]; }
       }
       else {
         dx = this.targets[d * 3] - this.origin[0] - H[po];
@@ -295,7 +296,9 @@ export class Mantle {
         const capV = (Math.min(k.forceN, this.armCap[arm]) / this.patchMass[arm]) * dt;
         // With a moving target: v' = (v + dt·K·dx + dt·D·vt) / den.
         let ux = (H[vo] + dt * K * dx + wx) / den - H[vo], uy = (H[vo + 1] + dt * K * dy + wy) / den - H[vo + 1], uz = (H[vo + 2] + dt * K * dz + wz) / den - H[vo + 2];
-        if (frame) {
+        // A stroke's target rides the vertex: v' = v + dt·K·dx / (1 + dt²·K), so it brakes none of the patch's motion.
+        if (am === 3) { const Ks = k.strokeK, g = (dt * Ks) / (1 + dt * dt * Ks); ux = g * dx; uy = g * dy; uz = g * dz; }
+        else if (frame) {
           // The stance's spring runs in the ring's moving frame, at this vertex's own rigid velocity.
           const v = mo.v, w = mo.w, rx = H[po] - rc[0], ry = H[po + 1] - rc[1], rz = H[po + 2] - rc[2];
           ux = movingSpring(H[vo], v[0] + w[1] * rz - w[2] * ry, dx, K, D, dt) - H[vo];
@@ -526,7 +529,7 @@ export class Mantle {
     const P = this.positions, o = this.origin, V = this.vertexMass;
     for (let r = 0; r < R; r++) {
       // A patch whose cap is spent pushes nothing, so it can't brace her against the arms either.
-      if (this.armMode[r] === 0 || !(this.armCap[r] > 0)) continue;
+      if (this.armMode[r] === 0 || this.armMode[r] === 3 || !(this.armCap[r] > 0)) continue;
       let m = 0, x = 0, y = 0, z = 0;
       for (const i of this._aVerts[r]) { const w = V[i]; m += w; x += w * P[3 * i]; y += w * P[3 * i + 1]; z += w * P[3 * i + 2]; }
       if (!(m > 0)) continue;
@@ -638,6 +641,15 @@ export class Mantle {
 
   /* The force (N) each arm base pulled its patch with last tick, as x, y, z per arm; null before the first tick. */
   get armForces() { return this._armF ?? null; }
+
+  /* Into out, the force (N) armMode 3 puts on arm r's patch this tick at step dt, by the patch update tick() applies. */
+  strokeForce(r, dt, out) {
+    const k = this.knobs, i = this.roots[r] * 3, P = this.positions, o = this.origin, T = this.armTarget;
+    const dx = T[r * 3] - o[0] - P[i], dy = T[r * 3 + 1] - o[1] - P[i + 1], dz = T[r * 3 + 2] - o[2] - P[i + 2], l = Math.hypot(dx, dy, dz);
+    const g = (dt * k.strokeK) / (1 + dt * dt * k.strokeK), f = l > 0 ? Math.min((this.patchMass[r] * g * l) / dt, Math.min(k.forceN, this.armCap[r])) / l : 0;
+    out[0] = dx * f; out[1] = dy * f; out[2] = dz * f;
+    return out;
+  }
 
   /* World position of a root vertex right now (the arms hang off these). */
   rootWorld(r, out) {
