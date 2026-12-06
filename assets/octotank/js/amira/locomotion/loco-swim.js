@@ -1,4 +1,4 @@
-import { SWIM_KNOBS, buildGrid, route, findPerches, bodyGirth, levelPose, nextWaypoint, pursuit, pathLeft, perchAim, segmentClearance, surfaceKind, perchGroups, flatLength } from './swim-route-core.js';
+import { SWIM_KNOBS, LB_STEP, sandSegmentMin, buildGrid, route, routeFast, gridFloor, withSlope, snapLegOK, segmentClearanceLB, tiltNeed, perchCandidates, perchesFrom, findPerches, bodyGirth, levelPose, nextWaypoint, pursuit, pathLeft, perchAim, segmentClearance, surfaceKind, perchGroups, flatLength } from './swim-route-core.js';
 import { PARA_KNOBS, LAND_KNOBS, landAim } from './loco-para-core.js';
 import { TRAVEL_KNOBS, priceTrip, reachable, lerp, clamp } from './loco-travel-core.js';
 import { rayHit } from './loco-jet-core.js';
@@ -21,6 +21,9 @@ export const SWIM_FLOW_KNOBS = {
   // Measured landings on the top sit 0–0.2 m over its plane and up to 0.46 m along it; those off a ledge, 0.15 m under or more.
   missDrop: 0.07,         // m
   missOff: 0.5,           // m
+  fastRoute: true,        // routes on reused tables with grid-bounded traces, the grid built at load, and replans reused
+  memoT: 2,               // s a route stays reusable for a replan from the same cell to the same place
+  slopeFar: 0.4,          // m from rock past which the grid bound reads slope 1, its samples capped there
 };
 
 /* Mirrors the centroid Jet._body reads, for a swim planned before the Jet runs. */
@@ -87,25 +90,60 @@ export class Swim {
 
   surfaceY() { return this.loco.arms.phys?.water?.knobs?.surfaceY ?? TANK.h; }
 
-  /* The grid, her body's sizes, and the perches, built on first use. False without a world to swim through. */
+  /* The grid, her body's sizes, and the perches, built on first use (the grid at load under fastRoute). False without a
+     world to swim through. */
   ensure() {
-    if (this.grid) return true;
-    const A = this.loco.arms, sdf = A.sdf, m = this.loco.mantle, k = this.knobs;
+    // Under fastRoute a moved waterline rebuilds the grid, the perches, and every cached route.
+    if (this.grid && this.knobs.fastRoute && this._top !== this.surfaceY()) { this.grid = this.body = this.lower = this._offered = this._lands = this._cands = null; this._memo = []; }
+    if (this.body) return true;
+    if (!this.grid && !this._build()) return false;
+    this._measure();
+    return true;
+  }
+
+  /* The grid build at load, before any command can pay for it. */
+  prebuild() {
+    if (this.on && this.knobs.fastRoute && !this.grid) this._build();
+  }
+
+  _build() {
+    const A = this.loco.arms, sdf = A.sdf, k = this.knobs;
     if (!sdf) return false;
-    const t0 = performance.now(), top = this.surfaceY();
+    const t0 = performance.now(), top = this._top = this.surfaceY();
     // The arms narrow the world to one chain at a time, so every probe here widens it first.
     const dist = (x, y, z, o = this._sp) => { sdf.unfocus?.(); return sdf.distance(x, y, z, o); };
     this.dist = dist;
     this.space = (x, y, z, o = this._sp) => Math.min(dist(x, y, z, o), top - y);
     const rock = A.phys?.rockwork?.field;
     this.surface = rock ? (x, y, z, o = this._sp) => rock.distance(x, y, z, o) : dist;
-    this.grid = buildGrid(dist, { lo: [-TANK.w / 2, 0, -TANK.d / 2], hi: [TANK.w / 2, top, TANK.d / 2], cell: k.cell, ceilY: top });
-    this.body = { reach: bodyReach(m), ...bodyGirth(m.shell.positions) };
-    this.perches = findPerches(this.grid, this.surface, this.space, this.body.reach, k);
-    this.groups = perchGroups(this.perches.filter((p) => p.kind === 'top'), k.cell * 2);
-    this.groups.forEach((g, i) => { g.name = this._name(g) ?? `perch ${i + 1}`; });
+    const g = this.grid = buildGrid(dist, { lo: [-TANK.w / 2, 0, -TANK.d / 2], hi: [TANK.w / 2, top, TANK.d / 2], cell: k.cell, ceilY: top });
+    if (k.fastRoute) {
+      if (rock) withSlope(g, rock.slopeBlocks(g.lo, g.cell, g.nx, g.ny, g.nz, k.slopeFar), k.slopeFar);
+      // The sand can rise after the build, so its live reading joins the grid's bound wherever that bound would do.
+      const sand = A.phys?.terrain, sn = [0, 0, 0];
+      const hf = sand && { heights: sand.heights, n: sand.resolution, width: sand.field.width, depth: sand.field.depth };
+      this._sand = sand ? (a, b, rise) => sandSegmentMin(hf, a, b, rise) : null;
+      this._sandRev = () => sand?.version ?? 0;
+      this.lower = (x, y, z, n = -Infinity) => { const b = gridFloor(g, x, y, z); return sand && b - n >= LB_STEP ? Math.min(b, sand.distance(x, y, z, sn)) : b; };
+      this._cands = perchCandidates(g, this.surface, this.space, k);
+      this._memo = [];
+      // A throwaway route between the roomiest cells of each half, so a command never runs the search on cold code.
+      const best = (side) => { let id = -1; for (let i = 0; i < g.D.length; i++) if ((i % g.nx < g.nx / 2) === side && (id < 0 || g.D[i] > g.D[id])) id = i; return id; };
+      const a = best(true), b = best(false), c = (id) => [g.lo[0] + (id % g.nx + 0.5) * g.cell, g.lo[1] + (((id / g.nx) | 0) % g.ny + 0.5) * g.cell, g.lo[2] + (((id / (g.nx * g.ny)) | 0) + 0.5) * g.cell];
+      routeFast(g, this.space, this.lower, c(a), c(b), { clear: 0.08, tall: 0.16, wide: 0.13, pitch: k.pitchMax, nearK: k.nearK, snapR: k.snapR, legTol: k.legTol, moving: this._sand });
+    }
     this.buildMs = performance.now() - t0;
     return true;
+  }
+
+  // The pose half: her girth and reach as she stands at first use, and the perches they fit.
+  _measure() {
+    const m = this.loco.mantle, k = this.knobs, t0 = performance.now();
+    this.body = { reach: bodyReach(m), ...bodyGirth(m.shell.positions) };
+    this.perches = this._cands ? perchesFrom(this._cands, this.surface, this.space, this.body.reach, k, this.lower) : findPerches(this.grid, this.surface, this.space, this.body.reach, k);
+    this.groups = perchGroups(this.perches.filter((p) => p.kind === 'top'), k.cell * 2);
+    this.groups.forEach((g, i) => { g.name = this._name(g) ?? `perch ${i + 1}`; });
+    this.buildMs += performance.now() - t0;
   }
 
   // The smallest perch piece of the layout holding most of the group's spots.
@@ -130,10 +168,45 @@ export class Swim {
   /* A swim of len m's share of her oxygen debt, as priceTrip charges it. */
   breathFor(len) { const jk = this.jet.k; return (len * jk.swimDebt) / Math.max(1e-3, jk.jetMeters); }
 
-  route(from, to) {
+  /* A route from `from` to `to`. Under fastRoute and unless `fresh` (a retry after a failure), desire d's route from this
+     tick's offer, or a recent one from the same cell, comes back re-certified from `from` instead of a new search. */
+  route(from, to, d = null, fresh = false) {
     if (!this.ensure()) return null;
-    const k = this.knobs;
-    return route(this.grid, this.space, from, to, { ...this.clearances(), nearK: k.nearK, snapR: k.snapR, legTol: k.legTol });
+    const k = this.knobs, opts = { ...this.clearances(), nearK: k.nearK, snapR: k.snapR, legTol: k.legTol };
+    if (!k.fastRoute || !this.lower) return route(this.grid, this.space, from, to, opts);
+    opts.moving = this._sand;
+    const L = this.loco, now = L.time, o = this._offered, dt = L._dt > 0 ? L._dt : 1 / 60, key = optKey(opts), rev = this._sandRev();
+    const g = this.grid, cell = gridCell(g, from), moved = L.mantle.moved;
+    if (!fresh) {
+      if (d && o?.d === d && o.r && o.key === key && now - o.t <= dt * 1.5 && same(o.to, to)) { const r = this._reuse(o, from, to, rev, opts); if (r) return r; }
+      for (const e of this._memo) {
+        if (e.key !== key || e.cell !== cell || e.moved !== moved || now - e.t > k.memoT || !same(e.to, to)) continue;
+        // A failure stands only for the start and the sand it was found with.
+        if (!e.r) { if (same(e.from, from) && e.rev === rev) return null; continue; }
+        const r = this._reuse(e, from, to, rev, opts);
+        if (r) return r;
+      }
+    }
+    const r = routeFast(g, this.space, this.lower, from, to, opts);
+    this._memo.unshift({ key, cell, from: [from[0], from[1], from[2]], to: [to[0], to[1], to[2]], moved, t: now, rev, r });
+    if (this._memo.length > 4) this._memo.length = 4;
+    return r;
+  }
+
+  /* Reused route e.r from `from`, or null: its first cell one the start snap would offer from there, its leg certified, and
+     with the sand moved since, every leg again at the need it was certified at. */
+  _reuse(e, from, to, rev, opts) {
+    const P = e.r.points, n = P.length;
+    if (!snapLegOK(this.space, this.lower, from, P[1], opts, this.grid)) return null;
+    if (e.rev !== rev) {
+      for (let i = 2; i < n - 1; i++) {
+        const a = P[i - 1], b = P[i], m = Math.max(tiltNeed(b[0] - a[0], b[1] - a[1], b[2] - a[2], opts.clear, opts.tall, opts.pitch), e.r.legNeed?.[i] || 0);
+        if (!(segmentClearanceLB(this.space, this.lower, a, b, m) >= m) || (this._sand && !(this._sand(a, b) >= m))) return null;
+      }
+      if (!snapLegOK(this.space, this.lower, to, P[n - 2], opts, this.grid)) return null;
+      e.rev = rev;
+    }
+    return reStart(e.r, from);
   }
 
   /* What she lands on at or near p: { p on the surface, n, a her approach, kind 'top' or 'face' }, or null. */
@@ -172,6 +245,7 @@ export class Swim {
     // One route: a trip off the floor, a hop that would meet rock, or a straight crawl that would.
     const trip = this.loco.tripMode, routed = !!trip?.on && (high || rock || trip.blockedTo(target));
     const ready = !target ? 'nothing to land on' : target.kind === 'face' && !k.faces ? 'a face' : this.ready(), r = (ready === true || routed) && (high || routed) && target ? this.route(c, target.a) : null;
+    if (k.fastRoute && r && this.lower) this._offered = { d, r, to: target.a, t: this.loco.time, key: optKey({ ...this.clearances(), nearK: k.nearK, snapR: k.snapR, legTol: k.legTol }), rev: this._sandRev() };
     const plan = ready === true && r ? { target, route: r } : null;
     return {
       length: r ? r.length : null, speed: this.speedAt(pace), launch: k.launchT, settle: k.settleT, cost: this.jet.k.swimDebt,
@@ -334,7 +408,7 @@ export class Swim {
   _recheck(c) {
     const T = this.trip, k = this.knobs, need = Math.min(k.blockR, this.space(c[0], c[1], c[2]) - k.legTol);
     if (!(segmentClearance(this.space, c, T.points[T.idx], need) < need)) return null;
-    const r = T.replans < k.replans ? this.route(c, T.target.a) : null;
+    const r = T.replans < k.replans ? this.route(c, T.target.a, null, true) : null;
     if (!r) return 'blocked';
     T.points = r.points; T.idx = 1; T.replans++;
     if (this.last) this.last.replans = T.replans;
@@ -372,6 +446,7 @@ export class Swim {
 
   /* Seconds to swim route pts at v m/s, slowed where it runs tight, sampled every 2 cm. */
   _expectT(pts, v) {
+    const fast = this.knobs.fastRoute && !!this.lower, wide = this.clearances().wide;
     let t = 0;
     const p = [0, 0, 0];
     for (let i = 1; i < pts.length; i++) {
@@ -379,7 +454,9 @@ export class Swim {
       for (let j = 0; j < n; j++) {
         const f = (j + 0.5) / n;
         p[0] = a[0] + (b[0] - a[0]) * f; p[1] = a[1] + (b[1] - a[1]) * f; p[2] = a[2] + (b[2] - a[2]) * f;
-        t += L / n / Math.max(1e-3, v * this._slow(p));
+        // Where the bound reaches `wide`, so does the live room, and her speed is full.
+        const full = fast && this.lower(p[0], p[1], p[2], wide - LB_STEP) >= wide;
+        t += L / n / Math.max(1e-3, v * (full ? 1 : this._slow(p)));
       }
     }
     return t;
@@ -524,6 +601,16 @@ export class Swim {
 }
 
 const r3 = (v) => +(+v).toFixed(3);
+const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+const optKey = (o) => `${o.clear},${o.tall},${o.pitch},${o.wide},${o.nearK},${o.snapR},${o.legTol}`;
+const gridCell = (g, p) => Math.floor((p[0] - g.lo[0]) / g.cell) + g.nx * (Math.floor((p[1] - g.lo[1]) / g.cell) + g.ny * Math.floor((p[2] - g.lo[2]) / g.cell));
+
+// Route r from another start: its legs past the first, with the length and start leg from p; minClear stays r's.
+function reStart(r, p) {
+  const P = r.points, first = P[1], points = [[p[0], p[1], p[2]], ...P.slice(1).map((q) => [...q])];
+  const was = Math.hypot(first[0] - P[0][0], first[1] - P[0][1], first[2] - P[0][2]), leg = Math.hypot(first[0] - p[0], first[1] - p[1], first[2] - p[2]);
+  return Object.defineProperty({ points, length: r.length - was + leg, legNeed: r.legNeed, startLeg: leg, endLeg: r.endLeg }, 'minClear', { enumerable: true, get: () => r.minClear });
+}
 
 /* Install beside the Jet: loco.swimMode, loco.swim(p, opts), and the panel's controls. */
 export function installSwim(loco, jet, { seed = 1 } = {}) {

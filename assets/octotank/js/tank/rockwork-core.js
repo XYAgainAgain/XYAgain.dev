@@ -118,6 +118,35 @@ export class Rockwork {
 
   inside(x, y, z) { return this.distance(x, y, z, this.scratch) < 0; }
 
+  /* An upper bound on distance()'s slope (m/m) in each block of an nx × ny × nz grid of `cell` m blocks from lo. In a
+     sample cell each partial is at most that axis's largest edge difference, so |∇| ≤ √(mx² + my² + mz²) · q / h. */
+  slopeBlocks(lo, cell, nx, ny, nz, far = Infinity) {
+    const { nx: rx, ny: ry, nz: rz, codes: f, h } = this, n = nx * ny * nz, L2 = new Float64Array(n), farC = far / this.q;
+    const at = (r, o, b, m) => { const ix = new Int32Array(r); for (let i = 0; i < r; i++) ix[i] = Math.min(m - 1, Math.max(0, Math.floor((o + i * h - b) / cell))); return ix; };
+    const bi = at(rx, this.x0, lo[0], nx), bj = at(ry, this.y0, lo[1], ny), bk = at(rz, this.z0, lo[2], nz), sx = 1, sy = rx, sz = rx * ry;
+    for (let k = 0; k < rz - 1; k++) for (let j = 0; j < ry - 1; j++) for (let i = 0; i < rx - 1; i++) {
+      const p = i + rx * (j + ry * k);
+      const c0 = f[p], c1 = f[p + sx], c2 = f[p + sy], c3 = f[p + sx + sy], c4 = f[p + sz], c5 = f[p + sx + sz], c6 = f[p + sy + sz], c7 = f[p + sx + sy + sz];
+      // A cell whose samples all sit `far` or more off the rock is that far everywhere; withSlope caps the bound to suit.
+      if (Math.min(c0, c1, c2, c3, c4, c5, c6, c7) >= farC) continue;
+      const mx = Math.max(Math.abs(c1 - c0), Math.abs(c3 - c2), Math.abs(c5 - c4), Math.abs(c7 - c6));
+      const my = Math.max(Math.abs(c2 - c0), Math.abs(c3 - c1), Math.abs(c6 - c4), Math.abs(c7 - c5));
+      const mz = Math.max(Math.abs(c4 - c0), Math.abs(c5 - c1), Math.abs(c6 - c2), Math.abs(c7 - c3)), v = mx * mx + my * my + mz * mz;
+      // Every block a corner sits in: a point of the cell shares its block with one of them.
+      for (let c = 0; c < 8; c++) {
+        const b = bi[i + (c & 1)] + nx * (bj[j + ((c >> 1) & 1)] + ny * bk[k + (c >> 2)]);
+        if (v > L2[b]) L2[b] = v;
+      }
+    }
+    const L = new Float32Array(n), s = (this.q / h) * (1 + 1e-6);
+    let max = 0;
+    for (let b = 0; b < n; b++) { L[b] = Math.fround(Math.sqrt(L2[b]) * s * (1 + 1e-6)); if (L[b] > max) max = L[b]; }
+    // Past the samples, distance() adds the offset to the nearest one, up to 1 m/m more.
+    const outside = (b) => { const i = b % nx, j = ((b / nx) | 0) % ny, k = (b / (nx * ny)) | 0, x = lo[0] + i * cell, y = lo[1] + j * cell, z = lo[2] + k * cell; return x < this.x0 || y < this.y0 || z < this.z0 || x + cell > this.x0 + (rx - 1) * h || y + cell > this.y0 + (ry - 1) * h || z + cell > this.z0 + (rz - 1) * h; };
+    for (let b = 0; b < n; b++) if (outside(b)) L[b] = max + 1;
+    return L;
+  }
+
   // Lowest and highest rock y over a floor point, from the grid column nearest it; false where no rock stands.
   heightAt(x, z, out) {
     if (!this.columns) this.columns = this.buildColumns();

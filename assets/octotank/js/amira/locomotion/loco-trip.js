@@ -165,7 +165,7 @@ export class Trip {
     const e = this.lift(t), P = this.plan = { e, pts: null, idx: 1, foot: 0, done: true, ended: 'clear', replans, followT: 0, at: L.time };
     this.log.set(d, P);
     if (this.clear(L.c, e)) return;
-    const r = S.route(L.c, t.a);
+    const r = S.route(L.c, t.a, d, replans > 0);
     if (!r) { P.ended = 'no route'; return; }
     P.pts = r.points; P.foot = routeFoot(r.points, this.knobs.rise); P.flat = flatLength(r.points);
     P.ended = null; P.done = false;

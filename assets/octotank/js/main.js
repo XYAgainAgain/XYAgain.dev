@@ -54,6 +54,7 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?travel=0 (no travel chooser: no moody spells, no hops or far-side trips of her own; she crawls her own side)
    ?hop=0 (hops fly as plain aimed jets: no guided cutoff onto the spot, no parachute reaching for it)
    ?swim=0 (no routed swims: no perch trips, and clicks up off the floor crawl and climb)
+   ?fastroute=0 (every swim or crawl route is planned afresh on the live field alone, and the swim grid waits for her first trip)
    ?pulse=0 (jets and swims push at one constant force against the mantle's linear drag: no squeezes, no coasts between)
    ?swimarms=0 (a jet's arms trail and a swim's tuck under her, not following her wake)
    ?armpump=0 (a swim's or jet's arms hold their opening through each pulse: no opening on the refill, no closing on the squeeze)
@@ -220,6 +221,8 @@ async function boot() {
   if (params.get('swim') === '0' && loco?.swimMode) loco.swimMode.knobs.on = false;
   else if (loco?.swimMode) loco.swimMode.pieces = W.layout?.pieces ?? null;
   if (loco?.swimMode) loco.swimMode.say = say;
+  if (params.get('fastroute') === '0' && loco?.swimMode) loco.swimMode.knobs.fastRoute = false;
+  else loco?.swimMode?.prebuild();
   if (params.get('pulse') === '0' && loco) loco.knobs.pulse = false;
   if (params.get('swimarms') === '0' && loco) loco.knobs.swimArms = false;
   if (params.get('armpump') === '0' && loco) loco.knobs.armPump = false;
