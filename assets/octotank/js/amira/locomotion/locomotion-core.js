@@ -60,6 +60,7 @@ export const LOCO_KNOBS = {
   stanceN: 2.7,           // N each patch holds her body where it settled while she stands still
   stanceSpeed: 0.01,      // m/s under which her crown counts as settled
   stanceSettle: 0.5,      // s settled before the stance takes hold
+  restRide: true,         // with nowhere to go and no stance yet, her free arms ride her one-way, as under the stance
   turnCap: 2.7,           // N a station may pull with while she turns on it
   turnFreeCoupled: 0.5,   // sharing her arms' solve, the share of that a commanded turn's free arms push their bases along it with
   pairWeights: [0.3, 0.5, 1.0, 0.9, 0.9, 1.0, 0.5, 0.3],   // by arm: pair 3 pushes most, then 4, 2, and 1

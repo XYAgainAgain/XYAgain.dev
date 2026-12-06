@@ -225,7 +225,9 @@ export class Carry {
       const v = m.driven[d] * 3;
       acc[v] += F[arm * 3] / pm; acc[v + 1] += F[arm * 3 + 1] / pm; acc[v + 2] += F[arm * 3 + 2] / pm;
     }
-    m.addAccel(acc, { neutral: false });
+    // Raw, the pull shakes her whole body against the hold; the mantle braces it to a patch dent when the stance frame runs.
+    if (k.feelBrace && m.addGripAccel) m.addGripAccel(acc);
+    else m.addAccel(acc, { neutral: false });
   }
 
   _end(i, why) {

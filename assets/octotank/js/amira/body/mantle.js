@@ -106,6 +106,8 @@ export class Mantle {
     this.breathHold = null;   // { exhale, depth, outflow? }: the breathing muscles held at a phase instead of cycling
     this._extra = new Float32Array(this.shell.count * 3);
     this._extraOn = false;
+    this._grip = new Float32Array(this.shell.count * 3);
+    this._gripOn = false;
     // Momentum the arms' shared solve gave her beyond the velocity it wrote, added first thing next tick.
     this._oweP = [0, 0, 0];
     this._oweL = [0, 0, 0];
@@ -260,6 +262,17 @@ export class Mantle {
       X.fill(0);
       this._extraOn = false;
     }
+    if (this._gripOn) {
+      // Braced only if the stance frame runs this tick; neutralized against the positions just synced.
+      const G = this._grip;
+      if (this._stanceReady()) neutralizeAccel(G, this.positions, this.vertexMass, this.shell.count, 'both', this._nspin ??= [0, 0, 0]);
+      for (let i = 0, n = this.shell.count; i < n; i++) {
+        const vo = this.velAt + i * s;
+        H[vo] += G[i * 3] * dt; H[vo + 1] += G[i * 3 + 1] * dt; H[vo + 2] += G[i * 3 + 2] * dt;
+      }
+      G.fill(0);
+      this._gripOn = false;
+    }
     if (k.rollDamp) this._dampRoll(Math.min(1, k.rollDamp * dt));
     const pin = this.drive === 'pin', F = this._armF ??= new Float64Array(this.roots.length * 3);
     F.fill(0);
@@ -335,15 +348,22 @@ export class Mantle {
   /* Forget everything the stance learned before (the last reliable up, any pending flags), so a scenario reset replays. */
   stanceReset() { this._sUp = null; this.armFrame.fill(0); }
 
-  /* True when every arm is on 1 with armTarget still its stance point: each patch's error and damped velocity are then taken in
-     the frame fitted to her live roots. Otherwise the stance points stay world pins. Consumes armFrame. */
-  _stanceFrame() {
+  /* True when every arm is on 1 with armTarget still its stance point. */
+  _stanceReady() {
     const st = this.stance, n = this.roots.length, T = this.armTarget, on = this.armFrame;
     let all = this.drive === 'force' && !!st?.P;
     for (let a = 0; a < n && all; a++) {
       const A = a * 3;
       all = this.armMode[a] === 1 && on[a] === 1 && T[A] === st.P[A] && T[A + 1] === st.P[A + 1] && T[A + 2] === st.P[A + 2];
     }
+    return all;
+  }
+
+  /* When ready, each patch's error and damped velocity are taken in the frame fitted to her live roots; otherwise the stance points
+     stay world pins. Consumes armFrame. */
+  _stanceFrame() {
+    const st = this.stance, n = this.roots.length, on = this.armFrame;
+    const all = this._stanceReady();
     on.fill(0);
     if (!all) { this._sUp = null; return false; }
     const H = this.J.HEAPF32, s = this.stride, o = this.origin, P = this.positions;
@@ -483,6 +503,15 @@ export class Mantle {
     const X = this._extra;
     for (let i = 0; i < n * 3; i++) X[i] += A[i];
     this._extraOn = true;
+    return true;
+  }
+
+  /* A grip's pull (m/s² per vertex), applied raw next tick, or with its net force and turn taken out if the stance frame holds her then. */
+  addGripAccel(acc) {
+    const n = this.shell.count, G = this._grip;
+    if (!acc || acc.length < n * 3) return false;
+    for (let i = 0; i < n * 3; i++) { const v = acc[i]; G[i] += Number.isFinite(v) ? v : 0; }
+    this._gripOn = true;
     return true;
   }
 

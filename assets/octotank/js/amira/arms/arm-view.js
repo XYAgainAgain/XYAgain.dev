@@ -137,6 +137,14 @@ export class ArmView {
     return c;
   }
 
+  /* Draws the ghost and cups shown since the last tick at the latest tick's pose; the tubes and web keep their blend. */
+  refreshShown() {
+    const I = this._interp, girth = Number.isFinite(this.knobs.girth) && this.knobs.girth > 0 ? this.knobs.girth : 1;
+    if (!I) return;
+    if (this.ghost && !I.ghostLive) { this._writeGhosts(girth, 'snap'); I.ghostLive = true; }
+    if (this.cups.visible && !I.cupsLive) { this._writeCups('snap'); I.cupsLive = true; }
+  }
+
   update(mode) {
     const t0 = performance.now();
     const k = this.knobs, arms = this.arms.bodies, tubes = this.tubes, count = arms.length, I = this._interp;

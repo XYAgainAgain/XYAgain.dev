@@ -19,6 +19,8 @@ export function worldName(params, fallback = 'rockwork') {
 
 export const ROCK_COLLIDERS = ['single', 'chunks'];
 export const ROCK_CHUNKS = { size: 0, height: 0, pad: 3, bevel: 0.003 };
+// m: the open front sand between the kelp and the right pane, clear of the den.
+const TOY_SAND = { x: [-0.4, 0.95], z: [0.08, 0.47], top: 0.3 };
 
 /* ?rock=single: the rock as a plain mesh body. The default hands it over as culled pieces; one piece covers the grid. */
 export function rockCollider(params, fallback = 'chunks') {
@@ -117,9 +119,10 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     if (!den) throw new Error('tank-layout.json: no "Den hollow" piece');
     const ext = shellExtent(level, mantleKnobs);
     world.start = denSpawn(field, den, world.sand, ext);
-    const b = den.bounds, band = { x: [b.x[0], b.x[0] + (b.x[1] - b.x[0]) / 3], z: b.z, top: b.y[1] };
+    const b = den.bounds, inDen = params.get('toyden') === '1';
+    const band = inDen ? { x: [b.x[0], b.x[0] + (b.x[1] - b.x[0]) / 3], z: b.z, top: b.y[1] } : TOY_SAND;
     const keepOut = [[...world.start, ext.reach]];
-    world.toys = buildToysOn(phys, seed, count, { field, band, den: b, keepOut, floor: (x, z) => (world.sand ? world.sand.field.sample(x, z) : 0), floaters });
+    world.toys = buildToysOn(phys, seed, count, { field, band, den: inDen ? b : { x: band.x, y: [0, band.top], z: band.z }, keepOut, floor: (x, z) => (world.sand ? world.sand.field.sample(x, z) : 0), floaters });
     waterKnobs = { floaters, surfaceY: layout.tank?.water ?? WATER_KNOBS.surfaceY };
   }
   // ?water=0 keeps the toys' real masses but leaves them in air: no buoyancy, no drag.

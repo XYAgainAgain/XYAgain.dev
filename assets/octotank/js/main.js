@@ -65,6 +65,7 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?perch=0 (no perch anchoring: on a top nothing holds her but the stance, and no arm wraps a feature)  ?perchleave=0 (the swim's thrust pulls her seals off when she leaves an anchored perch)
    ?wrapfix=0 (a wrap takes feedback and drag relax like any arm: contact bends its curl open, and relax lengthens it)  ?perchfoot=0 (past a perch foot the arm keeps the base aim's bends, which can stand it up)  ?perchclose=0 (a perched arm that is neither foot nor wrap relaxes however it lies, so it can hang to the floor)
    ?gatherride=0 (a gesture takes a gathered arm back to its intent chain)
+   ?climbspan=1 (a station the climb made lets its foot go at 1.45 stretch, short of the pop, or holds there; off by default)  ?climbhold=0 (with climbspan, a station waiting to let go stretches on with her, popping)  ?climbrelease=spare (with climbspan, a stretched station lets go when a pull is in place and at least 3 other holds bear her)
    ?calm=0 (at rest, a turn from her eyes or the drift keeps her stations down, and a new station gets no fresh linger)
    ?smallfix=0 (a grip's proxy backs a toy out of rock at any speed, the Toy thrown check launches inside rock, the Climb check watches for falls from any wall hold, the perch key may pick a spot no swim lands on, the den digs wherever she rests)
    ?hybrid=0 (no hybrid crawl-swim: no contact reading along her course, no crew in a swim, no pulse in a crawl)
@@ -77,10 +78,14 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?clear=0 (no whole-segment check against the divider and the rocks and no stretch cap: a segment's middle fixes as before)
    ?gather=0 (resting arms keep the chain's walked bends as their rest shape instead of relaxing onto their own; the bench too unless ?gather=1)
    ?tunnel=0 (the layout's squeeze zones fit no route: no passage trips, and a desire asking for one crawls straight)
+   ?toyden=1 (the toys start in her den instead of on the open front sand)
+   ?gripbrace=0 (a grip's pull at rest or perched moves her whole body, not only the patch)
+   ?restride=0 (at rest before the stance forms, her free arms push her body back through the shared solve)
    ?rightfix=0 (the righting latches on the climb's support normal and her crown ring's up, and lets every hold go at once)
    ?pane=legacy (the old rim light and glossy sand)  ?triplanar=0|walls (the sand's planar mapping, or one side projection)
    ?contact=0 (no contact shadows)  ?interp=0 (her and the toys drawn at each tick's pose and held until the next, not blended
-   between the last two ticks) */
+   between the last two ticks)  ?spanblend=0 (a frame that runs two ticks draws the latest tick at once and holds it until the next)
+   ?actblend=0 (any panel action redraws the arms at once and snaps the next tick, not only a rod reset or an explicit move of her) */
 
 const params = new URLSearchParams(location.search);
 const root = document.documentElement;
@@ -205,6 +210,8 @@ async function boot() {
   if (params.get('twitch') === '0' && loco) { loco.knobs.strokeSpan = 0; loco.knobs.strokeFade = 0; loco.knobs.restQuiet = false; }
   if (params.get('slide') === '0' && loco) loco.knobs.feetCouple = false;
   if (params.get('stance') === '0' && loco) loco.knobs.stanceFrame = false;
+  if (params.get('gripbrace') === '0' && carry) carry.knobs.feelBrace = false;
+  if (params.get('restride') === '0' && loco) loco.knobs.restRide = false;
   // Her mood picks how she travels and whether she crosses the divider; ?travel=0 has her crawl her own side as before.
   if (params.get('travel') === '0' && loco?.wander) loco.wander.travel.knobs.on = false;
   if (params.get('hop') === '0' && loco?.hopMode) loco.hopMode.knobs.on = false;
@@ -238,6 +245,9 @@ async function boot() {
   if (params.get('perchfoot') === '0' && loco?.perchMode) loco.perchMode.knobs.footCurl = 0;
   if (params.get('perchclose') === '0' && loco?.perchMode) loco.perchMode.knobs.closeCurl = 0;
   if (params.get('gatherride') === '0') arms.rodKnobs.gatherRide = false;
+  if (params.get('climbspan') === '1' && loco) loco.knobs.stationSpan = 1.45;
+  if (params.get('climbhold') === '0' && loco) loco.knobs.stationHold = false;
+  if (params.get('climbrelease') === 'spare' && loco) loco.knobs.stationRelease = 'spare';
   if (params.get('calm') === '0' && loco) { loco.knobs.stationCalmCmd = false; loco.knobs.stationCalmZero = false; }
 
   // A long lens keeps the exhibit readable from the front while preserving its depth.
@@ -408,7 +418,8 @@ async function boot() {
 
   // Headless runs skip drawing so the sim keeps real time; a screenshot asks for one frame.
   const headless = params.get('render') === '0';
-  let wantFrame = !headless, afterFrame = null, drawnTick = -1, drawnActs = 0, capturedActs = 0, refreshedActs = 0;
+  let wantFrame = !headless, afterFrame = null, drawnTick = -1, drawnActs = 0, capturedActs = 0, refreshedActs = 0, span = 1, reseed = false, movedSeen = mantle.moved;
+  const spanBlend = interp && params.get('spanblend') !== '0', actBlend = interp && params.get('actblend') !== '0';
   tank.renderOnce = () => new Promise((resolve) => { wantFrame = true; afterFrame = resolve; });
   let last = performance.now();
   const preTick = (dt) => {
@@ -430,6 +441,8 @@ async function boot() {
     const now = performance.now();
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
+    // A rod reset leaves the rod unseeded until the tick that consumes it, so look before that tick runs.
+    if (actBlend && diag.state.acts !== capturedActs) reseed ||= !!arms.rods?.some((r) => r && !r.started);
     if (!diag.state.paused) phys.step(dt, preTick);
     if (!wantFrame) return;
     if (headless) { wantFrame = false; }
@@ -439,8 +452,11 @@ async function boot() {
     const reshaped = ticked || diag.state.paused || !!afterFrame;
     if (reshaped && interp) {
       // A teleport of her body snaps everything that is her; the toys each test for a jump.
-      let snap = captureMode({ ticks: phys.stepTotal - drawnTick, first: drawnTick < 0, paused: diag.state.paused, forced: !!afterFrame, acted: diag.state.acts !== capturedActs }) === 'snap';
-      capturedActs = diag.state.acts;
+      // spanblend blends a frame that ran both its ticks across the pair; actblend snaps only a rod reset or an explicit body move.
+      const ticks = phys.stepTotal - drawnTick, paired = spanBlend && ticks === 2, acted = diag.state.acts !== capturedActs;
+      const jumped = actBlend ? (acted && reseed) || mantle.moved !== movedSeen : acted;
+      let snap = captureMode({ ticks: paired ? 1 : ticks, first: drawnTick < 0, paused: diag.state.paused, forced: !!afterFrame, acted: jumped }) === 'snap';
+      capturedActs = diag.state.acts; reseed = false; movedSeen = mantle.moved;
       drawnTick = phys.stepTotal;
       mantle.sync();
       snap ||= maxShift(mantleDrawn, mantle.positions, mantle.shell.count) > TELEPORT;
@@ -455,6 +471,7 @@ async function boot() {
       for (let r = 0; r < mantle.roots.length; r++) { mantle.rootWorld(r, tmp3); rootCur.set(tmp3, r * 3); }
       if (snap) { keepPrevious(mantleGeo); rootPrev.set(rootCur); }
       captureRigid(snap);
+      span = !snap && paired ? 2 : 1;
     } else if (reshaped) {
       drawnTick = phys.stepTotal;
       mantle.sync();
@@ -470,14 +487,18 @@ async function boot() {
       }
       rootMarkers.instanceMatrix.needsUpdate = true;
       syncRigid();
-    } else if (interp && diag.state.acts !== refreshedActs) {
+    } else if (interp && !actBlend && diag.state.acts !== refreshedActs) {
       // A panel action between ticks (the ghost shown, a rod reset) redraws the arms at once. Her body, eyes, and siphon
       // wait for the tick, whose sim reads the siphon's pose, and that tick snaps everything through capturedActs.
       armView.update('snap');
       tank.suckerView.update('snap');
+    } else if (interp && diag.state.acts !== refreshedActs) {
+      armView.refreshShown();
+      tank.suckerView.refreshShown();
     }
     refreshedActs = diag.state.acts;
-    if (interp) { blend.value = phys.alpha; drawBetween(blend.value); }
+    // Across a pair the previous state is two ticks back, so the drawn moment stays one tick behind the clock.
+    if (interp) { blend.value = (span - 1 + phys.alpha) / span; drawBetween(blend.value); }
     sand?.update(dt);
     cameraRig.update(dt);
     waterVisuals.update(phys.time);

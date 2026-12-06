@@ -1900,11 +1900,14 @@ export class Arm {
     const k = this.knobs, S = this.n - 1, L = this.lam, G = this.lamGoal, w = this.w;
     const f = 1 - Math.exp(-dt / Math.max(1e-3, k.stretchTau));
     const shorten = k.shortenSpeed / Math.max(1e-3, this._length);
-    const plant = this.goal?.kind === 'plant' ? this.goal.lamTo : -1, M = k.muscle ? this.mus.lam : null;
-    const rc = this.goal?.kind === 'recoil' ? this.goal : null, R = this.relaxOn ? this.relaxGoal : null;
+    const g = this.goal, plant = g?.kind === 'plant' ? g.lamTo : -1, M = k.muscle ? this.mus.lam : null;
+    const rc = g?.kind === 'recoil' ? g : null, R = this.relaxOn ? this.relaxGoal : null;
+    // An owner's cap on a plant (the climb's stretch hold) bounds the final command, drag relax included, while its owner holds it.
+    if (plant >= 0 && g.lamCap && g.capLive && !g.capLive()) g.lamCap = null;
+    const cap = plant >= 0 ? g.lamCap : null;
     for (let j = 0; j < S; j++) {
       // A plant's length is the geometry's, set outright, or its anchored suckers would slide.
-      if (j <= plant) { L[j] = Math.max(k.stretchMin, Math.min(this.lamMax[j], R ? G[j] + R[j] : G[j])); continue; }
+      if (j <= plant) { L[j] = Math.max(k.stretchMin, Math.min(this.lamMax[j], R ? G[j] + R[j] : G[j], cap && j < cap.length ? cap[j] : Infinity)); continue; }
       const own = M ? M[j] : 1 + (G[j] - 1) * w, want = Math.max(k.stretchMin, Math.min(this.lamMax[j], R ? own + R[j] : own));
       let d = (want - L[j]) * f;
       // A recoil's flinching segments shorten at its own pace, which a reflex needs and a program's shortening never would.

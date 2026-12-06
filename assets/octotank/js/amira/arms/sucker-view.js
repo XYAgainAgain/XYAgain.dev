@@ -22,6 +22,9 @@ export class SuckerView {
   get visible() { return this.mesh.visible; }
   set visible(v) { this.mesh.visible = !!v; }
 
+  /* Markers shown since the last tick start at the latest tick's seals. */
+  refreshShown() { if (this._interp && this.mesh.visible && !this._interp.live) this._capture('snap'); }
+
   update(mode) {
     if (this._interp) { this._capture(mode); return; }
     if (!this.mesh.visible) return;

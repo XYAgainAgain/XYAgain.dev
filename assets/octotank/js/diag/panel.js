@@ -55,6 +55,8 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
   let head = el.querySelector('.panel-head'), legend = el.querySelector('#panel-keys');
   if (!head) el.prepend(head = tag('div', { className: 'panel-head' }));
   if (!legend) head.after(legend = tag('div', { id: 'panel-keys', hidden: true }));
+  const fps = tag('span', { className: 'panel-fps', textContent: '– fps' }), title = head.querySelector('.panel-title');
+  if (title) title.after(fps); else head.prepend(fps);
   const readoutBox = readout.closest('details');
 
   let tablist = el.querySelector('[role="tablist"]');
@@ -356,18 +358,20 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
       if (lastFrame) gaps[gapCount++ % FRAMES] = now - lastFrame;
       lastFrame = now;
       if (mantle.exhale !== lastExhale) { inhaling = mantle.exhale < lastExhale; lastExhale = mantle.exhale; }
-      if (now < textAt || el.classList.contains('collapsed')) return;
+      if (now < textAt) return;
       textAt = now + 250;
-      relabel();
-      if (readoutBox && !readoutBox.open) return;
       const n = Math.min(gapCount, FRAMES), sorted = Array.from(gaps.subarray(0, n)).sort((x, y) => x - y);
       const mean = n ? sorted.reduce((x, y) => x + y, 0) / n : 0, p95 = n ? sorted[Math.min(n - 1, Math.floor(n * 0.95))] : 0;
+      fps.textContent = `${mean ? Math.round(1000 / mean) : '–'} fps`;
+      if (el.classList.contains('collapsed')) return;
+      relabel();
+      if (readoutBox && !readoutBox.open) return;
       const s = phys.stats(), h = mantle.health(), am = arms.stats();
       if (bench) {
         const slot = Math.max(0, arms.slotOf(bench.index)), rec = arms.records.state[slot];
         readout.textContent = [
           `${document.documentElement.dataset.backend ?? '?'} · seed ${seed} · bench, arm ${bench.index}${state.paused ? ' · PAUSED' : ''}`,
-          `Render   ${mean ? Math.round(1000 / mean) : '–'} fps   frame ${mean.toFixed(1)} ms   p95 ${p95.toFixed(1)}`,
+          `Render   frame ${mean.toFixed(1)} ms   p95 ${p95.toFixed(1)}`,
           `Physics  step ${s.mean.toFixed(2)} ms   p95 ${s.p95.toFixed(2)}   tick ${s.js.mean.toFixed(2)} ms   arms ${am.mean.toFixed(2)}`,
           ...bench.describe(),
           ...(arms.knobs.muscle ? [muscleLine(arms)] : []),
@@ -380,7 +384,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
       const breath = mantle.knobs.breathDepth > 0 ? `${Math.round(mantle.pace?.rate ?? mantle.knobs.breathRate)}/min, breathing ${inhaling ? 'in' : 'out'}` : 'held';
       readout.textContent = [
         `${document.documentElement.dataset.backend ?? '?'} · seed ${seed} · ${mantle.shell.count} verts · ${mantle.drive} drive${state.paused ? ' · PAUSED' : ''}`,
-        `Render   ${mean ? Math.round(1000 / mean) : '–'} fps   frame ${mean.toFixed(1)} ms   p95 ${p95.toFixed(1)}`,
+        `Render   frame ${mean.toFixed(1)} ms   p95 ${p95.toFixed(1)}`,
         `Physics  step ${s.mean.toFixed(2)} ms   p95 ${s.p95.toFixed(2)}   dropped ${phys.dropped.toFixed(2)} s`,
         `Script   tick ${s.js.mean.toFixed(2)} ms   p95 ${s.js.p95.toFixed(2)}   arms ${am.mean.toFixed(2)}`,
         `Body     volume ${h.volume.toFixed(2)}   strain ${h.strainMax.toFixed(2)}   tilt ${deg(h.tilt)}${h.nan ? `   NaN ${h.nan}` : ''}`,

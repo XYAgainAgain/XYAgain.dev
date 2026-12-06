@@ -21,6 +21,7 @@ export const CARRY_KNOBS = {
   feelGrips: true,        // what she carries pulls on the patch of the arm carrying it
   feelCap: 1.5,           // N the most a carry's pull on her patch gets
   feelTau: 0.1,           // s the felt pull is smoothed over, so a grip's first jerk doesn't kick her
+  feelBrace: true,        // while the stance frame holds her, the pull dents the patch with no net push or turn on her
   haulDone: 0.12,         // m of chord at which a haul has brought her to the thing
   haulMax: 15,            // s a haul may run
   haulMin: 0.02,          // m the rest length never goes under

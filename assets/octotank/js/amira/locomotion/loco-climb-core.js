@@ -21,6 +21,9 @@ export const CLIMB_KNOBS = {
   standH: 0.08,           // m under her crown a floor still holds her up; resting, her crown sits 2–5 cm up (measured in the sim)
   wallReach: 0.2,         // m out along a free arm's bearing that a hanging arm lays itself on the wall (design)
   spareHolds: 1,          // wall holds kept past minWallHolds while she hangs, against the flicker (design)
+  stationSpan: 0,         // under loads, a station this mode made lets its foot go at this root-to-foot elongation (1.45), short of the pop; 0 lets it pop
+  stationHold: true,      // past stationSpan with letting go unsafe, the station keeps the lengths it has, holding her instead of popping
+  stationRelease: 'never', // a station past stationSpan stays ('never') or lets go by the hang's spare rule ('spare')
 };
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -60,6 +63,28 @@ export function releaseSafe(force, holding, a, steep = true, k = CLIMB_KNOBS) {
     f += Math.max(0, force[i] || 0);
   }
   return n >= k.minWallHolds && f >= k.holdSafety * k.weightN;
+}
+
+/* The holds besides arm a that bear her now, from live contact, into out as [holds, N, pulls]: an arm in `held` counts only
+   through sealed suckers at its anchor's segment seg[b] or a neighbor that face a wall (lists, counts: { seg, n, force } patches). */
+export function liveHolds(a, held, seg, lists, counts, pulling = null, k = CLIMB_KNOBS, out = [0, 0, 0]) {
+  out[0] = out[1] = out[2] = 0;
+  for (let b = 0; b < held.length; b++) {
+    if (b === a || !held[b]) continue;
+    const list = lists[b], c = counts[b] ?? 0;
+    let fb = 0;
+    for (let i = 0; i < c; i++) { const o = list[i]; if (Math.abs(o.seg - seg[b]) <= 1 && !(o.n[1] > k.floorCos)) fb += Math.max(0, o.force || 0); }
+    if (fb > 0) { out[0]++; out[1] += fb; if (pulling?.[b]) out[2]++; }
+  }
+  return out;
+}
+
+/* Whether a station past stationSpan lets go, from liveHolds' [holds, N, pulls] for the others: under 'spare' only when they
+   bear her and the hang's spare rule agrees, off a steep hang always; under 'never', not at all. */
+export function spanRelease(mode, h, steep, k = CLIMB_KNOBS) {
+  if (mode !== 'spare') return false;
+  if (!steep) return true;
+  return h[0] >= k.minWallHolds && h[1] >= k.holdSafety * k.weightN && stationSpare(h[0] + 1, h[2], k);
 }
 
 /* Whether a hang's station may let go with somewhere to go: only once a pull has taken its place and she holds more than

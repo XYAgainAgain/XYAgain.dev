@@ -2,7 +2,7 @@ import { TANK } from '../../config.js';
 import { ROLE, lerp } from './locomotion-core.js';
 import {
   CLIMB_KNOBS, surfaceMode, ellMin, pullRate, holdAhead, pullRelease, releaseSafe, supportNormal, wallHolds, arrivedWall,
-  pullUsefulness, reachPoint, wallAt, wallReachPoint, domeShare, stationSpare,
+  pullUsefulness, reachPoint, wallAt, wallReachPoint, domeShare, stationSpare, liveHolds, spanRelease,
 } from './loco-climb-core.js';
 import { until, register } from '../../diag/scenarios.js';
 
@@ -27,6 +27,11 @@ export class Pull {
     this.madeT = new Float64Array(n);           // the arm's role time when last seen as Pull's station: a restart means a new station
     this.wallReachAt = new Float64Array(n);
     this.freedT = new Float64Array(n).fill(-Infinity);   // when a stalled hang last let this arm's station go to pull
+    this.spanT = new Float64Array(n).fill(-Infinity);    // when this arm's station last let go at stationSpan, and from which segment
+    this.spanSeg = new Int16Array(n).fill(-9);
+    this._held = new Uint8Array(n);
+    this._pull = new Uint8Array(n);
+    this._lh = [0, 0, 0];
     this._pullerAt = -1; this._pullerA = -1;
     this._pinned = false;
     this.holding = new Uint8Array(n);
@@ -59,7 +64,7 @@ export class Pull {
       if (this.made[a] && L.role[a] === STATION) L._release(a, 'reset');
       if (this.wallReachAt[a] > 0 && L.role[a] === IDLE) { if (A.arms[a].goal?.loco === L) A.arms[a].idle(); A.unclaim?.(a, 'stroke'); }
     }
-    this.made.fill(0); this.hangSet.fill(0); this.wallReachAt.fill(0); this.freedT.fill(-Infinity);
+    this.made.fill(0); this.hangSet.fill(0); this.wallReachAt.fill(0); this.freedT.fill(-Infinity); this.spanT.fill(-Infinity); this.spanSeg.fill(-9);
     this._pinned = false; this.stallUntil = -Infinity; this._at = -1; this._pullerAt = -1; this.dome = 1;
     L.mantle.knobs.righting = this._domeSet = this._domeBase;
   }
@@ -154,7 +159,7 @@ export class Pull {
     const safe = releaseSafe(loco.holdF, this.holding, a, this.steep, k);
     if (VOLUNTARY.has(why) && !safe) { this.stats.refused++; return null; }
     // A hold whose suckers all let go moves to another sealed patch of the same arm on the wall, if it has one.
-    if (!safe && this._reanchor(loco, a)) { loco._set(a, STATION); this.made[a] = 1; this.madeT[a] = loco.roleT[a]; this.stats.reanchored++; return null; }
+    if (!safe && this._reanchor(loco, a, true)) { loco._set(a, STATION); this.made[a] = 1; this.madeT[a] = loco.roleT[a]; this.stats.reanchored++; return null; }
     if (!safe) this.stats.unsafeLost++;
     this.stats.releases[why]++;
     // Later arms this tick judge their own release without this hold.
@@ -186,6 +191,8 @@ export class Pull {
     for (let a = 0; a < loco.n; a++) {
       if (loco.role[a] !== PLANTED) continue;
       if (!this.steep && loco.anchorN[a * 3 + 1] > this.k.floorCos) continue;
+      // Only this mode's pulls become its holds; another mode's planted arm hangs as a station it doesn't own.
+      if (loco.strokeMode[a] === this && loco.arms.arms[a].goal?.loco === loco) loco.arms.arms[a].goal.climbHold = true;
       loco._set(a, STATION);
       this.made[a] = 1; this.madeT[a] = loco.roleT[a];
     }
@@ -229,6 +236,34 @@ export class Pull {
     return false;
   }
 
+  /* Whether a hold this mode planted lets its foot go at stationSpan, short of the pop that would keep popping each seal it
+     grows, by stationRelease, and never while a squeeze threads. One that stays keeps its lengths while this mode holds it. */
+  spent(loco, a) {
+    const k = this.k, A = loco.arms;
+    if (!(k.stationSpan > 0) || !this.made[a] || !A.rodKnobs?.seals || !(A.sealAnat?.[a] >= k.stationSpan)) return false;
+    const g = A.arms[a].goal;
+    if (this._threading(loco) || g?.loco !== loco || g.kind !== 'plant' || !g.climbHold) return false;
+    this._refresh();
+    const H = this._held, P = this._pull;
+    for (let b = 0; b < loco.n; b++) {
+      const r = loco.role[b], gb = A.arms[b].goal;
+      H[b] = (r === PLANTED || r === STATION) && gb?.loco === loco && gb.kind === 'plant' ? 1 : 0;
+      P[b] = r === PLANTED && loco.strokeMode[b] === this ? 1 : 0;
+    }
+    const h = liveHolds(a, H, loco.anchorSeg, A.anchorList ?? [], A.anchorCount ?? [], P, k, this._lh);
+    if (!spanRelease(k.stationRelease, h, this.steep, k)) {
+      if (k.stationHold && !g.lamCap) {
+        g.lamCap = A.arms[a].lam.slice(0, g.seg + 1);
+        g.capLive ??= () => !this._threading(loco) && loco.role[a] === STATION && g.loco === loco;
+      }
+      return false;
+    }
+    this.spanT[a] = loco.time; this.spanSeg[a] = loco.anchorSeg[a];
+    if (this.holding[a] && !(loco.anchorN[a * 3 + 1] > k.floorCos)) this.walls--;
+    this.holding[a] = 0;
+    return true;
+  }
+
   /* The wall station past the controller's 0.3 s whose root bears most along the travel, once a tick; -1 if none helps. */
   _puller(loco) {
     if (this._pullerAt === loco.time) return this._pullerA;
@@ -249,9 +284,14 @@ export class Pull {
     return null;
   }
 
-  _reanchor(loco, a) {
+  /* A squeeze threading her holds its stations. */
+  _threading(loco) { const sq = loco.modes.get('squeeze'); return !!sq?.active && loco.desire === sq.desire; }
+
+  /* own: the new plant is this mode's hold; by default it is whatever the old one was. */
+  _reanchor(loco, a, own = !!loco.arms.arms[a].goal?.climbHold) {
     const o = this._wallAnchor(a, loco.anchorSeg[a]);
     if (!o || !loco._plant(a, o)) return false;
+    if (own) loco.arms.arms[a].goal.climbHold = true;
     loco.ell[a] = loco.chord[a];
     return true;
   }
@@ -268,8 +308,11 @@ export class Pull {
       const g = L.arms.arms[a].goal;
       // A station freed to pull gets its reach and its cool-down before it may hold again.
       if (L.role[a] !== IDLE || (g && g.loco !== L) || L.time < this.freedT[a] + k.seekMax + k.seekCool || !L.freeFor(a, 'hold')) continue;
-      const o = this._wallAnchor(a);
-      if (o && L.plantStation(a, o)) { this.walls++; this.holding[a] = 1; this.made[a] = 1; this.madeT[a] = L.roleT[a]; this.stats.toppedUp++; L.grant(a, 'hold', 'top up'); if (this._pinned) this._settle(a); }
+      // An arm just let go at stationSpan holds again only on another patch, once its stretch has eased.
+      const spent = L.time < this.spanT[a] + k.seekMax + k.seekCool;
+      if (spent && L.arms.sealAnat?.[a] >= k.stationSpan) continue;
+      const o = this._wallAnchor(a, spent ? this.spanSeg[a] : -9);
+      if (o && L.plantStation(a, o)) { L.arms.arms[a].goal.climbHold = true; this.walls++; this.holding[a] = 1; this.made[a] = 1; this.madeT[a] = L.roleT[a]; this.stats.toppedUp++; L.grant(a, 'hold', 'top up'); if (this._pinned) this._settle(a); }
       else if (short && !g && this._reachWall(a)) short = false;
     }
   }

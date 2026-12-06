@@ -97,6 +97,7 @@ export class Locomotion {
     this.listeners = new Set();
     this.stanceP = new Float64Array(n * 3);
     this.stanceOn = false;
+    this._stood = false;
     this._stance = { P: this.stanceP, kT: 0, dT: 0, kY: 0, dY: 0, kL: 0, dL: 0, holdN: 0 };
     this.perchHold = false;   // the perch mode's hold: every arm, stations and wraps too, stands at its stanceP
     this.settleT = 0;
@@ -193,6 +194,7 @@ export class Locomotion {
       this.mantle.stanceReset?.();
       if (this.stanceOn) for (let a = 0; a < this.n; a++) this.stanceP.set(this.mantle.rootWorld(a, this._p3), a * 3);
     }
+    this._stood = this.stanceOn;
   }
 
   _resolve(target) {
@@ -291,6 +293,7 @@ export class Locomotion {
     this.mantle.armFrame?.fill(0);
     this._started = false;
     this.stanceOn = false;
+    this._stood = false;
   }
 
   _readBody(dt) {
@@ -381,6 +384,8 @@ export class Locomotion {
     const onFeet = k.feetCouple && (!!d || !Number.isFinite(pose.command));
     const ride = d?.source === 'squeeze' || !!this.modes.get('squeeze')?.carries?.(this, d);
     const perchHold = this.perching && this.perchHold && k.stanceFrame && !!m.armFrame;
+    const rm = this.rightMode, righting = !!rm && (rm.on || rm.fadeT < rm.k.rightFade);
+    if (righting) this._stood = false; else if (this.stanceOn) this._stood = true;
     for (let a = 0; a < this.n; a++) {
       const arm = A.arms[a], g = arm.goal, mine = !!g && g.loco === this;
       let role = this.role[a];
@@ -450,6 +455,9 @@ export class Locomotion {
       // An arm swinging to its next hold, and in a turn or a squeeze every arm nothing else holds, rides her (Arms.carried):
       // their swing, drag, and contact fight the motion her springs make.
       if (A.carried && role !== BUSY && !A.episodes?.[a]?.h && (role === SEEK || turning || ride)) A.carried[a] = 1;
+      // A free arm's push back through the shared solve rocks her whole body while nothing holds her. Gripping arms, and every arm
+      // before a stance forms after a landing, a roll, or a stand-down (she settles on them), stay two-way.
+      if (k.restRide && this._stood && A.carried && !d && !this.stanceOn && !this.perching && !righting && role !== BUSY && !A.episodes?.[a]?.h) A.carried[a] = 1;
       st.roles[a] = fading ? 'fade' : springy || !this.stanceOn ? ROLE_NAMES[role] : 'stance';
     }
     st.planted = planted; st.seeking = seeking; st.stations = stations;
@@ -914,6 +922,7 @@ export class Locomotion {
     this._anchorHold(a, dt);
     this._firm(a, dt);
     this.chord[a] = this._chordNow(a);
+    for (const m of this._modeList) if (m.spent?.(this, a)) return this._release(a, 'span');
     for (const m of this._modeList) if (m.holdStation?.(this, a)) return this.lostT[a] > k.anchorGrace ? this._release(a, 'lost') : undefined;
     // Turning, a station's line gives way and only its tangential term pulls; at rest it holds its length.
     if (turning) this.ell[a] = this.chord[a];
