@@ -7,7 +7,7 @@ const FRAMES = 120;
 const STORE = 'octotank.panel';
 const SECTIONS = [['sim', 'Sim'], ['view', 'View'], ['body', 'Body'], ['bench', 'Bench'], ['arms', 'Arms'], ['rod', 'Rod'], ['loco', 'Locomotion']];
 // Section ids per tab, in display order; a section no tab names lands in the last one. A tab with no sections hides.
-const TABS = [['amira', 'Amira', ['body', 'loco']], ['arms', 'Arms', ['arms', 'rod', 'bench']], ['tank', 'Tank', ['sim', 'sand', 'lights', 'contact']], ['view', 'View', ['view', 'camera']], ['more', 'More', []]];
+const TABS = [['amira', 'Amira', ['body', 'loco']], ['brain', 'Brain', ['brain-why', 'brain-meters', 'brain-history', 'brain']], ['arms', 'Arms', ['arms', 'rod', 'bench']], ['tank', 'Tank', ['sim', 'sand', 'lights', 'contact']], ['view', 'View', ['view', 'camera']], ['more', 'More', []]];
 
 const queued = [];
 let attach = null;
@@ -78,6 +78,8 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
     controls.append(pane);
     return { id, tab, pane, members };
   });
+  const brainTab = tabs.find((t) => t.id === 'brain');
+  const brainDiag = tank.brain ? ctx.brainDiag ?? null : null;
   const select = (t, focus = false) => {
     for (const x of tabs) {
       const on = x === t;
@@ -86,6 +88,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
       x.pane.hidden = !on;
     }
     active = t;
+    if (brainDiag && t === brainTab && !el.classList.contains('collapsed')) brainDiag.update();
     if (focus) t.tab.focus();
   };
   const choose = (t, focus) => { select(t, focus); stored.tab = t.id; remember(); };
@@ -105,7 +108,10 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
     if (ready && (!active || t.id === stored.tab)) select(t);
   };
 
-  const setHidden = (on) => { el.classList.toggle('collapsed', on); stored.hidden = on; remember(); };
+  const setHidden = (on) => {
+    el.classList.toggle('collapsed', on); stored.hidden = on; remember();
+    if (!on && brainDiag && active === brainTab) brainDiag.update();
+  };
   const setLegend = (on) => { legend.hidden = !on; legendAction.button?.setAttribute('aria-expanded', String(on)); };
 
   const legendAction = { key: '?', name: 'Key legend', label: () => (legend.hidden ? 'Keys' : 'Hide keys'), run: () => setLegend(legend.hidden) };
@@ -117,6 +123,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
     sim: [
       { key: ' ', name: 'Pause', label: () => (state.paused ? 'Resume' : 'Pause'), run: () => { state.paused = !state.paused; } },
       { key: 'r', name: 'Reload', label: () => 'Reload', run: () => location.reload() },
+      ...(ctx.snails ? [{ name: 'Spawn snail', label: () => 'Spawn snail', run: () => { const s = ctx.snails.spawn({ force: true }); say(s ? `spawned ${s.id} on ${s.surface} (${ctx.snails.list.length})` : 'max snails reached'); } }] : []),
     ],
     view: [
       { key: 's', name: 'Suckers', label: () => (tank.suckerView?.visible ? 'Suckers: shown' : 'Suckers: hidden'), run: () => { if (tank.suckerView) tank.suckerView.visible = !tank.suckerView.visible; } },
@@ -322,6 +329,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
   syncScenarios();
   if (!loco && !bench) { rebind(); relabel(); }
 
+  if (brainTab && brainDiag) { brainDiag.mount(brainTab.pane); reveal(brainTab); }
   for (const d of el.querySelectorAll('details[data-section]:not(.sec)')) {
     const id = d.dataset.section;
     if (id in stored.open) d.open = stored.open[id];
@@ -363,6 +371,10 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
       const n = Math.min(gapCount, FRAMES), sorted = Array.from(gaps.subarray(0, n)).sort((x, y) => x - y);
       const mean = n ? sorted.reduce((x, y) => x + y, 0) / n : 0, p95 = n ? sorted[Math.min(n - 1, Math.floor(n * 0.95))] : 0;
       fps.textContent = `${mean ? Math.round(1000 / mean) : '–'} fps`;
+      if (brainDiag) {
+        if (!el.classList.contains('collapsed') && active === brainTab) brainDiag.update();
+        else brainDiag.track();
+      }
       if (el.classList.contains('collapsed')) return;
       relabel();
       if (readoutBox && !readoutBox.open) return;
@@ -390,8 +402,10 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
         `Body     volume ${h.volume.toFixed(2)}   strain ${h.strainMax.toFixed(2)}   tilt ${deg(h.tilt)}${h.nan ? `   NaN ${h.nan}` : ''}`,
         `Heading  ${deg(pose.yaw)}${pose.turning ? ', turning' : ''}   breath ${breath}`,
         `Attend   ${ctx.attention?.describe() ?? '–'}`,
+        ...(ctx.brain?.describe() ?? []),
         `Gait     ${loco ? `${loco.describe()}   ${loco.stats().mean.toFixed(3)} ms` : '–'}`,
         `Assign   ${loco ? loco.describeAssign() : '–'}`,
+        `Go       ${loco?.goMode ? loco.goMode.describe() : '–'}`,
         `Arms     ${arms.records.state.map((r, i) => `${i} ${r.label}`).join('  ')}`,
         // Assignments have their own line, and at several a second they would crowd every other event out of this one.
         `Events   ${arms.records.recent(-1, 24).filter((e) => e.kind !== 'assign').slice(-3).map((e) => eventText(e)).join('  ·  ') || '–'}`,
@@ -399,6 +413,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say 
         ...(ctx.rods?.describe() ?? []),
         ...(ctx.suckers?.describe() ?? []),
         `Water    ${ctx.water?.enabled ? `on, surface ${ctx.water.knobs.surfaceY} m, ${(s.water?.mean ?? 0).toFixed(3)} ms` : 'off (?water=0)'}${ctx.water?.knobs.tint ? '   tint: pale = floats or near neutral, darker = denser' : ''}`,
+        ...(ctx.snails ? [`Snails   ${ctx.snails.describe()}`] : []),
         `Suckers  ${arms.suckerReport().map((r, i) => `${i} ${Math.round(r.share * 100)}%${r.holds ? ` ${r.hard ? 'HARD ' : ''}${r.holds}` : r.tastes ? ` ~${r.tastes}` : ''}`).join('  ')}`,
         `Tasted   ${arms.lastTaste ? `arm ${arms.lastTaste.arm} seg ${arms.lastTaste.seg} ${arms.lastTaste.taste} (${arms.lastTaste.tag})  salience ${arms.lastTaste.salience.toFixed(2)}${arms.lastTaste.idle ? '  idle' : ''}   ${arms.tastes.length} touching` : '–'}`,
       ].join('\n');

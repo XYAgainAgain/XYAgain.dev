@@ -2,7 +2,7 @@ import { EYE } from './body/mantle-core.js';
 import { createRng, deriveSeed } from '../../../pond/js/rng.js';
 
 /* Where her attention goes and which arm answers it, THREE-free. She looks with one eye, the left by preference,
-   and the arm lying between that eye and the thing is the one that reaches. The picker is a stand-in for the brain. */
+   and the arm lying between that eye and the thing is the one that reaches. The picker stands in when no brain leads her looks. */
 
 export const ATTEND_KNOBS = {
   curious: true,          // the stand-in picker: off, she only looks where she is told
@@ -80,8 +80,8 @@ export function pickInterest(points, seen, rng, k = ATTEND_KNOBS, force = false)
   return w.findLastIndex((x) => x > 0);
 }
 
-/* The Phase 1 stand-in for her brain's attention: idle looks at the toys, and the look-and-reach. Ticks on the fixed
-   step from a seeded generator, so a seed replays the same looks. */
+/* Her looks, the brain's when a brain host leads them, else the stand-in picker's idle looks; and the look-and-reach.
+   Ticks on the fixed step from a seeded generator, so a seed replays the same looks. */
 export class Attention {
   constructor(pose, arms, toys, { seed = 1, knobs = {} } = {}) {
     this.pose = pose;
@@ -104,6 +104,10 @@ export class Attention {
     this._r = [0, 0, 0];
     // Her locomotion's say (a => bool): an arm a task holds isn't hers to send.
     this.taken = null;
+    this.brain = null;        // the brain host, whose looks replace the picker's
+    this.source = null;       // 'brain' while the look under way is the brain's
+    this.glance = null;       // { eye, point }: a brain look the eye takes alone, her body never turning for it
+    this._lookId = null; this._mode = null;
   }
 
   _read() {
@@ -115,6 +119,7 @@ export class Attention {
 
   /* Attend to toy i (or nothing with -1); its point is read from Jolt every tick, so a pushed toy stays watched. */
   attendToy(i, hold = Infinity) {
+    this.source = null; this.glance = null;
     if (i >= 0 && i < this.toys.length) {
       this.toy = i;
       this.reached = -1;
@@ -152,11 +157,9 @@ export class Attention {
     this.time += dt;
     this._read();
     const k = this.knobs, pose = this.pose;
-    if (this.reach) {
-      const settled = !pose.turning && !this.arms.lead && pose.focus && Math.abs(pose.focus.turn) <= pose.knobs.eyeSlack + 1e-6;
-      if (settled || this.time - this.reach.since > k.reachWait) this._send(this.reach.toy);
-    }
+    if (this.reach && (this._settled() || this.time - this.reach.since > k.reachWait)) this._send(this.reach.toy);
     if (this.toy >= 0 && !this.reach && this.time >= this.until) this.attendToy(-1);
+    if (this.brain) return this._brainLook(k, pose);
     // Idle is nothing leading her, nothing on a path, and no look of her own under way.
     const idle = !this.arms.lead && !pose.path && this.toy < 0 && !pose.focus;
     if (!k.curious || !idle) { if (this.next < this.time) this.next = this.time + k.pickMin; return; }
@@ -164,6 +167,50 @@ export class Attention {
     this.next = this.time + this.rng.range(k.pickMin, Math.max(k.pickMin, k.pickMax));
     const i = pickInterest(this.points, this.seen, this.rng, k);
     if (i >= 0) this.attendToy(i, this.rng.range(k.holdMin, Math.max(k.holdMin, k.holdMax)));
+  }
+
+  /* Under the picker's guard: a commanded look or a pending reach runs out before the brain's look takes over. */
+  _brainLook(k, pose) {
+    if (this.source === 'brain') this._yield(k, pose);
+    const mine = this.source === 'brain';
+    // A brain look holds until the brain lets go, so curiosity switched off mid-look (a scenario does) drops it.
+    if (!k.curious) { if (mine) this.attendToy(-1); return; }
+    if (this.arms.lead || pose.path || this.reach || (!mine && (this.toy >= 0 || pose.focus))) return;
+    const want = this.brain.lookTarget();
+    if (!want) { if (mine) this.attendToy(-1); return; }
+    if (!mine || want.id !== this._lookId || want.mode !== this._mode) {
+      if (want.id !== this._lookId) this.noticed = this.time;
+      if (want.mode === 'attend') this.attendToy(want.toy);
+      else {
+        if (this.toy >= 0 || pose.focus) this.attendToy(-1);
+        const p = this.points[want.toy];
+        this.glance = { eye: chooseEye(pose.yaw, pose.eyeCenters(), p, pose.eyeKnobs.eyeAhead, pose.eyeKnobs.favor), point: p };
+      }
+      this.source = 'brain'; this._lookId = want.id; this._mode = want.mode;
+    }
+    if (want.reach && want.mode === 'attend') { this.reach = { toy: want.toy, since: this.time }; this.brain.reaching(want); }
+  }
+
+  /* A brain look something else has taken lets go, leaving alone the focus that took it: a glance yields to any focus,
+     lead, path, or curiosity off, and an attend to a focus off its toy, its pending reach with it. */
+  _yield(k, pose) {
+    if (this.glance) {
+      if (pose.focus || !k.curious || this.arms.lead || pose.path) { this.glance = null; this.source = null; }
+    } else if (this.toy < 0 || pose.focus?.point !== this.points[this.toy]) {
+      this.toy = -1; this.reach = null; this.source = null;
+    }
+  }
+
+  _settled() {
+    const pose = this.pose, f = pose.focus;
+    return !!f && !pose.turning && !this.arms.lead && Math.abs(f.turn) <= pose.knobs.eyeSlack + 1e-6;
+  }
+
+  /* Whether the brain's look rests on toy i: a glance on it, or an attend on it whose turn has run in. */
+  lookingAt(i) {
+    if (this.source !== 'brain' || i < 0) return false;
+    if (this.glance) return this.glance.point === this.points[i];
+    return this.toy === i && this.pose.focus?.point === this.points[i] && this._settled();
   }
 
   _send(i) {
@@ -195,10 +242,11 @@ export class Attention {
 
   /* On drawn frames: aim the attending eye at the thing, and hand an eye back to its idle glances when it is done. */
   aimEyes(parts) {
-    const f = this.pose.focus;
-    const eye = f ? f.eye : -1;
+    if (parts.knobs) parts.notice = Math.exp(-(this.time - (this.noticed ?? -Infinity)) / Math.max(1e-3, parts.knobs.noticeFade));
+    const f = this.pose.focus, g = f ? null : this.glance;
+    const eye = f ? f.eye : g ? g.eye : -1;
     if (this._eye >= 0 && this._eye !== eye) parts.look(this._eye, null);
-    if (f) parts.look(eye, f.point);
+    if (f || g) parts.look(eye, (f ?? g).point);
     this._eye = eye;
   }
 
@@ -206,6 +254,7 @@ export class Attention {
   describe() {
     const f = this.pose.focus;
     if (this.arms.lead) return 'leading the squeeze';
+    if (!f && this.glance) return `toy ${this.points.indexOf(this.glance.point)}, glancing with the ${this.glance.eye === EYE.left ? 'left' : 'right'} eye`;
     if (!f) return this.knobs.curious ? 'nothing, drifting' : 'nothing (picker off)';
     const what = this.toy >= 0 ? `toy ${this.toy}` : 'a point';
     const arm = this.reached >= 0 && this.toy >= 0 ? `, arm ${this.reached}` : this.reach ? ', about to reach' : '';

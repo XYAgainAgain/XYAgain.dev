@@ -41,6 +41,7 @@ export class Den {
     this.counts = { settles: 0, light: 0, exits: 0, ended: { done: 0, time: 0, woke: 0, off: 0, away: 0, jet: 0, tipped: 0 } };
     this._o = [0, 0, 0]; this._p = [0, 0, 0]; this._u = [0, 0, 0]; this._c = [0, 0, 0];
     this._held = false;
+    this.gate = null;                         // () => bool, her brain's say on whether a dig may begin
     loco.registerMode('den', { describe: () => (this.state === 'settle' || this.state === 'exit' ? this.describe() : '') });
     // A reset ends a glide at once, so a wish set before the next tick starts where she is; a hold someone else took stays theirs.
     this._listen = () => {};
@@ -73,6 +74,7 @@ export class Den {
     const jetting = !!this.jet && this.jet.phase !== 'off';
     if (L.desire || L.hold || !L._live || jetting || !(this.mantle.up(this._u)[1] > 0.9) || L.settleT < L.knobs.stanceSettle) return;
     if (this.arms.knobs?.smallFix && (L.perchMode?.active || !this._onBed())) return;
+    if (this.gate && !this.gate()) return;
     this._start();
   }
 

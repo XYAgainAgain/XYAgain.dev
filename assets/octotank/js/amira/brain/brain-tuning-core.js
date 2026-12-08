@@ -36,6 +36,9 @@ export const TUNING = {
   gains: {
     inspectPerMin: 0.30, inspectCap: 0.25, feature: 0.03, firstTouch: 0.01,
     playPerMin: 0.025, thumbPerMin: 0.025, workPerMin: 0.01, result: 0.12, resultEvery: 600, keep: 0.03, inkWork: 10,
+    // Stimulation gains. A patrol pays per fresh cell; its budget refills every patrolRefill s.
+    patrolCell: 0.02, patrolFresh: 300, patrolRefill: 300, playStimPerMin: 0.02, moved: 0.01, movedSelf: 10, stale: 0.03, staleAfter: 86400,
+    spot: 0.02, spotCell: 0.25, spotAfter: 3600, spotMax: 512,   // spotCell m
   },
   // Each condition clears `clearGap` past its entry, so a meter hovering at a line doesn't keep re-announcing it.
   clearGap: 0.05,
@@ -115,7 +118,7 @@ export const TUNING = {
   horizon: 300,
   offers: {
     food: {
-      scallop: { fullness: 0.18 }, urchin: { fullness: 0.18 }, snail: { fullness: 0.06 },
+      scallop: { fullness: 0.18 }, urchin: { fullness: 0.18 }, snail: { fullness: 0.06, stimulation: 0.02 },
       crunchsnack: { fullness: 0.12, stimulation: 0.02 }, crunchtreat: { fullness: 0.20 }, crunchclaw: { fullness: 0.18 }, grubmeat: { fullness: 0.10 },
       other: { fullness: 0.10 },   // a food kind missing above, valued as the smallest treat
     },
@@ -132,7 +135,8 @@ export const TUNING = {
   attract: {
     novelty: { lo: 0.8, hi: 1.2 },
     nap: { base: 0.3, warmth: 0.3, sinceSleep: 3600 },
-    keep: { favorite: 0.30, encounters: 3 },
+    // `tries` failed carries, or homecomings, rest a thing `backoff` s; a stray kept thing is noticed after strayGrace s, dropped after strayForget.
+    keep: { favorite: 0.30, encounters: 3, tries: 3, backoff: 1800, strayGrace: 30, strayForget: 86400 },
     company: 0.60,
   },
   adjust: {
@@ -140,6 +144,7 @@ export const TUNING = {
     travelPerMeter: 0.25, travelMin: 0.5, effortMin: 0.7,
     // [s since finishing, factor]
     recency: [[120, 0.15], [600, 0.6], [21600, 1], [86400, 1.1]],
+    company: [[120, 0.15], [600, 0.6]],   // after a visit ends, per source; 1 past the last row
     unreachable: [[300, 0.15], [1800, 0.5]],
     gatedPlay: 0.2,
   },

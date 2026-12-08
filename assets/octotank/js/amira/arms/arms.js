@@ -11,7 +11,7 @@ import { makeTrail, makeSpread, makeTuck } from './arm-plant-core.js';
 import { makeStream, makeFlat } from './arm-plant-core.js';
 import { makeWrap } from './arm-wrap-core.js';
 import { makeGesture } from './arm-gesture-core.js';
-import { SUCKER_KNOBS, layoutSuckers, SuckerBank, tasteRule, tasteGrip, tasteRecoils, sampleHold, tasteSalience, isDiscovery, TASK_GOALS, Familiarity, SEAL_NONE, SEAL_WORK, SEAL_HARD, toFrame, spanStretch, worstStretch } from './sucker-core.js';
+import { SUCKER_KNOBS, layoutSuckers, SuckerBank, tasteRule, tasteGrip, tasteRecoils, sampleHold, tasteSalience, isDiscovery, TASK_GOALS, Familiarity, thingOf, severityOf, SEAL_NONE, SEAL_WORK, SEAL_HARD, toFrame, spanStretch, worstStretch } from './sucker-core.js';
 import { ArmRecords } from './arm-records.js';
 import { ArmCrowd } from './arm-crowd.js';
 import { ArmReflexes } from './arm-reflex.js';
@@ -236,7 +236,7 @@ export class Arms {
 
   /* The static furniture as signed-distance primitives, read once from the bodies Jolt already holds. The tank's
      walls become half-spaces on their inner faces: an arm segment is longer than a wall is half thick. */
-  _buildWorld() {
+  _buildWorld(exclude = null) {
     const prims = [], mid = [0, 0, 0];
     this.primEntry = [];
     const walls = this.phys.rigid.filter((e) => e.tag === 'wall'), rock = this.phys.rockwork;
@@ -267,7 +267,7 @@ export class Arms {
     }
     // Loose things go in after the furniture, posed from Jolt each tick: an arm lies over a toy rather than through it.
     // `sdf` (the furniture alone) is what health() measures against.
-    this.loose = this.phys.rigid.filter((e) => e.tag === 'toy');
+    this.loose = this.phys.rigid.filter((e) => e !== exclude && (e.tag === 'toy' || e.tag === 'food'));
     const lp = this.loose.map((e) => (e.kind === 'box' ? { type: 'box', h: e.size } : e.kind === 'sphere' ? { type: 'sphere', r: e.size[0] } : { type: 'capsule', hh: e.size[0], r: e.size[1] }));
     this.sdf = makeSdfWorld(prims);
     const all = this.allSdf = makeSdfWorld(prims.concat(lp), { fixed: prims.length });
@@ -345,6 +345,41 @@ export class Arms {
       q[0] = r.GetX(); q[1] = r.GetY(); q[2] = r.GetZ(); q[3] = r.GetW();
       this.allSdf.move(this._looseAt + i, c, q);
     }
+  }
+
+  /* Rebuilds the loose-contact distance list and buffers when food bodies spawn or are eaten. */
+  syncLoose(exclude = null) {
+    const count = this.arms.length;
+    this._buildWorld(exclude);
+    const nL = this.loose.length;
+    if (this.pushPen.length !== count * nL) {
+      this.pushPen = new Float64Array(count * nL);
+      this.pushNP = new Float64Array(count * nL * 6);
+      this.toyImpulse = new Float64Array(count * nL * 3);
+      this._toyCnt = null;
+    }
+    for (let q = 0; q < count * this.S; q++) {
+      if (this.touchKind[q] !== 2) continue;
+      const p = this._primOf(this.touchEntry[q]);
+      if (p < 0) { this.touchKind[q] = 0; this.touchEntry[q] = null; this.touchTaste[q] = null; this.touchPrim[q] = -1; }
+      else this.touchPrim[q] = p;
+    }
+    for (let a = 0; a < count; a++) {
+      const st = this.seals?.[a];
+      if (!st) continue;
+      for (let j = 0; j < this.S; j++) {
+        if (st.kind[j] !== 2) continue;
+        st.prim[j] = this._primOf(st.toy[j]);
+        if (st.prim[j] >= 0) continue;
+        // A departing body cannot take a seal reaction or carry a peel into the next tick.
+        this.rods[a]?.rod?.unseal(j + 1);
+        st.kind[j] = 0;
+        st.toy[j] = null;
+        this._peelClear(st, j);
+        this.banks[a].releaseSeg(j);
+      }
+    }
+    this._poseLoose();
   }
 
   _build() {
@@ -909,7 +944,7 @@ export class Arms {
   }
 
   /* Every touch on the sucker side is tasted and reported, idle arms included: `tastes` holds one entry per arm per thing
-     it touches this tick (the segment nearest the base, the touched point, tag, taste, salience, idle, discovery), and a touch that
+     it touches this tick (the segment nearest the base, the touched point, tag, taste, thing id, kind, novelty, severity, salience, idle, discovery), and a touch that
      just began also goes into `tasteLog` (the last tasteLogSize, numbered by `tasteSeq`) and `lastTaste`. */
   _taste(dt) {
     const arms = this.arms, S = this.S, TK = this.touchKind, TP = this.touchP, list = this.tastes, sk = this.suckerKnobs, now = this.time, fam = this.familiar;
@@ -924,13 +959,14 @@ export class Arms {
         if (!kind) continue;
         const entry = kind === 3 ? 'self' : this.touchEntry[q] ?? this.touchTaste[q];
         if (now2.has(entry)) { list[now2.get(entry)].segs++; continue; }
-        const o = list[n] ??= { arm: 0, seg: 0, segs: 0, point: [0, 0, 0], tag: null, taste: null, salience: 0, idle: false, discovery: false, fresh: false, seq: 0 };
+        const o = list[n] ??= { arm: 0, seg: 0, segs: 0, point: [0, 0, 0], tag: null, taste: null, thing: null, kind: null, novelty: 1, severity: 0, salience: 0, idle: false, discovery: false, fresh: false, seq: 0 };
         // Reaching for it, or holding it, is meaning to touch it; any other program is busy; none at all is idle.
         const meant = !!g && g.kind !== 'lead' && (this.track[a] === entry || this.episodes[a]?.toy === entry);
-        const state = meant ? 'reach' : g ? 'busy' : 'idle';
+        const state = meant ? 'reach' : g ? 'busy' : 'idle', named = thingOf(entry);
         o.arm = a; o.seg = j; o.segs = 1; o.point[0] = TP[q * 3]; o.point[1] = TP[q * 3 + 1]; o.point[2] = TP[q * 3 + 2];
         o.tag = kind === 3 ? 'self' : entry?.tag ?? 'wall'; o.taste = this.touchTaste[q]; o.idle = state === 'idle';
-        o.salience = tasteSalience(o.taste, state, fam.novelty(entry, now), sk);
+        o.thing = named.id; o.kind = named.kind; o.novelty = fam.novelty(entry, now); o.severity = o.taste === 'noxious' ? severityOf(entry, sk) : 0;
+        o.salience = tasteSalience(o.taste, state, o.novelty, sk);
         // A loose thing touched on the way to another is a discovery: _maybeStart passes it over while the task runs.
         o.discovery = kind === 2 && isDiscovery(g?.kind, meant || (g?.kind === 'plant' && g.entry === entry), o.taste, sk);
         // A touch that flickers off for less than tasteGap is the same touch, not a new taste.
@@ -2063,6 +2099,14 @@ export class Arms {
     if (a < 0 || !this.episodes[a]) return false;
     this._end(a, true, why);
     if (st?.toy.some((t, j) => t && st.kind[j])) this.releaseSeals(a);
+    return true;
+  }
+
+  /* Arm n's live grip outlasts its taste's hold until something lets it go. True if it had one. */
+  keepGrip(n) {
+    const ep = this.episodes[this.slotOf(n)];
+    if (!ep?.h) return false;
+    ep.commanded = true;
     return true;
   }
 

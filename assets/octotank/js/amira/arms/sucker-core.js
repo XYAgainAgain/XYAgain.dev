@@ -219,6 +219,35 @@ export class Familiarity {
   novelty(key, now) { return Math.pow(0.5, this._get(key, now).s / Math.max(1e-3, this.k.familiarTime)); }
 }
 
+const PANES = [['glass:left', 'glass:right'], ['floor', 'lid'], ['glass:back', 'glass:front']];
+const NAMED = new WeakMap(), WORDS = new Map();
+/* A touched thing's { id, kind } for the brain. A body carrying `thing` (or `thingId`) and `thingKind` keeps them;
+   a string key ('self', or a bare taste) names itself. */
+export function thingOf(entry) {
+  if (entry === null || typeof entry !== 'object') {
+    const s = String(entry ?? 'wall');
+    let w = WORDS.get(s);
+    if (!w) WORDS.set(s, w = { id: s, kind: s });
+    return w;
+  }
+  let t = NAMED.get(entry);
+  if (t) return t;
+  const tag = entry.tag, taste = entry.taste;
+  const named = entry.thing ?? entry.thingId;
+  if (named != null) t = { id: String(named), kind: String(entry.thingKind ?? taste ?? tag) };
+  else if (tag === 'toy') t = { id: 'toy', kind: 'toy' };
+  else if (tag === 'sand') t = { id: 'sand', kind: 'sand' };
+  else if (tag === 'panel') t = { id: 'divider', kind: 'rock' };
+  else if (tag === 'rock' || taste === 'rock') t = { id: 'rock', kind: 'rock' };
+  else if (taste === 'floor' || taste === 'lid') t = { id: taste, kind: taste };
+  else if (tag === 'wall' && entry.size && entry.pos) {
+    const a = entry.size.indexOf(Math.min(...entry.size));
+    t = { id: PANES[a][entry.pos[a] > 0 ? 1 : 0], kind: 'glass' };
+  } else t = { id: String(taste ?? tag ?? 'wall'), kind: String(taste ?? tag ?? 'wall') };
+  NAMED.set(entry, t);
+  return t;
+}
+
 export const SEAL_NONE = 0, SEAL_WORK = 1, SEAL_HARD = 2;
 
 /* One arm's suckers, each sealing and releasing on its own clock. segForce is what the sealed ones hold with, segCeil

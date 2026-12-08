@@ -58,6 +58,7 @@ export class Carry {
     this._acc = null;
     this._p = [0, 0, 0]; this._a = [0, 0, 0]; this._t = [0, 0, 0]; this._q = [0, 0, 0, 1]; this._c = [0, 0, 0];
     if (loco) {
+      loco.carryMode = this;
       loco.knobs.carry = this.knobs;
       this._fn = (dt) => this.tick(dt);
       this._fn.reset = () => this.reset();

@@ -14,7 +14,7 @@ export const TRIP_KNOBS = {
   near: 0.35,             // m: a surface this near a stretch of route lets the crew help there (the contact reading's pull reach)
 };
 
-const SOURCES = new Set(['wander', 'click', 'key']);
+const SOURCES = new Set(['wander', 'click', 'key', 'go', 'brain']);
 const fin = (p) => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
 
 export class Trip {

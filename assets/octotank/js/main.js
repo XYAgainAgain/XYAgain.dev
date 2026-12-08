@@ -20,6 +20,8 @@ import { installSqueeze } from './amira/locomotion/loco-squeeze.js';
 import { installJet } from './amira/locomotion/loco-jet.js';
 import { installFew } from './amira/locomotion/loco-few.js';
 import { Den } from './amira/locomotion/loco-den.js';
+import { BrainHost } from './amira/brain/brain-host.js';
+import { clickDispatch } from './amira/locomotion/loco-click.js';
 import { isRunning } from './diag/scenarios.js';
 import { BodyParts } from './amira/body/body-parts.js';
 import { attachDebug } from './diag/debug.js';
@@ -35,9 +37,11 @@ import { Occupancy } from './tank/occupancy.js';
 import { Mount, Bench, BENCH_KNOBS, benchBodyMass } from './diag/bench.js';
 import { RodDiag } from './diag/rod-diag.js';
 import { SuckerDiag } from './diag/sucker-diag.js';
+import { BrainDiag } from './diag/brain-diag.js';
 import { rodArms, ROD_ARM_KNOBS } from './amira/arms/arm-rod.js';
 import { blend, interpGeometry, interpMaterial, keepPrevious } from './tank/render-interp.js';
 import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp-core.js';
+import { Snails } from './yummies/snails.js';
 
 /* Amira's tank: Jolt from the import map, her soft body and arms (amira/), the rockwork, the toys, and the panel.
    Flags: ?world=divider (the slotted test wall and two boulders; the bench always has it)  ?rock=single (the rockwork as one mesh body)  ?verts=150|300|500  ?drive=force|pin|free  ?seed=  ?gl=1  ?joltdebug=1  ?gap=  ?toys=  ?iters=  ?pa=
@@ -45,13 +49,14 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?bench=arm (her set aside, one arm on a mount: diag/bench.js)  ?rod=0 (the bench arm authored, no rod)  ?twin=1 (the bench's twin check; with ?toys=0)
    ?rods=none (her authored arms; all eight are rods by default)  ?rods=3,4 (only those arms rods)  ?rodmode=shadow (the rods run beside her
    authored arms, touching nothing)  ?couple=0 (each rod steps alone on a root dragged to her, nothing fed back; by default
-   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)
+   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)  ?brain=0 (no brain: the stand-in picks her looks, her den digs whenever her arms rest, and nothing sets her breath)  ?act=0 (her brain thinks and looks, but wander picks her trips and nothing turns her goals into work)  ?keep=0 (no favorites or collecting: handling teaches opinions by the older outcome rules, and she never carries a favorite home)  ?legible=0 (no play beats or frustration, no careful or eye-held inspections, no snack, grumpy, or pupil marks, no resting breath, no fresh-page fun, the snail retry on its old minute, and her brain on the wall clock)
    ?grabby=0 (seals as they were: no beat, no stretch and pop; the bench keeps them as they were unless ?grabby=1)  ?peel=0 (seals let go in one tick, not over a peel)  ?latch=0 (no wide berth after two stings)  ?firm=0 (stations' feet flicker like exploring ones)
    ?recruit=0 (no recruiter: each idle arm starts its strokes on its own hazard, every arm explores as it would at rest)
    ?glide=0 (her body answers force without the water she drags; ?addedMass= and ?addedSpin= set each share)
    ?bends=0 (no bend limit on the rods; the bench has none unless ?bends=1)  ?twitch=0 (a stroke runs to the pop and drops its spring at once, a resting arm keeps its touch)  ?shiver=0 (the rod's rest shape takes the chain's bends tick by tick; the bench too unless ?shiver=1)
    ?slide=0 (her heading through her planted arms' springs even as she travels, no grip on the floor; the bench has no grip unless ?slide=1)
    ?travel=0 (no travel chooser: no moody spells, no hops or far-side trips of her own; she crawls her own side)
+   ?go=0 (a click goes as before: the swim's chooser for a top or from up high, else a crawl, with no look first and no wait)
    ?hop=0 (hops fly as plain aimed jets: no guided cutoff onto the spot, no parachute reaching for it)
    ?swim=0 (no routed swims: no perch trips, and clicks up off the floor crawl and climb)
    ?fastroute=0 (every swim or crawl route is planned afresh on the live field alone, and the swim grid waits for her first trip)
@@ -86,7 +91,8 @@ import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp
    ?pane=legacy (the old rim light and glossy sand)  ?triplanar=0|walls (the sand's planar mapping, or one side projection)
    ?contact=0 (no contact shadows)  ?interp=0 (her and the toys drawn at each tick's pose and held until the next, not blended
    between the last two ticks)  ?spanblend=0 (a frame that runs two ticks draws the latest tick at once and holds it until the next)
-   ?actblend=0 (any panel action redraws the arms at once and snaps the next tick, not only a rod reset or an explicit move of her) */
+   ?actblend=0 (any panel action redraws the arms at once and snaps the next tick, not only a rod reset or an explicit move of her)
+   ?snails=0 (no snails grazing the glass and rock) */
 
 const params = new URLSearchParams(location.search);
 const root = document.documentElement;
@@ -252,6 +258,11 @@ async function boot() {
   if (params.get('climbhold') === '0' && loco) loco.knobs.stationHold = false;
   if (params.get('climbrelease') === 'spare' && loco) loco.knobs.stationRelease = 'spare';
   if (params.get('calm') === '0' && loco) { loco.knobs.stationCalmCmd = false; loco.knobs.stationCalmZero = false; }
+  // Her brain leads her looks, her den, and her breath, on sim time from the wall clock at load; ?brain=0 turns it off.
+  const brain = !bench && params.get('brain') !== '0'
+    ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys, rock: W.rockwork?.field ?? null, site: start }, { seed, real: true, knobs: { act: params.get('act') !== '0', keep: params.get('keep') !== '0', legible: params.get('legible') !== '0' } }) : null;
+  if (params.get('go') === '0' && loco) loco.knobs.go = false;
+  const snailsOn = !bench && params.get('snails') !== '0';
 
   // A long lens keeps the exhibit readable from the front while preserving its depth.
   const scene = new THREE.Scene();
@@ -321,10 +332,14 @@ async function boot() {
   let materialsSwapped = null;
   water.onTint = (on) => { for (const r of rigidMeshes) if (r.tint) r.mesh.material = on ? r.tint : mats.toy; materialsSwapped?.(); };
   water.setTint(water.knobs.tint);
-  const ctx = { phys, mantle, arms, pose, attention, loco, carry, den, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
+  const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed }) : null;
+  const ctx = { phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
+  ctx.brain = brain;
+  if (brain && snails) brain.attachSnails(snails);
   const tank = attachDebug(ctx);
   tank.scene = scene; tank.camera = camera; tank.renderer = renderer; tank.bodyParts = bodyParts;
   if (bodyParts) tank.knobs.parts = bodyParts.knobs;
+  if (bodyParts && params.get('legible') === '0') bodyParts.knobs.noticeOpen = 0;
   if (bench) { tank.bench = bench; tank.knobs.bench = bench.mount.k; }
   tank.attention = attention; if (attention) tank.knobs.attention = attention.knobs;
   tank.carry = carry;
@@ -342,6 +357,7 @@ async function boot() {
   if (bench) bench.view = armView;
   else if (arms._anyRod) tank.rods = ctx.rods = new RodDiag(arms, { view: () => armView });
   if (!bench) tank.suckers = ctx.suckers = new SuckerDiag(arms, { loco });
+  if (brain) tank.brainDiag = ctx.brainDiag = new BrainDiag(tank);
   // She and the toys cast the contact shadows and none of them receive them, both set before the water's first patch.
   const herMeshes = [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts ? [...bodyParts.parts.map((p) => p.mesh), ...bodyParts.eyes.map((e) => e.pupil)] : [])];
   for (const mesh of [...herMeshes, armView.cups, armView.ghostMesh, ...armView.capsuleMeshes]) if (mesh) mesh.userData.noContact = true;
@@ -428,11 +444,13 @@ async function boot() {
   const preTick = (dt) => {
     if (bench) bench.tick(dt);
     else {
+      brain?.tick(dt);
       attention.tick(dt);
       pose.tick(dt, arms);
       loco.tick(dt);
       den?.tick(dt);
       mantle.tick(dt);
+      snails?.tick(dt);
     }
     arms.tick(dt, phys.time);
     bench?.after(dt);
@@ -515,7 +533,7 @@ async function boot() {
     if (!headless) diag.frame(now);
   }
   // Click to send her: the floor, a rock, the panel, or the back or side glass; Alt-click the front glass, which plain
-  // clicks pass through (the camera sits beyond it). Shift is hurried.
+  // clicks pass through (the camera sits beyond it). Shift crawls there at once.
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   const clickable = rigidMeshes.filter(({ e }) => (e.tag === 'wall' && e.taste !== 'lid') || e.tag === 'panel' || e.tag === 'rock').map((r) => r.mesh);
   if (sand) clickable.push(sand.mesh);
@@ -538,11 +556,7 @@ async function boot() {
     if (!hit) { say('no place to go there'); return; }
     const p = [Math.max(-TANK.w / 2, Math.min(TANK.w / 2, hit.x)), Math.max(0, hit.y), Math.max(-TANK.d / 2, Math.min(TANK.d / 2, hit.z))];
     if (bench) { bench.reachTo(p); say(`reaching to ${p.map((v) => v.toFixed(2)).join(', ')}`); return; }
-    // A rock top, or anywhere while she is up off the floor, goes through the swim's chooser.
-    const urgency = ev.shiftKey ? 0.9 : 0.3, swum = !!loco.swimMode?.on && loco.swimMode.ask(p, { urgency, source: 'click' });
-    if (!swum) loco.want(p, { urgency, source: 'click' });
-    if (typeof swum === 'string') { say(`no way up there: ${swum}`); return; }
-    say(`going to ${p.map((v) => v.toFixed(2)).join(', ')}${ev.shiftKey ? ', hurried' : ''}${swum && loco.jetMode.kind === 'swim' && loco.jetMode.phase === 'thrust' ? ', swimming' : ''}`);
+    say(clickDispatch(loco, p, { shift: ev.shiftKey }).msg);
   });
 
   say('');

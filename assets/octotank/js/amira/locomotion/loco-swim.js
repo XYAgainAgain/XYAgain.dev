@@ -558,12 +558,19 @@ export class Swim {
     if (what !== 'land') return;
     const L = this.loco, c = j.c, p = T.target.p, n = T.target.n;
     // A swim cut short to a place the crawl can't reach is no trip; one the crawl reaches is crawled the rest of the way.
-    if (T.failed && T.d && L.desire === T.d && !reachable(T.d.point, TANK, L.wander?.travel?.knobs ?? TRAVEL_KNOBS)) L.stop(`swim ${T.failed}`);
+    if (T.failed && T.d && L.desire === T.d && !reachable(T.d.point, TANK, L.wander?.travel?.knobs ?? TRAVEL_KNOBS)) L._finish(false, `swim ${T.failed}`);
     const rx = c[0] - p[0], ry = c[1] - p[1], rz = c[2] - p[2], rn = rx * n[0] + ry * n[1] + rz * n[2];
     let held = 0;
     // Down on a face, the arms sealed there become stations, so the climb takes her from where she landed.
     if (T.target.kind === 'face' && j.last.landed && !T.failed && L.canPlant) for (const [a, o] of this._faceHolds(n)) if (L.plantStation(a, o)) held++;
     if (this.last) Object.assign(this.last, { landed: !!j.last.landed, failed: T.failed ?? null, off: r3(Math.hypot(rx - rn * n[0], ry - rn * n[1], rz - rn * n[2])), above: r3(rn), up: r3(L.mantle.up(this._up)[1]), held, glideT: j.last.glideT });
+    if (L.knobs.go && T.d?.goPerch === T.target) {
+      this.last.goPerch = true;
+      if (L.goMode.trip?.d === T.d) {
+        L.goMode.trip = null;
+        if (L.desire === T.d && j.last.landed && !T.failed && L.perchMode?.arriveAt(T.target, c, this.knobs.missOff)) L._finish(true, null);
+      }
+    }
     this.trip = null;
   }
 

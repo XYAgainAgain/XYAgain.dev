@@ -86,6 +86,7 @@ export class Locomotion {
     this.flipped = false;     // the righting reflex has her: nothing plants and the stance stays off until she is over
     this.perching = false;    // the perch mode has her: no stance, and no stroke starts while she lets go of a perch
     this.routing = false;     // a routed trip's waypoint stands in the travel, so she can't arrive there
+    this.strokesHeld = false; // no new stroke starts: a command waits for the ones under way
     this.time = 0;
     this.c = [0, 0, 0]; this._cPrev = [0, 0, 0]; this._started = false;
     this.v = [0, 0, 0];
@@ -180,7 +181,10 @@ export class Locomotion {
     return d;
   }
 
-  stop(why = 'stopped') { if (this.desire) this._finish(false, why); }
+  stop(why = 'stopped') {
+    if (this.knobs.go) this.goMode?.cancel(why);
+    if (this.desire) this._finish(false, why);
+  }
 
   /* A clean slate between scenarios: the desire stops, the arms forget their stings and seal history, every listener
      with a reset (a carry) drops what it holds, and the recruiter's assignments and break end. */
@@ -213,7 +217,9 @@ export class Locomotion {
     return null;
   }
 
+  /* NaN for a removed body, which ends a desire on it as a lost target. */
   _entryPoint(e, out) {
+    if (e.removed) { out[0] = out[1] = out[2] = NaN; return out; }
     if (e.motion === 'static') { out[0] = e.pos[0]; out[1] = e.pos[1]; out[2] = e.pos[2]; return out; }
     const p = e.body.GetPosition();
     out[0] = p.GetX(); out[1] = p.GetY(); out[2] = p.GetZ();
@@ -234,7 +240,13 @@ export class Locomotion {
     this._breakEnd('desire ended');
     this._assistEnd?.('desire ended');
     if (this._recoverBase !== null) { this.arms.knobs.recoverRate = this._recoverBase; this._recoverBase = null; }
-    d.resolve({ arrived, failed, t: +(this.time - d.t0).toFixed(3), source: d.source });
+    const result = { arrived, failed, t: +(this.time - d.t0).toFixed(3), source: d.source };
+    if (this.knobs.go && d.goFinish) {
+      const finish = d.goFinish;
+      d.goFinish = null;
+      finish(result);
+    }
+    d.resolve(result);
   }
 
   tick(dt) {
@@ -346,6 +358,7 @@ export class Locomotion {
     // touching it. Never by nearness; one she can't reach runs into the stall's give-up instead.
     if (d.kind === 'toy' || d.kind === 'furniture') return arrivedEpisode(A.episodes ?? [], d.entry) >= 0 || this._touching(d.entry);
     if (this.routing) return false;
+    if (k.go && d.goPerch) return this.perchMode?.arriveAt(d.goPerch, this.mantle.centroid(this._p3), d.arriveR) ?? false;
     for (const m of this._modeList) { const r = m.arrived?.(this, d, T); if (r !== undefined) return r; }
     const up = d.point[1] > 0.05;
     return arrivedPlace(this.c, T, d.arriveR + (up && !wall ? k.wallStandoff : 0), !wall);
@@ -796,6 +809,7 @@ export class Locomotion {
     const k = this.knobs, A = this.arms;
     if (!this.canPlant || this.flipped) return;
     if (!d) return this._idle(a, dt, d, helpMin, 1, false);
+    if (this.strokesHeld) return;
     if (this.task[a] !== 'stroke' || this.suspT[a] === this.suspT[a] || A.arms[a].goal) return;
     if (this.time < this.strokeAt[a] || this.time < this._lastStroke + k.strokeStagger || active >= wantPushers(d.urgency, k)) return;
     const rf = this.mantle.rootFrame(a, this._rf), n = this._nf, nl = Math.hypot(rf.n[0], rf.n[2]);
@@ -825,6 +839,7 @@ export class Locomotion {
       if (this._plant(a, o)) { this.ell[a] = this.chord[a]; this._set(a, STATION); this.state.stations++; }
       return;
     }
+    if (this.strokesHeld) return;
     const rf = this.mantle.rootFrame(a, this._rf), n = this._nf, nl = Math.hypot(rf.n[0], rf.n[2]);
     if (!(nl > 1e-6)) return;
     n[0] = rf.n[0] / nl; n[1] = 0; n[2] = rf.n[2] / nl;

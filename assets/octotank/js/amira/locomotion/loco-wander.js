@@ -30,6 +30,7 @@ export class Wander {
     this.what = '';
     this.how = '';
     this.travel = new Travel(this, { seed });
+    this.led = false;          // true while her brain chooses where she goes: wander then picks nothing
   }
 
   /* A wait or dwell of s seconds, shortened or stretched by her mood while the chooser runs. */
@@ -44,6 +45,13 @@ export class Wander {
       return;
     }
     if (this.travel.active) this.travel.tick();
+    if (this.led) {
+      if (this.desire && loco.desire !== this.desire) this.desire = null;
+      if (this.looking && loco.pose.focus?.point === this.looking) loco.pose.attend(null);
+      this.looking = null;
+      if (!this.desire) this.state = 'led';
+      return;
+    }
     // Resting, she stays home: her trip ends and no new one starts. A click or a scenario can send her anyway.
     if (loco.arms.resting) {
       if (this.desire && loco.desire === this.desire) loco.stop('resting');
@@ -184,6 +192,7 @@ export class Wander {
 
   describe() {
     if (!this.loco.knobs.wander) return 'wander off';
+    if (this.led) return 'led by her brain';
     const mood = this.travel.describe(), how = this.how && this.travel.active ? ` by ${this.how}` : '';
     const what = this.state === 'going' ? `wandering to ${this.what}${how}` : this.state === 'dwell' ? `with ${this.what}` : 'idle, wandering';
     return mood ? `${what}  (${mood})` : what;

@@ -36,11 +36,14 @@ export function shelterBenefits(m, T) {
   return { comfort: Math.max(0, t - (t - m.comfort) * Math.pow(0.5, T.horizon / T.comfort.halfLife) - m.comfort) };
 }
 
-export function unreachableFactor(since, T) {
+/* The first row's factor whose bound `since` hasn't reached; 1 past them all, or for a time never stamped. */
+export function windowFactor(since, rows) {
   if (!(since >= 0)) return 1;
-  for (const [upTo, f] of T.adjust.unreachable) if (since < upTo) return f;
+  for (const [upTo, f] of rows) if (since < upTo) return f;
   return 1;
 }
+
+export const unreachableFactor = (since, T) => windowFactor(since, T.adjust.unreachable);
 
 /* (scale × Σ usable × pressure + direct) × tilt, plus the want bonus, times the adjustments. ctx: meters, pressures,
    mood (a reading with points), rhythm ({ family: × }). Returns the score and every part, for the explanation chain. */
@@ -75,6 +78,44 @@ export function drawTopThree(scored, u, T) {
   let r = clamp(num(u, 0), 0, 1 - 1e-12) * total, pick = pool[pool.length - 1];
   for (const s of pool) { r -= s.score ** C.power; if (r < 0) { pick = s; break; } }
   return { pick, pool: out };
+}
+
+const VERB = { inspect: 'inspect', play: 'play with', eat: 'eat', rest: 'rest in', shelter: 'shelter at', keep: 'carry home',
+  arrange: 'arrange', improve: 'improve', company: 'visit', patrol: 'patrol', aimless: 'drift' };
+const WANT = { inspect: 'new thing', revisit: 'it moved', investigate: 'touched it', follow: 'just learned it', keep: 'strayed from her den',
+  different: 'restless', project: 'project', improve: 'inspired' };
+const LANE = { eat: 'starving', rest: 'exhausted', shelter: 'alarmed' };
+const two = (v) => v.toFixed(2).replace(/^0/, '');
+
+/* A meter's pull as a watcher could check it: its line's word when past one, else its name, with the value. */
+export function meterWord(meter, v, flags = {}) {
+  const f = flags, word = meter === 'fullness' ? (f.foodFirst ? 'hungry' : f.peckish ? 'peckish' : 'fullness')
+    : meter === 'energy' ? (f.exhausted ? 'exhausted' : f.restNow ? 'tired' : f.sleepy ? 'sleepy' : 'energy')
+    : meter === 'comfort' ? (f.critical ? 'distressed' : f.lowComfort ? 'uneasy' : 'comfort')
+    : meter === 'stimulation' ? (f.restlessStim ? 'bored' : 'stimulation')
+    : meter === 'fun' ? (f.restlessFun ? 'fun low' : 'fun')
+    : meter === 'expression' ? (f.project ? 'expression low' : 'expression') : meter;
+  return Number.isFinite(v) ? `${word} ${two(v)}` : word;
+}
+
+/* What won a scored entry, as "reason → goal": the lane's red line, else its largest term (a meter's pull, the thing's
+   draw, or a want). info: { meters, flags, lane, want (the matching want's kind), fresh, moving }. */
+export function motiveOf(e, info = {}, T) {
+  const c = e?.cand ?? {}, m = info.meters ?? {};
+  const goal = `${VERB[c.kind] ?? c.kind ?? '?'}${c.target ? ` ${c.target}` : ''}`;
+  if (info.lane) return `${LANE[c.kind] ?? 'urgent'} → ${goal}`;
+  let reason = c.kind === 'aimless' ? 'nothing pressing' : null, best = 0;
+  for (const k in e?.parts ?? {}) {
+    const [u, P] = e.parts[k], v = T.choice.scale * u * P * (e.tilt ?? 1);
+    if (v > best) { best = v; reason = meterWord(k, m[k], info.flags); }
+  }
+  if (c.kind !== 'aimless' && (e?.direct ?? 0) > best) {
+    best = e.direct;
+    reason = c.kind === 'inspect' ? (info.fresh ? 'new thing' : info.moving ? 'moving thing' : 'still unexplored')
+      : c.kind === 'rest' ? 'nap due' : c.kind === 'keep' ? 'favorite' : c.kind === 'company' ? 'company' : 'drawn to it';
+  }
+  if ((e?.bonus ?? 0) > best && info.want) reason = WANT[info.want] ?? info.want;
+  return `${reason ?? 'chosen'} → ${goal}`;
 }
 
 /* A stronger owner always keeps its arm. */

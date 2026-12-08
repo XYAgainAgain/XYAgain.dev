@@ -9,7 +9,7 @@ import { createRng, deriveSeed, seedFromUrl } from '../../../pond/js/rng.js';
 export function attachDebug(ctx) {
   const { phys, mantle, arms, pose, panel, layoutKnobs } = ctx;
   const tank = {
-    phys, mantle, arms, pose, toys: ctx.toys,
+    phys, mantle, arms, pose, toys: ctx.toys, snails: ctx.snails ?? null,
     knobs: { mantle: mantle.knobs, arms: arms.knobs, pose: pose?.knobs, layout: layoutKnobs, suckers: arms.suckerKnobs, rod: arms.rodKnobs, reflexes: arms.reflexes.knobs, blocked: arms.blocked.knobs },
     get stats() { return { step: phys.stats(), sim: phys.time, verts: mantle.shell.count, drive: mantle.drive, iterations: mantle.knobs.iterations, backend: document.documentElement.dataset.backend }; },
     resetStats: () => phys.resetStats(),
@@ -34,6 +34,8 @@ export function attachDebug(ctx) {
     setProbe: (fn) => { ctx.probe = typeof fn === 'function' ? fn : null; },
   };
   if (ctx.loco) tank.knobs.loco = ctx.loco.knobs;
+  if (ctx.snails) tank.knobs.snails = ctx.snails.knobs;
+  if (ctx.brain) { tank.brain = ctx.brain; tank.knobs.brain = ctx.brain.knobs; }
   // The passages fitted from the layout's squeeze zones, and a line per zone on what it held.
   tank.passages = ctx.rockwork?.passages ?? [];
   tank.passageNotes = ctx.rockwork?.notes ?? [];

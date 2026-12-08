@@ -187,7 +187,8 @@ export class BodyParts {
     for (let a = 0; a < 3; a++) lev[a] /= ll;
     // A roll about her long axis raises the lower eye and lowers the upper one; a pitch rolls the pupils level.
     const roll = Math.atan2(-lev[2], lev[1]), cr = Math.cos(-roll), sr = Math.sin(-roll);
-    const want = 1 - Math.max(0, Math.min(1, k.light));
+    // A new thing to look at opens her pupils wider, as arousal does, and they ease back as the notice fades.
+    const want = Math.min(1, 1 - Math.max(0, Math.min(1, k.light)) + k.noticeOpen * (this.notice ?? 0));
     this.open += (want - this.open) * (1 - Math.pow(2, -dt / Math.max(1e-3, k.pupilHalf)));
     if (Math.abs(this.open - this._shown) > 1e-3) this._shape();
     const levW = toWorld(F, lev, this._levW ??= [0, 0, 0]), d = this._d ??= [0, 0, 0], gw = this._gw ??= [0, 0, 0];

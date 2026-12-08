@@ -4,6 +4,7 @@ import { installHop } from './loco-hop.js';
 import { installSwim } from './loco-swim.js';
 import { installContact } from './loco-contact.js';
 import { installReach } from './loco-reach.js';
+import { installGo } from './loco-go.js';
 import { PulseEngine } from './pulse-engine.js';
 import { ASSIST_KNOBS } from './contact-core.js';
 import { SWIM_ARM_KNOBS, Wake, pumpAxis, pumpPhase } from '../arms/arm-plant-core.js';
@@ -691,5 +692,6 @@ export function installJet(loco, opts = {}) {
   installSwim(loco, jet, { seed: opts.seed ?? seedFromUrl() });
   installContact(loco, jet);
   installReach(loco, jet);
+  installGo(loco, jet);
   return jet;
 }

@@ -416,6 +416,8 @@ export class Physics {
     for (const ptr of entry.culled ?? []) this.cull.boxes.delete(ptr);
     if (entry.culled) { this.cull.version++; if (!this.cull.boxes.size) this.cull.field = null; }
     if (this.rockwork?.entry === entry) this.rockwork = null;
+    // Its body pointer dangles from here; a caller still holding the entry must check this before reading it.
+    entry.removed = true;
   }
 
   destroy() {

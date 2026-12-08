@@ -9,7 +9,7 @@ export class RestLadder {
     this.state = 'awake';
     this.since = 0;
     this.calmSince = 0;          // last disturbance of any size
-    this.lastWake = -Infinity;   // end of the last full sleep, natural or woken
+    this.lastWake = -Infinity;   // end of the last full sleep, natural or woken; the brain sets its birth here
     this.sleepStart = 0;
     this.night = false;
     this.nextActive = Infinity;

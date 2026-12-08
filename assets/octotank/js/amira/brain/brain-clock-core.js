@@ -52,6 +52,7 @@ export class BrainClock {
     this.eastern = new Eastern();
     this._ms = Number.isFinite(nowMs) ? nowMs : null;
     this.t = (this._ms ?? 0) / 1000;
+    this.skew = 0;   // ms the wall clock runs ahead of brain time; the hour of day reads the wall
   }
 
   get started() { return this._ms !== null; }
@@ -68,9 +69,9 @@ export class BrainClock {
 
   get ms() { return this._ms; }
 
-  wall() { return this.eastern.wall(this._ms); }
+  wall() { return this.eastern.wall(this._ms + this.skew); }
 
-  wallAt(sec) { return this.eastern.wall(sec * 1000); }
+  wallAt(sec) { return this.eastern.wall(sec * 1000 + this.skew); }
 
   rhythmAt(sec) { return rhythmOf(phaseAt(this.wallAt(sec).hour, this.T), this.T); }
 

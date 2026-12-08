@@ -27,21 +27,22 @@ export class Knowledge {
     return k;
   }
 
-  /* `first`: this thing was never seen before. */
+  /* `first`: this thing was never seen before; `rose`: its changed flag went up with this sighting. */
   see(now, e) {
     let t = this.things.get(e.id);
     const first = !t;
     if (!t) {
       t = { id: e.id, kind: e.kind, pos: null, dist: null, seenAt: now, firstSeen: now, changed: false, unreachableAt: -Infinity,
-        novelty: 1, gone: false, looked: false, comfortAt: -Infinity, touchedAt: -Infinity, atDen: false };
+        novelty: 1, gone: false, looked: false, comfortAt: -Infinity, touchedAt: -Infinity, atDen: false, moved: false };
       this.things.set(e.id, t);
       this.kind(e.kind);
     }
     if (e.pos) t.pos = [e.pos[0], e.pos[1], e.pos[2]];
     if (Number.isFinite(e.dist)) t.dist = e.dist;
+    const rose = !!e.changed && !t.changed && !first;
     t.seenAt = now; t.gone = false; t.changed = !!e.changed; t.atDen = !!e.atDen;
     this.kind(t.kind).seenAt = now;
-    return { thing: t, first };
+    return { thing: t, first, rose };
   }
 
   forgetThing(id) { const t = this.things.get(id); if (t) t.gone = true; this.cautions.delete(id); }
@@ -88,14 +89,14 @@ export class Knowledge {
   }
 
   /* Opinions and expectations soften toward neutral and the baseline over `days`; recency marks past a day lapse, and so
-     does a thing unseen and untouched for a day unless it is at her den or in `keep`. Past the caps the stalest go first. */
+     does a thing unseen and untouched for a day unless it is at her den, in her collection, or in `keep`. Past the caps the stalest go first. */
   age(days, now, keep = null) {
     if (!(days > 0)) return;
     for (const k of this.kinds.values()) Object.assign(k, forget(k, days, this.baseline, this.T));
     if (!Number.isFinite(now)) return;
     for (const [key, d] of this.done) if (now - d.at > 86400) this.done.delete(key);
     for (const [id, u] of this.cautions) if (u <= now) this.cautions.delete(id);
-    const kept = (t) => keep?.has(t.id) || (t.atDen && !t.gone);
+    const kept = (t) => keep?.has(t.id) || ((t.atDen || t.kept) && !t.gone);
     const last = (t) => Math.max(t.seenAt, t.touchedAt ?? -Infinity);
     for (const [id, t] of this.things) if (now - last(t) > 86400 && !kept(t)) this.things.delete(id);
     if (this.things.size > MAX_THINGS) {

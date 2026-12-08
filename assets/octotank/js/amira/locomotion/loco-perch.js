@@ -1,11 +1,12 @@
 import { dropCourse, paraAim, landAim, PARA_KNOBS, LAND_KNOBS } from './loco-para-core.js';
 import { PERCH_KNOBS, findFeatures, anchorTask, SlipWatch, slipping, slipLimit, leavePlan, downhill, edgeDir } from './loco-perch-core.js';
+import { rayHit } from './loco-jet-core.js';
 import { ROLE } from './locomotion-core.js';
 import { QUIET } from './locomotion.js';
 import { section } from '../../diag/panel.js';
 
 const { station: STATION } = ROLE;
-const FIRM = 2, UP = [0, 1, 0];
+const FIRM = 2, UP = [0, 1, 0], DOWN = [0, -1, 0];
 // Pair 4, the rearmost, lets go last before a launch (Hale and Paletta 2021).
 const REAR = new Set([3, 4]);
 
@@ -66,10 +67,26 @@ export class Perch {
     if (what === 'start') { if (this.active) this._launched(); return; }
     if (what !== 'land' || !this.on || j.guide !== this.swim.guide) return;
     const last = this.swim.last;
+    if (L.knobs.go && last?.goPerch) return;
     if (last?.kind !== 'top' || !j.last.landed || last.failed) return;
     const d = L.desire;
-    if (d && Math.hypot(d.point[0] - last.target[0], d.point[1] - last.target[1], d.point[2] - last.target[2]) < 0.15 && !(last.off > 0.15)) L._finish(true, null);
+    if (d && !(L.knobs.go && d.goPerch) && Math.hypot(d.point[0] - last.target[0], d.point[1] - last.target[1], d.point[2] - last.target[2]) < 0.15 && !(last.off > 0.15)) L._finish(true, null);
     this._begin(last.target);
+  }
+
+  arriveAt(target, c, radius) {
+    const S = this.swim, k = S.knobs;
+    if (!this.on || this.loco.flipped || this.state === 'leave' || this.jet.phase !== 'off' || target.kind !== 'top') return false;
+    const p = target.p, n = target.n;
+    const dx = c[0] - p[0], dy = c[1] - p[1], dz = c[2] - p[2], above = dx * n[0] + dy * n[1] + dz * n[2];
+    if (above < -k.missDrop || Math.hypot(dx - above * n[0], dy - above * n[1], dz - above * n[2]) > radius) return false;
+    // The support normal belongs at the surface, above a belly probe that can lie inside thin rock.
+    const down = rayHit(S.dist, c, DOWN, k.touchH + 0.01, 0.01, this._g);
+    if (!Number.isFinite(down) || this._g[1] <= this.loco.knobs.floorCos || !(S.surface(c[0], c[1] - down, c[2]) <= 0.01)) return false;
+    const gap = above - down * n[1];
+    if (Math.abs(gap) > k.missDrop) return false;
+    if (!this.active) this._begin(p);
+    return true;
   }
 
   _begin(spot) {

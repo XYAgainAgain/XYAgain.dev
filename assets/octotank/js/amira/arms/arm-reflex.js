@@ -157,13 +157,15 @@ export class ArmReflexes {
   }
 
   /* What keeps this arm through a noxious touch: the squeeze test's lead, a running squeeze, a climb (pull while she hangs;
-     on the floor it is a crawl's stroke), or a tier over the reflex (a jet, bound arms). A grip is let go, never outranked. */
+     on the floor it is a crawl's stroke), or a tier over the reflex (a jet, bound arms). A grip is let go, never outranked,
+     and so is a held goal whose request asks to flinch (the brain coordinator's handling). */
   _keeper(a) {
     const A = this.arms, g = A.arms[a].goal, owner = A.owner[a];
     if (A.lead) return 'lead';
     const sm = g?.loco?.strokeMode?.[a];
     if (sm && this.knobs.keepModes?.includes(sm.name) && (sm.name === 'pull' ? sm.steep : sm.active !== false)) return sm.name;
-    return claimWins(owner, 'reflex') || (owner === 'held' && A.episodes[a]?.h) ? null : owner;
+    const handling = owner === 'held' && (A.episodes[a]?.h || !!g?.request?.flinch);
+    return claimWins(owner, 'reflex') || handling ? null : owner;
   }
 
   /* A plain reach or hold to come back to; locomotion's feet, fetches, and the rest are let go instead, and so is a
@@ -172,7 +174,7 @@ export class ArmReflexes {
     if ((g.kind !== 'reach' && g.kind !== 'hold') || g.loco || !g.target || g.keepOut) return null;
     const A = this.arms, w = A.blocked?.watch[a], side = w?.phase === 1 && w.goal === g;
     // Mid side-step the blocked tell has moved the target and stretched the hold; the reach was going where it began.
-    return { toy: A.track[a], target: (side ? w.orig : g.target).slice(0, 3), face: g.face ? g.face.slice(0, 3) : null, tip: !!g.tip, hold: side ? w.hold0 : g.hold, cFix: g.cFix ?? null, owner: A.owner[a], t: A.time };
+    return { toy: A.track[a], target: (side ? w.orig : g.target).slice(0, 3), face: g.face ? g.face.slice(0, 3) : null, tip: !!g.tip, hold: side ? w.hold0 : g.hold, cFix: g.cFix ?? null, owner: A.owner[a], request: g.request ?? null, t: A.time };
   }
 
   _recoil(a, touch, duration) {
@@ -273,6 +275,7 @@ export class ArmReflexes {
     const g = arm.goal;
     // A tracked toy's target is kept out every tick in _toyTarget; a point reach's once, here.
     if (e?.body) { g.keepOut = { entry: e, margin: k.keepOut }; if (st.toy) A._toyTarget(a, st.toy, g.target); else this.keepOut(a, g.target); }
+    if (st.request) g.request = st.request;
     A.owner[a] = st.owner === 'held' || st.owner === 'reflex' ? 'idle' : st.owner;
     this.counts.resumes++;
     A.records.note(a, 'resume', st.toy ?? 'point');

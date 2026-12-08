@@ -758,6 +758,8 @@ export const EYE_KNOBS = {
   saccadeMax: 3.2,
   saccadeCone: 0.45,      // rad an idle glance strays from the eye's rest aim
   favor: 0.6,             // rad: how much farther she will turn her left eye than her right before switching
+  noticeOpen: 0.5,        // how much wider her pupils open on a new thing the brain looks at; 0 for none
+  noticeFade: 2,          // s for that notice to fall to 1/e
 };
 
 /* The pupil as a band across the eye: column j's top and bottom points (x, y in eye radii), from a W at open 0 to

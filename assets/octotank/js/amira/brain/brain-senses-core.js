@@ -26,6 +26,9 @@ export class TasteReader {
     this.seq = out.fresh[out.fresh.length - 1].seq;
     return out;
   }
+
+  /* Everything logged so far marked read, unread: a pause's touches are never news. */
+  skip(log, generation) { const g = this.gaps; this.read(log, generation); this.gaps = g; }
 }
 
 /* One bout per thing however many suckers and arms touch it: a fresh touch opens it, contact keeps it, and boutGap

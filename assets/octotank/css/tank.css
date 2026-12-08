@@ -52,6 +52,16 @@ html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); ov
 #panel-keys dd { display: flex; flex-wrap: wrap; gap: 1px 10px; margin: 0; }
 #panel.collapsed { inline-size: auto; }
 #panel.collapsed > :not(.panel-head, #panel-keys) { display: none; }
+.brain-dl { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 2px 8px; margin: 2px 0 4px; font-size: 0.82rem; line-height: 1.4; }
+.brain-dl dt { color: var(--ink); }
+.brain-dl dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.brain-meters { display: grid; grid-template-columns: 6rem minmax(0, 1fr) 2.6rem; align-items: center; gap: 3px 8px; margin: 2px 0 4px; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.brain-meter-name { color: var(--ink); }
+.brain-bar { block-size: 0.55rem; border-radius: 999px; background: oklch(85% 0.04 260 / 0.14); border: 1px solid var(--glass-edge); overflow: hidden; }
+.brain-fill { display: block; block-size: 100%; background: var(--accent); border-radius: inherit; }
+.brain-fill[data-low="1"] { background: oklch(78% 0.14 75); }
+.brain-meter-val { text-align: end; }
+.brain-lines { margin: 2px 0 4px; font: var(--mono); font-size: 0.8rem; color: var(--ink-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (width <= 600px) {
   #panel { max-block-size: 40dvh; font-size: 0.8rem; inset-inline-start: 6px; inset-block-start: 6px; inline-size: calc(100vw - 12px); }

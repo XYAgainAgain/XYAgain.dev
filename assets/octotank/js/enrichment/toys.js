@@ -35,6 +35,12 @@ function makeToy(phys, kind, size, pos, rot, material) {
   return toy;
 }
 
+// The brain's stable name for each toy, by build order, and its kind by shape and material.
+function nameToys(toys) {
+  toys.forEach((t, i) => { t.thing = `toy:${i}`; t.thingKind = `${t.kind}-${t.water.material}`; });
+  return toys;
+}
+
 /* Twelve toys of four shapes and seeded materials, placed on both sides of the panel. `keepOut` is a list of
    [x, y, z, radius] spheres a toy must not start inside (the rocks, the mantle). */
 export function buildToys(phys, seed, count = 12, { keepOut = [], panelX = LAYOUT_KNOBS.panelX, panelT = LAYOUT_KNOBS.panelT, floaters = WATER_KNOBS.floaters } = {}) {
@@ -57,7 +63,7 @@ export function buildToys(phys, seed, count = 12, { keepOut = [], panelX = LAYOU
     rng.next();
     toys.push(makeToy(phys, kind, size, [x, y, z], axisAngle(rng.next(), rng.next(), rng.next(), rng.range(0, 6.28)), material));
   }
-  return toys;
+  return nameToys(toys);
 }
 
 const boundR = (kind, s) => (kind === 'sphere' ? s[0] : kind === 'box' ? Math.hypot(s[0], s[1], s[2]) : kind === 'capsule' ? s[0] + s[1] : Math.hypot(s[0], s[1]));
@@ -87,5 +93,5 @@ export function buildToysOn(phys, seed, count = 12, { field, band, den, keepOut 
     placed.push([...p, r]);
     toys.push(makeToy(phys, kind, size, p, axisAngle(rng.next(), rng.next(), rng.next(), rng.range(0, 6.28)), materials[i]));
   }
-  return toys;
+  return nameToys(toys);
 }
