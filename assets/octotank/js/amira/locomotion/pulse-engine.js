@@ -21,11 +21,14 @@ export class PulseEngine {
     this._extra = 0; this._vEnd = null; this._tEnd = 0; this.brakeAt = Infinity; this._braked = 0;
     // A swim's crew (loco-reach.js): its smoothed push, its push over the coast, and the squeezes' share of the work.
     this.armPlan = 0; this._armDv = 0; this._sqE = 0; this._armE = 0; this.paid = 1;
-    this._dragPlan = (s) => this._dragAt(s) + this._extra - this.armPlan;
+    this._dragPlan = (s) => this._dragAt(s) + this._extra - this.armPlan + (this.lift ? this.lift.gAlong : 0);
     this._plan = (ck) => this._planSqueeze(ck);
+    this._planW = (ck) => this._planStroke(ck);
     this._breathWas = null; this._depthGain = 1;
     // An assist's shortfall (m/s) and the speed its squeezes' peak stays under, set by the crawl each tick.
     this.need = 0; this.capV = Infinity; this._ease = 0;
+    // Jet._liftIn's, set each tick of a lifting swim; null otherwise.
+    this.lift = null; this.liftA = 0; this.webA = 0; this._push = [0, 0, 0]; this._gShare = 0; this.gA = 0; this._dir = null; this._gate = 0;
   }
 
   /* A fresh breath hold, taken only if the mantle's is free; true while this engine has it. */
@@ -80,11 +83,16 @@ export class PulseEngine {
   squeeze(dt, t, v, vWant, dir, gate, crew = null) {
     const k = this.k, along = v[0] * dir[0] + v[1] * dir[1] + v[2] * dir[2];
     this.t = t;
-    this._pv = vWant; this._pa = along;
+    this._pv = vWant; this._pa = along; this._dir = dir; this._gate = gate;
     if (this.clock.squeezing) { this._vEnd = along; this._tEnd = t; this._braked = 0; this._armDv = 0; }
-    const a = Math.min(k.pulseAccelMax, this.clock.tick(dt, this._plan) / dt) * gate;
+    // Her weight's share of the squeeze doesn't wait for her to turn.
+    const base = Math.min(k.pulseAccelMax, this.clock.tick(dt, this._plan, this._planW) / dt), gs = this._gShare;
+    const a = base * (gate + (1 - gate) * gs);
+    this.gA = base * gs;
     const cap = this.kind === 'jet' ? k.vJetMax : this.kind === 'assist' ? this.capV : Infinity;
     const out = Number.isFinite(cap) ? Math.min(a, Math.max(0, (cap - along) / dt + this._dragAt(Math.max(0, along)))) : a;
+    // Ungated, like the weight share above.
+    this.liftA = Math.min(k.pulseAccelMax, this.clock.outY / dt); this.webA = Math.min(k.pulseAccelMax, this.clock.outW / dt);
     if (crew) {
       // Over about a second, a few pulses: the squeezes' push against the crew's, for the breath and the coast reading.
       const f = 1 - Math.exp(-dt);
@@ -102,16 +110,41 @@ export class PulseEngine {
     // flare took (_braked) is not that.
     if (this._vEnd !== null && coast > 0.1) {
       let seen = (this._vEnd - this._pa - this._braked) / coast - this._dragAt(Math.max(0, (this._vEnd + this._pa) / 2));
-      // The speed the crew's strokes gave her over the coast hid that much drag.
+      // The speed the crew's strokes gave her over the coast hid that much drag, and her weight along the course isn't drag.
       if (this._armDv) seen += this._armDv / coast;
+      if (this.lift) seen -= this.lift.gAlong;
       this._extra += (clamp(seen, 0, k.pulseExtraMax) - this._extra) * 0.5;
     }
-    ck.hz = pulseRate(meff * this._dragPlan(this._pv), vol, k);
+    const L = this.lift, M = this.mantle.knobs.mass, web = L ? clamp(L.web, 0, 1) : 0, g = L && L.g > 0 ? L.g : 0;
+    ck.hz = pulseRate(g ? Math.hypot(Math.max(0, meff * this._dragPlan(this._pv)), M * g * (1 - web)) : meff * this._dragPlan(this._pv), vol, k);
     let dv = pulseImpulse(this._pa, this._pv, this._dragPlan, 1 / ck.hz, k.pulseShare, this.kind === 'jet' ? k.vJetMax : this.kind === 'assist' ? this.capV : Infinity);
     if (this.kind === 'assist' && !(this.need > 0)) dv = 0;
-    ck.depth = strokeDepth(meff * dv, 1 / ck.hz, vol, k);
+    const dvY = g ? pulseImpulse(L.vy, L.vyT, () => g, 1 / ck.hz, k.pulseShare) : 0;
+    ck.dvY = dvY * (1 - web);
+    this._gShare = L && dv > 0 ? clamp((L.gAlong / ck.hz) / dv, 0, 1) : 0;
+    if (L) { copy(L.n, ck.nY); copy(this._dir, ck.dG); }
+    ck.depth = strokeDepth(g ? Math.hypot(meff * dv, M * ck.dvY) : meff * dv, 1 / ck.hz, vol, k);
     return dv;
   }
+
+  // As an arm stroke begins: the web's share of a cycle's lift, from her sink then.
+  _planStroke(ck) {
+    const L = this.lift, g = L && L.g > 0 ? L.g : 0;
+    if (L) copy(L.n, ck.nW);
+    return g ? pulseImpulse(L.vy, L.vyT, () => g, 1 / ck.hz, this.k.pulseShare) * clamp(L.web, 0, 1) : 0;
+  }
+
+  /* Unit, along course d, tipped by the squeeze's weight shares on the course and normal it was planned on. */
+  pushDir(d) {
+    const ck = this.clock, o = this._push, Y = ck.nY, G = ck.dG, y = ck.dvY, g = ck.dv * this._gShare, f = ck.dv - g;
+    const x = f * d[0] + g * G[0] + y * Y[0], yy = f * d[1] + g * G[1] + y * Y[1], z = f * d[2] + g * G[2] + y * Y[2], l = Math.hypot(x, yy, z);
+    if (!(l > 1e-9)) { o[0] = d[0]; o[1] = d[1]; o[2] = d[2]; return o; }
+    o[0] = x / l; o[1] = yy / l; o[2] = z / l;
+    return o;
+  }
+
+  /* Δv along the course the squeeze in flight has still to give her travel. */
+  travelLeft() { const ck = this.clock; return ck.dv * (1 - this._gShare) * ck._win(ck.phase, 1) * this._gate; }
 
   /* The peak her squeezes aim for at wanted speed vw: past it she has outrun what she wants (tighter room, the approach). */
   squeezeTop(vw) {
@@ -120,12 +153,12 @@ export class PulseEngine {
   }
 
   /* Into T: the posture drag on her rigid travel (velocity v, speed s), less the mantle's linear damping, which Jolt takes from every
-     particle. Past brakeAt she flares to brake, and the damping (the parachute's stand-in, as in the glide) stays on. */
-  waterDrag(T, dt, v, s) {
+     particle. Once her speed along the course (sa) passes brakeAt she flares to brake, and the damping (the parachute's stand-in, as in the glide) stays on. */
+  waterDrag(T, dt, v, s, sa = s) {
     const n = this.mantle.shell.count, top = this.brakeAt;
     if (!(s > 1e-5)) return;
-    const brake = Number.isFinite(top) ? smoothstep(top, top * 1.25, s) : 0;
-    this._braked += brake * dampBack(this.mantle.knobs.damping, dt) * s * dt;
+    const brake = Number.isFinite(top) ? smoothstep(top, top * 1.25, sa) : 0;
+    this._braked += brake * dampBack(this.mantle.knobs.damping, dt) * sa * dt;
     // The drag takes at most her speed in one step, so a light body under a big outline never reverses.
     const f = dampBack(this.mantle.knobs.damping, dt) * (1 - brake) - Math.min(this._dragAt(s), s / dt) / s, x = v[0] * f, y = v[1] * f, z = v[2] * f;
     for (let i = 0; i < n; i++) { T[i * 3] += x; T[i * 3 + 1] += y; T[i * 3 + 2] += z; }
@@ -182,3 +215,5 @@ export class PulseEngine {
     this.hold = null;
   }
 }
+
+const copy = (a, o) => { o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; };

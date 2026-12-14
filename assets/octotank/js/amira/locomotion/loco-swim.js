@@ -2,6 +2,7 @@ import { SWIM_KNOBS, LB_STEP, sandSegmentMin, buildGrid, route, routeFast, gridF
 import { PARA_KNOBS, LAND_KNOBS, landAim } from './loco-para-core.js';
 import { TRAVEL_KNOBS, priceTrip, reachable, lerp, clamp } from './loco-travel-core.js';
 import { rayHit } from './loco-jet-core.js';
+import { HOVER_KNOBS, holdSpeed } from './loco-hover-core.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 import { TANK } from '../../config.js';
 import { section } from '../../diag/panel.js';
@@ -39,7 +40,7 @@ export class Swim {
   constructor(loco, jet, { seed = 1 } = {}) {
     this.loco = loco;
     this.jet = jet;
-    this.knobs = { ...SWIM_KNOBS, ...SWIM_FLOW_KNOBS, ...LAND_KNOBS };
+    this.knobs = { ...SWIM_KNOBS, ...SWIM_FLOW_KNOBS, ...LAND_KNOBS, ...HOVER_KNOBS };
     this.para = { ...PARA_KNOBS };
     // A separate stream for perch picks: nothing draws from it while swims are off.
     this.rng = createRng(deriveSeed(seed, 6653));
@@ -53,6 +54,7 @@ export class Swim {
     this.pieces = null;       // the layout's pieces, when the page hands them over, to name the perches
     this.view = null;
     this.say = null;          // the page's status line, when it hands it over
+    this.stats = { holds: 0, holdT: 0, letGos: 0 };
     this._c = [0, 0, 0]; this._sp = [0, 0, 0]; this._up = [0, 0, 0]; this._b3 = [1, 0, 0]; this._clr = {}; this._aimK = {};
     const self = this, k = this.knobs, pk = this.para;
     this.guide = {
@@ -61,9 +63,11 @@ export class Swim {
       knobs: k,
       course: (c, out) => this._course(c, out),
       cut: (c, v) => this._cut(c, v),
-      slow: (c) => this._slow(c),
+      slow: (c) => (this.trip?.hold ? holdSpeed(dist3(c, this.trip.hold.p), k) : this._slow(c)),
       room: (c) => this._room(c),
       pull: (out, c, v, d, dt) => this._pull(out, c, v, d, dt),
+      liftAim: () => this._liftAim(),
+      wakeDir: () => (this.trip?.hold ? this.trip.face : null),
       pose: (d, out) => this._pose(d, out),
       aim: (a, arm, out) => this._aim(arm, out),
       touchdown: (near) => this._touchdown(near),
@@ -74,11 +78,12 @@ export class Swim {
       get upright() { return k.upright; },
       get ramp() { return k.ramp; },
       get landNear() { return true; },
-      get landMax() { return self.trip?.failed ? k.cancelT : k.landMax; },
+      get holding() { return !!self.trip?.hold; },
+      get landMax() { const T = self.trip; return T?.failed ? k.cancelT : T?.letGo ? Math.max(k.landMax, T.dropT) : k.landMax; },
       get paraSpeed() { return pk.paraSpeed; },
       get down() { return pk.paraDown; },
-      // Down on a top, the arms sealed on it become her feet.
-      get plant() { return self._landing() && !!self._touched; },
+      // Down on a top, or let go from a hold, the arms sealed where she lands become her feet.
+      get plant() { return (self._landing() && !!self._touched) || !!self.trip?.letGo; },
       // Onto a top she turns belly-down as she sinks; onto a face she meets it belly-first, as she arrived.
       get right() { return self.trip?.target.kind === 'face' && !self.trip.failed ? 0 : pk.right; },
       get supported() { return !!self.loco.pushMode?.supported; },
@@ -255,16 +260,16 @@ export class Swim {
     };
   }
 
-  /* Flies plan { target, route } as a swim at `speed` m/s for desire d (or none). Returns true, or why not; a launch the
-     perch defers and that is then refused goes to refused(why) instead. */
-  start(plan, { speed = null, reason = 'swim', d = null, refused = null, offPerch = false } = {}) {
+  /* Flies plan { target, route } as a swim at `speed` m/s for desire d (or none); `station` holds her at the target.
+     Returns true, or why not; a launch the perch defers and that is then refused goes to refused(why) instead. */
+  start(plan, { speed = null, reason = 'swim', d = null, refused = null, offPerch = false, station = null } = {}) {
     const ready = this.ready(offPerch);
     if (ready !== true) return ready;
     if (!plan?.route || !plan.target) return 'no route';
     // Perched, she lets go of her anchors before she sets off, and the perch launches this once she has.
     const later = () => {
       if (d && this.loco.desire !== d) return;
-      const r = this.start(plan, { speed, reason, d, offPerch: true });
+      const r = this.start(plan, { speed, reason, d, offPerch: true, station });
       if (r !== true) refused?.(r);
     };
     if (this.loco.perchMode?.defer(later)) return true;
@@ -274,7 +279,7 @@ export class Swim {
     // even on its deferred launch.
     const holds = P?.on && !this.loco.perching && !offPerch ? P.prepare() : null;
     this._touched = false;
-    this.trip = { target, points: R.points, idx: 1, off: [0, 0, 0], d, speed: v, maxT: this._expectT(R.points, v) * k.slack + k.launchT, replans: 0, ticks: 0, dir: [0, 0, 0], bear: null };
+    this.trip = { target, points: R.points, idx: 1, off: [0, 0, 0], d, speed: v, maxT: this._expectT(R.points, v) * k.slack + k.launchT + (station ? this._holdT() : 0), replans: 0, ticks: 0, dir: station?.dir ? [...station.dir] : [0, 0, 0], bear: null, station, hold: null, face: [0, 0, 0] };
     const r = this.jet.start({ guide: this.guide, kind: 'swim', speed: v, urgency: 0, reason, stopAtWalls: false });
     if (r !== true) { this.trip = was; return r; }
     // The thrust axis's angle off her crown's plane as she sets off upright, so a level body aim keeps her belly-down.
@@ -306,7 +311,7 @@ export class Swim {
         const d = L.want(p, { urgency, source });
         if (!d) return false;
         L.reachMode?.rerouted();
-        Object.assign(T, { target, points: r.points, idx: 1, d, replans: 0, maxT: jet.t + this._expectT(r.points, T.speed) * this.knobs.slack + this.knobs.launchT });
+        Object.assign(T, { target, points: r.points, idx: 1, d, replans: 0, maxT: jet.t + this._expectT(r.points, T.speed) * this.knobs.slack + this.knobs.launchT, station: null, hold: null });
         L.pushMode?.end('redirect');
         this.last = { ...this.last, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(r.length), minClear: r3(r.minClear), replans: 0 };
         this._drawRoute();
@@ -375,6 +380,14 @@ export class Swim {
   _course(c, out) {
     const T = this.trip;
     if (!T) return NaN;
+    if (T.hold) {
+      // On the spot the last course stands: a squeeze never pushes along a vanishing line.
+      const H = T.hold, dx = H.p[0] - c[0], dy = H.p[1] - c[1], dz = H.p[2] - c[2], l = Math.hypot(dx, dy, dz);
+      if (l > 1e-3) { T.dir[0] = dx / l; T.dir[1] = dy / l; T.dir[2] = dz / l; }
+      T.off[0] = 0; T.off[1] = 0; T.off[2] = 0;
+      out[0] = T.dir[0]; out[1] = T.dir[1]; out[2] = T.dir[2];
+      return l;
+    }
     T.idx = nextWaypoint(T.points, T.idx, c, this.knobs.wpR);
     const w = pursuit(T.points, T.idx, c, this.knobs.look, this._w ??= [0, 0, 0], T.off), dx = w[0] - c[0], dy = w[1] - c[1], dz = w[2] - c[2], l = Math.hypot(dx, dy, dz);
     if (l > 1e-6) { T.dir[0] = dx / l; T.dir[1] = dy / l; T.dir[2] = dz / l; }
@@ -387,6 +400,8 @@ export class Swim {
     const T = this.trip, k = this.knobs;
     if (!T) return 'no trip';
     if (T.d && this.loco.desire !== T.d) return 'dropped';
+    if (T.hold) return this._holdTick(T);
+    if (T.station?.end) return 'let go';
     // Every sixth tick her line to the next waypoint, the approach included, keeps blockR off the rock (or her clearance
     // if less), and again on the tick she commits to the coast, so a knock off the last leg can't coast her into a ledge.
     const checked = T.ticks++ % 6 === 0;
@@ -394,8 +409,11 @@ export class Swim {
     const P = T.points, last = P.length - 1;
     if (T.idx === last) {
       const w = P[last], left = Math.hypot(w[0] - c[0], w[1] - c[1], w[2] - c[2]);
-      const along = left > 1e-6 ? (v[0] * (w[0] - c[0]) + v[1] * (w[1] - c[1]) + v[2] * (w[2] - c[2])) / left : 0;
-      if (left - k.cutSlack <= Math.max(0, along) / Math.max(1e-3, this.loco.mantle.knobs.damping)) {
+      if (T.station) { if (left <= k.holdSlow) this._hold(T.target.p, { look: T.station.look, why: T.station.why }); return null; }
+      const along = left > 1e-6 ? (v[0] * (w[0] - c[0]) + v[1] * (w[1] - c[1]) + v[2] * (w[2] - c[2])) / left : 0, E = this.jet.engine;
+      // A lifting swim's squeeze finishes its travel into the glide, so she coasts that much farther.
+      const ahead = E.lift ? Math.max(0, along) + E.travelLeft() : Math.max(0, along);
+      if (left - k.cutSlack <= ahead / Math.max(1e-3, this.loco.mantle.knobs.damping)) {
         if (checked) return 'coast';
         const P0 = T.points, why = this._recheck(c);
         return why ?? (T.points === P0 ? 'coast' : null);
@@ -422,6 +440,11 @@ export class Swim {
 
   _pose(d, out) {
     const T = this.trip, f = Math.hypot(d[0], d[2]);
+    if (T?.hold) {
+      const L = T.hold.look, c = this.jet.c, fx = L ? L[0] - c[0] : T.face[0], fz = L ? L[2] - c[2] : T.face[2], l = Math.hypot(fx, fz);
+      if (l > 1e-6) { T.face[0] = fx / l; T.face[1] = 0; T.face[2] = fz / l; }
+      return levelPose(T.face, this.knobs.pitchMax, out, null, 0.25, T.tilt ?? 0);
+    }
     if (T && f >= 0.25) { T.bear ??= [0, 0]; T.bear[0] = d[0] / f; T.bear[1] = d[2] / f; }
     return levelPose(d, this.knobs.pitchMax, out, T?.bear ?? null, 0.25, T?.tilt ?? 0);
   }
@@ -439,9 +462,83 @@ export class Swim {
       return out;
     }
     const along = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
-    T.push = clamp((T.push ?? 0) + ((T.speed * this._slow(c) - along) - (T.push ?? 0) / k.pushT) * dt, 0, k.accelMax / 2 / Math.max(1e-6, k.pushK));
+    T.push = clamp((T.push ?? 0) + ((T.speed * this.guide.slow(c) - along) - (T.push ?? 0) / k.pushT) * dt, 0, k.accelMax / 2 / Math.max(1e-6, k.pushK));
     for (let i = 0; i < 3; i++) out[i] = -k.trackK * T.off[i] + k.pushK * T.push * d[i];
     return out;
+  }
+
+  // m/s up, as the track spring over the side damping closes her offset.
+  _liftAim() {
+    const T = this.trip, k = this.knobs, g = k.trackK / Math.max(1e-3, k.sideKv);
+    if (T?.hold) return g * (T.hold.p[1] - this.jet.c[1]);
+    return T ? -g * T.off[1] : 0;
+  }
+
+  get holding() { return !!this.trip?.hold && this.jet.phase === 'thrust'; }
+
+  _holdT() { const k = this.knobs; return k.hoverBudget / Math.max(1e-3, k.hoverCost) + 1; }
+
+  /* `then` at its end: 'resume' the route, or 'let go' into the parachute. */
+  _hold(p, { look = null, then = 'let go', why = 'hover' } = {}) {
+    const T = this.trip;
+    T.hold = { p: [p[0], p[1], p[2]], look: look ? [look[0], look[1], look[2]] : null, then, why, t: 0, spent: 0, end: null };
+    if (!(Math.hypot(T.face[0], T.face[2]) > 0.5)) { const f = Math.hypot(T.dir[0], T.dir[2]); T.face[0] = f > 1e-6 ? T.dir[0] / f : 1; T.face[1] = 0; T.face[2] = f > 1e-6 ? T.dir[2] / f : 0; }
+    this.stats.holds++;
+    if (this.last) this.last.holds = (this.last.holds ?? 0) + 1;
+  }
+
+  /* Returns why thrust ends, or null. */
+  _holdTick(T) {
+    const H = T.hold, k = this.knobs, dt = this.loco._dt > 0 ? this.loco._dt : 1 / 60;
+    H.t += dt; H.spent += k.hoverCost * dt; this.stats.holdT += dt;
+    this.jet.debt.owe(k.hoverCost * dt);
+    const end = H.end ?? (H.spent >= k.hoverBudget ? 'winded' : null);
+    if (!end) return null;
+    if (H.then === 'resume' && end !== 'let go') { T.hold = null; T.maxT = this.jet.t + this._expectT(T.points.slice(T.idx - 1), T.speed) * k.slack + k.launchT; return null; }
+    return 'let go';
+  }
+
+  /* Hold where she is on the swim under way, then carry on; true, or why not. */
+  pause({ look = null, why = 'pause' } = {}) {
+    const T = this.trip, J = this.jet, k = this.knobs;
+    if (!this.on || !k.hover) return 'hovers off';
+    if (!T || T.failed || T.hold || T.station || J.phase !== 'thrust' || J.guide !== this.guide) return 'not swimming';
+    const c = J.c;
+    if (!(this.space(c[0], c[1], c[2]) >= this.clearances().clear)) return 'no room';
+    this._hold(c, { look, then: 'resume', why });
+    T.maxT = Math.max(T.maxT, J.t + this._holdT() + k.launchT);
+    return true;
+  }
+
+  /* 'let go' drops her into the parachute; any other `why` ends the hold as its `then` says. On the way to a station, any
+     `why` lets go where she is. */
+  release(why = 'done') {
+    const T = this.trip;
+    if (T?.hold) T.hold.end = why;
+    else if (T?.station && this.jet.phase === 'thrust') T.station.end = why;
+    else return false;
+    return true;
+  }
+
+  /* Hold station at p until released or winded, then let go into the parachute; true once she sets off, or why not. */
+  hover(p, { look = null, why = 'hover', d = null, speed = null, tag = null } = {}) {
+    if (!this.on || !this.knobs.hover) return 'hovers off';
+    if (!this.ensure()) return 'no world';
+    if (!p || ![0, 1, 2].every((i) => Number.isFinite(+p[i]))) return 'no spot';
+    const q = [+p[0], +p[1], +p[2]], c = massCentroid(this.loco.mantle, this._c);
+    if (!(this.space(q[0], q[1], q[2]) >= this.clearances().clear)) return 'no room there';
+    const r = this.route(c, q, null, true);
+    if (!r) return 'no route';
+    const target = { kind: 'station', p: q, n: [0, 1, 0], a: q };
+    return this.start({ target, route: r }, { speed: speed ?? this.knobs.speedCalm, reason: why, d, station: { look, why, tag, dir: this._stationDir(c, q, look) } });
+  }
+
+  /* Unit from c toward q; on the spot, level toward `look`, else her heading. */
+  _stationDir(c, q, look) {
+    const dx = q[0] - c[0], dy = q[1] - c[1], dz = q[2] - c[2], l = Math.hypot(dx, dy, dz);
+    if (l > 1e-3) return [dx / l, dy / l, dz / l];
+    const fx = look ? look[0] - c[0] : 0, fz = look ? look[2] - c[2] : 0, f = Math.hypot(fx, fz), yaw = this.loco.pose.yaw;
+    return f > 1e-6 ? [fx / f, 0, fz / f] : [Math.cos(yaw), 0, Math.sin(yaw)];
   }
 
   /* Seconds to swim route pts at v m/s, slowed where it runs tight, sampled every 2 cm. */
@@ -479,8 +576,8 @@ export class Swim {
   _aim(arm, out) {
     const T = this._live(), c = this.jet.c, pk = this.para, o = this._aimK;
     if (!T) { out[0] = 0; out[1] = -1; out[2] = 0; return out; }
-    o.down = pk.paraDown; o.reachR = pk.reachR; o.share = T.failed ? 0 : pk.reachShare; o.cos0 = pk.reachCos0; o.cos1 = pk.reachCos1;
-    if (T.failed) { perchAim(arm.frame.p, arm.frame.d, c, UP, Infinity, this._b3, o, out); return out; }
+    o.down = pk.paraDown; o.reachR = pk.reachR; o.share = T.failed || T.letGo ? 0 : pk.reachShare; o.cos0 = pk.reachCos0; o.cos1 = pk.reachCos1;
+    if (T.failed || T.letGo) { perchAim(arm.frame.p, arm.frame.d, c, UP, Infinity, this._b3, o, out); return out; }
     const p = T.target.p, n = T.target.n, b = this._b3;
     const rx = p[0] - c[0], ry = p[1] - c[1], rz = p[2] - c[2], rn = rx * n[0] + ry * n[1] + rz * n[2];
     const tx = rx - rn * n[0], ty = ry - rn * n[1], tz = rz - rn * n[2], left = Math.hypot(tx, ty, tz);
@@ -494,6 +591,7 @@ export class Swim {
   _touchdown(near) {
     const T = this._live();
     if (!T || T.failed) return near;
+    if (T.letGo) return near;
     if (T.target.kind === 'face') return this._faceCount(T.target.n, this.knobs.faceHolds) >= this.knobs.faceHolds;
     if (!this._landing()) return near;
     const k = this.knobs, c = this.jet.c, p = T.target.p, n = T.target.n;
@@ -517,6 +615,9 @@ export class Swim {
   /* The glide's push toward a landing with rock under her (landAim), or null. */
   _drift(c, v, out) {
     this._live();
+    const T0 = this.trip;
+    // Let go, her spread arms brake her sink to the parachute's.
+    if (T0?.letGo && !T0.failed) { landAim(c, v, T0.drop, UP, this.loco.mantle.knobs.damping, this._dropK ??= { ...this.knobs, sinkMax: this.para.sinkV }, out); return out; }
     if (!this._landing()) return null;
     const T = this.trip;
     landAim(c, v, T.target.p, T.target.n, this.loco.mantle.knobs.damping, this.knobs, out);
@@ -553,7 +654,9 @@ export class Swim {
     if (what === 'thrust') { const A = this.loco.arms, P = this.loco.pushMode; for (let a = 0; a < j.owned.length; a++) if (j.owned[a] && A.anchorCount?.[a] > 0 && !P?.holding(a)) A.releaseSeals?.(a); }
     if (what === 'end') {
       if (this.last) this.last.cut = j.last.ended;
-      if (j.last.ended !== 'coast') T.failed = j.last.ended;
+      // A hold she lets go of, or one that runs out of breath or time, ends in the parachute, not a failed trip.
+      if (j.last.ended === 'let go' || (T.hold && (j.last.ended === 'spent' || j.last.ended === 'time'))) this._letGo(T, j.c);
+      else if (j.last.ended !== 'coast') T.failed = j.last.ended;
     }
     if (what !== 'land') return;
     const L = this.loco, c = j.c, p = T.target.p, n = T.target.n;
@@ -563,7 +666,7 @@ export class Swim {
     let held = 0;
     // Down on a face, the arms sealed there become stations, so the climb takes her from where she landed.
     if (T.target.kind === 'face' && j.last.landed && !T.failed && L.canPlant) for (const [a, o] of this._faceHolds(n)) if (L.plantStation(a, o)) held++;
-    if (this.last) Object.assign(this.last, { landed: !!j.last.landed, failed: T.failed ?? null, off: r3(Math.hypot(rx - rn * n[0], ry - rn * n[1], rz - rn * n[2])), above: r3(rn), up: r3(L.mantle.up(this._up)[1]), held, glideT: j.last.glideT });
+    if (this.last) Object.assign(this.last, { ...(T.letGo ? { letGo: true } : {}), landed: !!j.last.landed, failed: T.failed ?? null, off: r3(Math.hypot(rx - rn * n[0], ry - rn * n[1], rz - rn * n[2])), above: r3(rn), up: r3(L.mantle.up(this._up)[1]), held, glideT: j.last.glideT });
     if (L.knobs.go && T.d?.goPerch === T.target) {
       this.last.goPerch = true;
       if (L.goMode.trip?.d === T.d) {
@@ -572,6 +675,22 @@ export class Swim {
       }
     }
     this.trip = null;
+  }
+
+  _letGo(T, c) {
+    const below = this._below(c);
+    T.letGo = true; T.hold = null;
+    T.drop = [c[0], below, c[2]];
+    T.dropT = Math.max(0, c[1] - below - this.para.restH) / Math.max(1e-3, this.para.sinkV) + 2;
+    this.stats.letGos++;
+  }
+
+  // The first rock or sand straight under c.
+  _below(c) {
+    const t = this.loco.arms.phys?.terrain, sand = t?.field?.sample ? t.field.sample(c[0], c[2]) : 0, n = this._sp;
+    let y = c[1];
+    for (let i = 0; i < 64 && y > sand; i++) { const r = this.surface(c[0], y, c[2], n); if (!(r > 0.005)) break; y -= r; }
+    return Math.max(sand, Math.min(y, c[1]));
   }
 
   /* The route's waypoints as small markers in the page's scene; no scene (the harness), nothing. */
@@ -608,6 +727,7 @@ export class Swim {
 }
 
 const r3 = (v) => +(+v).toFixed(3);
+const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const same = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 const optKey = (o) => `${o.clear},${o.tall},${o.pitch},${o.wide},${o.nearK},${o.snapR},${o.legTol}`;
 const gridCell = (g, p) => Math.floor((p[0] - g.lo[0]) / g.cell) + g.nx * (Math.floor((p[1] - g.lo[1]) / g.cell) + g.ny * Math.floor((p[2] - g.lo[2]) / g.cell));
@@ -641,6 +761,14 @@ export function installSwim(loco, jet, { seed = 1 } = {}) {
   loc.add({ type: 'range', name: 'Swim speed restless', values: [0.1, 0.15, 0.2, 0.25], get: () => k.speedRestless, set: (v) => { k.speedRestless = v; }, label: () => `Swim restless ${Math.round(k.speedRestless * 100)} cm/s` });
   loc.add({ type: 'range', name: 'Route clearance', values: [0.01, 0.02, 0.03, 0.04], get: () => k.margin, set: (v) => { k.margin = v; }, label: () => `Route clearance: girth + ${Math.round(k.margin * 100)} cm` });
   loc.add({ name: 'Touchdown', label: () => (k.land ? 'Touchdown: aimed over the rock, sink braked, feet planted' : 'Touchdown: as she nears the top'), run: () => { k.land = !k.land; } });
+  loc.add({ name: 'Hovering', label: () => (k.hover ? 'Hovering: she holds station, pauses, and looks from midwater' : 'Hovering: off'), run: () => { k.hover = !k.hover; } });
+  loc.add({ type: 'range', name: 'Hover length', values: [0.1, 0.25, 0.4], get: () => k.hoverBudget, set: (v) => { k.hoverBudget = v; }, label: () => `A hold lasts about ${Math.round(k.hoverBudget / k.hoverCost)} s (design)` });
+  loc.add({ name: 'Hover above her', label: () => (swim.holding ? 'Let go' : 'Hover above her'), run: () => {
+    if (swim.holding) return swim.release('let go');
+    const c = massCentroid(loco.mantle);
+    for (const up of [0.3, 0.22, 0.15]) { const r = swim.hover([c[0], c[1] + up, c[2]], { why: 'key' }); if (r === true) return true; }
+    return 'no room above her';
+  } });
   loc.add({ name: 'Show route', label: () => (k.show ? 'Route: shown' : 'Route: hidden'), run: () => { k.show = !k.show; swim._drawRoute(); } });
   return swim;
 }

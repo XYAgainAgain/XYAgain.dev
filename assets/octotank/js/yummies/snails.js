@@ -1,6 +1,10 @@
 import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import { TANK, LAYERS } from '../config.js';
-import { SnailsCore, SNAIL_KNOBS, snailQuat, primitiveRockDistance } from './snails-core.js';
+import {
+  SnailsCore, SNAIL_KNOBS, SNAIL_MOVE_KNOBS, SNAIL_STALK, SNAIL_NECK, SNAIL_SHELL_PIVOT,
+  snailQuat, primitiveRockDistance, snailMoveWeights, snailMoveState, stepSnailMove,
+} from './snails-core.js';
 import { SNAIL_MODEL } from '../../models/snails/snail-model.js';
 
 export { SNAIL_KNOBS };
@@ -9,6 +13,8 @@ export { SNAIL_KNOBS };
 function urlLook() {
   return typeof location !== 'undefined' && new URLSearchParams(location.search).get('snaillook') === 'old' ? 'old' : 'model';
 }
+
+const trackName = (s) => `snail ${s.id.slice(s.id.indexOf(':') + 1)}`;
 
 function b64(s) {
   const bin = atob(s), out = new Uint8Array(bin.length);
@@ -34,9 +40,10 @@ function decode(part, scale) {
   return { geo, pos };
 }
 
-function buildModel() {
+function buildModel(move) {
   const M = SNAIL_MODEL, shell = decode(M.shell, M.posScale), body = decode(M.body, M.posScale);
   body.geo.boundingSphere.radius += BEND_LIMIT;
+  if (move) body.geo.setAttribute('snailMove', new THREE.BufferAttribute(snailMoveWeights(body.pos), 4));
   const sq = new Uint8Array(b64(M.body.sole)), sole = new Float32Array(sq.length);
   for (let i = 0; i < sq.length; i++) sole[i] = sq[i] / 255;
   // Anything well above the sole keeps its shape.
@@ -64,7 +71,28 @@ function wetEnvironment() {
   return env;
 }
 
-function modelMaterials() {
+/* Opposite sides ripple half a wave apart; the head sweep carries the stalks. Per-snail values come from the body mesh's userData. */
+function motionNode() {
+  const { Fn, attribute, userData, positionLocal, vec3, float, sin, cos, sign, abs, length } = TSL;
+  return Fn(() => {
+    const w = attribute('snailMove', 'vec4'), a = userData('snailA', 'vec4'), b = userData('snailB', 'vec4'), c = userData('snailC', 'vec4');
+    const p = positionLocal.toVar();
+    const side = sign(w.x), foot = abs(w.x);
+    const crest = sin(p.z.mul(c.y).add(a.x).sub(side.min(0).mul(Math.PI)));
+    p.addAssign(vec3(side.mul(foot).mul(a.y).mul(crest.mul(0.5).add(0.5)), foot.mul(a.z).mul(crest), 0));
+    const [bx, by, bz] = SNAIL_STALK.base;
+    for (const [wt, base, yaw, pitch] of [[w.y, vec3(-bx, by, bz), b.x, b.y], [w.z, vec3(bx, by, bz), b.z, b.w]]) {
+      const r = p.sub(base).mul(float(1).sub(a.w.mul(wt))).toVar();
+      const ang = yaw.mul(wt), cs = cos(ang), sn = sin(ang);
+      p.assign(base.add(vec3(r.x.mul(cs).add(r.z.mul(sn)), r.y.add(pitch.mul(wt).mul(length(r.xz))), r.z.mul(cs).sub(r.x.mul(sn)))));
+    }
+    const neck = vec3(...SNAIL_NECK), h = p.sub(neck).toVar(), ang = c.x.mul(w.w), cs = cos(ang), sn = sin(ang);
+    p.assign(neck.add(vec3(h.x.mul(cs).add(h.z.mul(sn)), h.y, h.z.mul(cs).sub(h.x.mul(sn)))));
+    return p;
+  })();
+}
+
+function modelMaterials(move) {
   const loader = new THREE.TextureLoader(), T = SNAIL_MODEL.textures;
   const envMap = typeof document !== 'undefined' ? wetEnvironment() : null;
   const load = (name, color) => {
@@ -83,6 +111,10 @@ function modelMaterials() {
     map: load(n, true), normalMap: bodyNormal, roughnessMap: bodyOrm, aoMap: bodyOrm, roughness: 1, metalness: 0,
     clearcoat: 1, clearcoatRoughness: 0.07, ior: 1.6, specularIntensity: 1, envMap, envMapIntensity: 0.8,
   }));
+  if (move) {
+    const node = motionNode();
+    for (const m of body) m.positionNode = node;
+  }
   return { shell, body, shared: [shellNormal, shellOrm, bodyNormal, bodyOrm, envMap].filter(Boolean) };
 }
 
@@ -192,11 +224,16 @@ function buildFootGeometry() {
 }
 
 export class Snails {
-  constructor({ phys, arms = null, mantle = null, world = null, scene = null, seed = 1, knobs = {}, look = urlLook() } = {}) {
+  constructor({ phys, arms = null, mantle = null, world = null, scene = null, seed = 1, knobs = {}, look = urlLook(), move = true } = {}) {
     this.phys = phys;
     this.arms = arms;
     this.mantle = mantle;
     this.look = look;
+    this.move = move && look !== 'old';
+    this.moveKnobs = { ...SNAIL_MOVE_KNOBS };
+    // Body (or foot) and shell meshes of every live snail.
+    this.trackables = [];
+    this._touched = new Set();
     this._her = [0, 0, 0];
     this._q = [0, 0, 0, 1];
     this._n3 = [0, 1, 0];
@@ -232,8 +269,8 @@ export class Snails {
       ];
       this.footMat = new THREE.MeshStandardMaterial({ color: 0xcbbba0, roughness: 0.9, metalness: 0 });
     } else if (scene && THREE.Group) {
-      this.model = buildModel();
-      this.modelMats = modelMaterials();
+      this.model = buildModel(this.move);
+      this.modelMats = modelMaterials(this.move);
     }
     if (scene && THREE.Group) {
       this.group = new THREE.Group();
@@ -282,6 +319,7 @@ export class Snails {
       geo.setAttribute('uv', M.geo.getAttribute('uv').clone());
       geo.setAttribute('normal', M.geo.getAttribute('normal').clone());
       geo.setIndex(M.geo.getIndex().clone());
+      if (this.move) geo.setAttribute('snailMove', M.geo.getAttribute('snailMove').clone());
       geo.boundingSphere = M.geo.boundingSphere.clone();
       const mats = this.modelMats, variant = ((parseInt(s.id.slice(s.id.indexOf(':') + 1), 10) || 0) + s.tint) % mats.body.length;
       const body = new THREE.Mesh(geo, mats.body[variant]), shell = new THREE.Mesh(M.shellGeo, mats.shell[variant]);
@@ -289,6 +327,15 @@ export class Snails {
       body.userData.noContact = shell.userData.noContact = mesh.userData.noContact = true;
       mesh.add(body, shell);
       mesh.userData.bent = { p: [NaN, 0, 0], n: [0, 0, 0], dir: [0, 0, 0], flat: true, body };
+      body.userData.trackName = shell.userData.trackName = trackName(s);
+      this.trackables.push(body, shell);
+      if (this.move) {
+        body.userData.snailA = new THREE.Vector4();
+        body.userData.snailB = new THREE.Vector4();
+        body.userData.snailC = new THREE.Vector4();
+        mesh.userData.move = snailMoveState(parseInt(s.id.slice(s.id.indexOf(':') + 1), 10) || 0);
+        mesh.userData.lastP = [...s.p];
+      }
       mesh.scale.setScalar(s.size);
       mesh.position.set(s.p[0], s.p[1], s.p[2]);
       mesh.quaternion.set(q[0], q[1], q[2], q[3]);
@@ -301,6 +348,8 @@ export class Snails {
       const shell = new THREE.Mesh(this.shellGeo, this.shellMats[s.tint % this.shellMats.length]);
       foot.userData.noContact = true;
       shell.userData.noContact = true;
+      foot.userData.trackName = shell.userData.trackName = trackName(s);
+      this.trackables.push(foot, shell);
       g.add(foot, shell);
       g.scale.setScalar(s.size);
       g.position.set(s.p[0], s.p[1], s.p[2]);
@@ -347,6 +396,7 @@ export class Snails {
     if (s.mesh) {
       s.mesh.removeFromParent();
       s.mesh.userData.bent?.body.geometry.dispose();
+      this.trackables = this.trackables.filter((m) => m.parent !== s.mesh);
       s.mesh = null;
     }
   }
@@ -467,6 +517,7 @@ export class Snails {
         this.phys.moveKinematic(s.entry, x, y, z, q[0], q[1], q[2], q[3], dt);
         if (s.mesh) { s.mesh.position.set(x - s.n[0] * s.radius, y - s.n[1] * s.radius, z - s.n[2] * s.radius); s.mesh.quaternion.set(q[0], q[1], q[2], q[3]); }
         this._bend(s);
+        this._animate(s, dt);
         continue;
       }
       if (s !== spawned && s.entry) {
@@ -482,13 +533,40 @@ export class Snails {
         s.mesh.position.set(s.p[0], s.p[1], s.p[2]);
         s.mesh.quaternion.set(q[0], q[1], q[2], q[3]);
         this._bend(s);
+        this._animate(s, dt);
       }
     }
+  }
+
+  _touchedNow() {
+    const set = this._touched;
+    set.clear();
+    for (const t of this.arms?.tastes ?? []) if (t.thing) set.add(t.thing);
+    return set;
+  }
+
+  /* Pace comes from how far the snail really moved this tick, so a blocked crawl or a carried snail stops rippling. */
+  _animate(s, dt) {
+    const m = s.mesh?.userData.move;
+    if (!m) return;
+    const last = s.mesh.userData.lastP, [body, shell] = s.mesh.children;
+    const speed = s.plucked ? 0 : Math.min(2 * this.knobs.speedMax / s.size, Math.hypot(s.p[0] - last[0], s.p[1] - last[1], s.p[2] - last[2]) / dt / s.size);
+    last[0] = s.p[0]; last[1] = s.p[1]; last[2] = s.p[2];
+    if (this._touchTick !== this.core.time) { this._touchTick = this.core.time; this._touchedNow(); }
+    stepSnailMove(m, dt, speed, !!s.plucked || this._touched.has(s.id), this.moveKnobs);
+    body.userData.snailA.fromArray(m.a);
+    body.userData.snailB.fromArray(m.b);
+    body.userData.snailC.fromArray(m.c);
+    const e = this._euler ??= new THREE.Euler(), v = this._pivot ??= new THREE.Vector3();
+    shell.quaternion.setFromEuler(e.set(0, m.shellYaw, m.shellRoll));
+    v.fromArray(SNAIL_SHELL_PIVOT);
+    shell.position.fromArray(SNAIL_SHELL_PIVOT).sub(v.applyQuaternion(shell.quaternion));
   }
 
   destroy() {
     for (const s of [...this.list]) this._detach(s);
     this.list.length = 0;
+    this.trackables = [];
     this.onGone.length = 0;
     if (this.group) {
       this.group.removeFromParent();

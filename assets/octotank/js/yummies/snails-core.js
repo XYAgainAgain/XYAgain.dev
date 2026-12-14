@@ -551,3 +551,96 @@ export class SnailsCore {
     return `${this.list.length} alive (glass ${glass}, rock ${rock}) · eaten ${this.meals}${wait}`;
   }
 }
+
+// Model units are shell diameters, angles radians, times seconds.
+export const SNAIL_MOVE_KNOBS = {
+  rippleSide: 0.05,
+  rippleLift: 0.02,
+  rippleLength: 0.42,
+  rippleRatio: 4,
+  glideFull: 0.1,
+  glideEase: 0.5,
+  stalkYaw: 0.22,
+  stalkPitch: 0.14,
+  stalkBusy: 0.7,
+  twitchMin: 1.5,
+  twitchMax: 5,
+  twitchDip: 0.3,
+  twitchTime: 0.25,
+  flinchIn: 0.08,
+  flinchOut: 1.2,
+  flinchShrink: 0.6,
+  flinchDip: 0.35,
+  headSweep: 0.12,
+  headRate: 0.8,
+  shellLag: 0.6,
+  shellFollow: 0.35,
+  shellRock: 0.025,
+};
+
+// Measured off the model's right tentacle; the left mirrors it in x.
+export const SNAIL_STALK = { base: [0.08, 0.195, 0.47], tip: [0.27, 0.236, 0.725], reach: 0.035 };
+export const SNAIL_NECK = [0, 0.1, 0.32];
+export const SNAIL_SHELL_PIVOT = [0, 0.1, -0.1];
+
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+/* Per vertex: side-signed foot weight, left stalk, right stalk, head. A pure function of rest position, so the unwelded seams move together. */
+export function snailMoveWeights(pos) {
+  const n = pos.length / 3, out = new Float32Array(n * 4);
+  const [bx, by, bz] = SNAIL_STALK.base, [tx, ty, tz] = SNAIL_STALK.tip;
+  const dx = tx - bx, dy = ty - by, dz = tz - bz, dd = dx * dx + dy * dy + dz * dz;
+  for (let i = 0; i < n; i++) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2], ax = Math.abs(x);
+    const band = smooth(0.005, 0.035, y) * (1 - smooth(0.11, 0.17, y));
+    out[i * 4] = Math.sign(x) * smooth(0.08, 0.26, ax) * band;
+    const vx = ax - bx, vy = y - by, vz = z - bz, t = clamp((vx * dx + vy * dy + vz * dz) / dd, 0, 1);
+    const gap = Math.hypot(vx - dx * t, vy - dy * t, vz - dz * t);
+    const stalk = y > 0.16 && gap < SNAIL_STALK.reach ? t ** 1.2 * (1 - smooth(0.6 * SNAIL_STALK.reach, SNAIL_STALK.reach, gap)) : 0;
+    out[i * 4 + (x < 0 ? 1 : 2)] = stalk;
+    out[i * 4 + 3] = smooth(0.3, 0.5, z) * smooth(0, 0.05, y);
+  }
+  return out;
+}
+
+function hash01(seed, n) {
+  let h = Math.imul((seed ^ 0x9e3779b9) + Math.imul(n, 0x85ebca6b), 0xc2b2ae35);
+  h ^= h >>> 15; h = Math.imul(h, 0x27d4eb2f); h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
+export function snailMoveState(seed) {
+  const m = { seed: seed >>> 0, n: 0, clock: 0, wave: 0, glide: 0, retract: 0, twitch: [0, 0], twitchAt: [0, 0], shellYaw: 0, shellRoll: 0, a: [0, 0, 0, 0], b: [0, 0, 0, 0], c: [0, 0, 0, 0] };
+  for (let s = 0; s < 2; s++) m.twitchAt[s] = 0.5 + 4 * hash01(m.seed, 7 + s);
+  return m;
+}
+
+/* `speed` in shell diameters per second over the surface; `touched` while an arm is on it or holds it. Draws nothing from the core's generator. */
+export function stepSnailMove(m, dt, speed, touched, k = SNAIL_MOVE_KNOBS) {
+  if (!(dt > 0)) return m;
+  const TAU = Math.PI * 2;
+  m.glide += (clamp(speed / k.glideFull, 0, 1) - m.glide) * (1 - Math.exp(-dt / k.glideEase));
+  // Half-wave shell rock reads the phase too, hence the 2-turn wrap.
+  m.wave = (m.wave + dt * TAU * speed * k.rippleRatio / k.rippleLength) % (2 * TAU);
+  const want = touched ? 1 : 0;
+  m.retract += (want - m.retract) * (1 - Math.exp(-dt / (m.retract < want ? k.flinchIn : k.flinchOut)));
+  const busy = 1 + k.stalkBusy * m.glide, calm = 1 - m.retract, c = (m.clock += dt * busy);
+  for (let s = 0; s < 2; s++) {
+    const ph = TAU * hash01(m.seed, s);
+    if (c >= m.twitchAt[s]) {
+      m.twitch[s] = 1;
+      m.twitchAt[s] = c + k.twitchMin + (k.twitchMax - k.twitchMin) * hash01(m.seed, 100 + m.n++);
+    }
+    m.twitch[s] *= Math.exp(-dt * busy / k.twitchTime);
+    m.b[s * 2] = calm * (k.stalkYaw * (0.65 * Math.sin(c * 1.3 + ph) + 0.35 * Math.sin(c * 2.9 + 2 * ph)) + 0.5 * k.twitchDip * m.twitch[s] * (s ? 1 : -1));
+    m.b[s * 2 + 1] = calm * k.stalkPitch * (0.6 * Math.sin(c * 0.9 + 1.7 * ph) + 0.4 * Math.sin(c * 2.3 + ph)) - k.twitchDip * m.twitch[s] - k.flinchDip * m.retract;
+  }
+  const ph = TAU * hash01(m.seed, 2), hr = k.headRate;
+  const head = k.headSweep * (1 - 0.6 * m.glide) * calm * (0.7 * Math.sin(c * hr + ph) + 0.3 * Math.sin(c * 2.1 * hr));
+  const lag = 1 - Math.exp(-dt / k.shellLag);
+  m.shellYaw += (-k.shellFollow * head - m.shellYaw) * lag;
+  m.shellRoll += (k.shellRock * m.glide * Math.sin(m.wave / 2) - m.shellRoll) * lag;
+  m.a[0] = m.wave; m.a[1] = k.rippleSide * m.glide; m.a[2] = k.rippleLift * m.glide; m.a[3] = k.flinchShrink * m.retract;
+  m.c[0] = head; m.c[1] = TAU / k.rippleLength;
+  return m;
+}

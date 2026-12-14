@@ -99,16 +99,21 @@ export const ACT_KNOBS = {
   frustEase: 0.5,       // the share left after a beat that moved it
   moveBy: 0.03,         // m a beat must move the toy to count as landing
   moveR: 0.32,          // m from the toy the one move goes to, on open floor round it
+  playFix: true,        // no arm sent again on a goal it failed blocked on; eye-hold and lift points kept out of solids
   taps: 2,              // testing taps before the handling
   tapHold: 1,           // s each rests on the thing
   slow: 0.2,            // m/s, an inspection's reach
   brisk: 0.5,           // m/s, a play beat's reach, and every reach while she is grumpy; arm-core's bendSpeedMax
   marks: true,          // a snack stills her other arm work and turns her eyes to it; a grumpy spell makes her reaches brisk
   snackPause: 1.5,      // s her arm work waits after a snack
+  zoomNear: 0.7,        // m from her a zoom leg's spot lies, at least; a floor trip under swimFloorMin never swims
+  zoomRest: [0.4, 1.4], // s she lingers where a leg lands before the next
+  zoomMisses: 3,        // legs in a row refused (breath, no way) that end a spell
+  feel: true,           // a lift waits on a wrap around the thing (arm-feel-core.js); off, a fingertip grip lifts it
 };
 
 // ?legible=0
-export const LEGIBLE_OFF = { turnTo: false, beats: false, careful: false, marks: false, gentle: false, frustrate: false };
+export const LEGIBLE_OFF = { turnTo: false, beats: false, careful: false, marks: false, gentle: false, frustrate: false, feel: false };
 
 // [kind, weight for a toy she could carry, for one she couldn't]. Arm sweeps barely move a toy, so a grip does most of it.
 export const BEATS = [['lift', 3, 0], ['pull', 1, 2], ['tap', 2, 2], ['swipe', 1, 1]];
@@ -133,10 +138,14 @@ export function swipePoint(root, p, r, past, y, side = 1, turn = ACT_KNOBS.swipe
 
 // The goal kinds as the purposes loco.go prices; urgency comes from the goal (Section 10: 0.30, 0.55, 0.85).
 export const PURPOSE = { inspect: 'approach', play: 'approach', keep: 'approach', company: 'approach', arrange: 'approach', improve: 'approach',
-  eat: 'fetch', rest: 'approach', shelter: 'retreat', patrol: 'patrol', aimless: 'approach' };
+  eat: 'fetch', rest: 'approach', shelter: 'retreat', patrol: 'patrol', zoom: 'approach', aimless: 'approach' };
+// A zoom leg is the swim or hop itself, never a crawl.
+const WAYS = { zoom: ['swim', 'hop'] };
 
 export function goCall(goal, k = ACT_KNOBS, urgency = null) {
-  return { purpose: PURPOSE[goal?.kind] ?? 'approach', urgency: Number.isFinite(urgency) ? urgency : Number.isFinite(goal?.urgency) ? goal.urgency : 0.3, source: 'brain' };
+  const call = { purpose: PURPOSE[goal?.kind] ?? 'approach', urgency: Number.isFinite(urgency) ? urgency : Number.isFinite(goal?.urgency) ? goal.urgency : 0.3, source: 'brain' };
+  if (WAYS[goal?.kind]) call.ways = WAYS[goal.kind];
+  return call;
 }
 
 // A trip ending for these reasons is the place or thing out of her reach; anything else interrupted it.
@@ -205,6 +214,13 @@ export function ringSpots(c, rng, near, far, n = 12) {
     const th = rng.next() * 2 * Math.PI, r = near + (far - near) * rng.next();
     out.push([c[0] + r * Math.cos(th), 0, c[2] + r * Math.sin(th)]);
   }
+  return out;
+}
+
+/* n spots on the tank's floor (w × d, centered), uniform, from rng. */
+export function floorSpots(rng, tank, n) {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push([(rng.next() - 0.5) * tank.w, 0, (rng.next() - 0.5) * tank.d]);
   return out;
 }
 

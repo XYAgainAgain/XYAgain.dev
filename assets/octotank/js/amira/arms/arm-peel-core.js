@@ -28,18 +28,36 @@ export function anatSpans(X, len0, n, out) {
 /* Both measures at the far point of every segment j whose sealed[j] is set, the worst of each, in one pass: unexpected
    strain (arc over the intent chain I's, so a commanded elongation cancels) into out[0], anatomical into out[1], and the
    segment of the worst anatomical span into out[2] (-1 with none). */
-export function worstStretches(X, I, len0, sealed, S, out) {
+export function worstStretches(X, I, len0, sealed, S, out, base = null) {
   let x = 0, y = 0, r = 0, ws = 1, wa = 1, ja = -1;
   for (let j = 0, p = 0; j < S; j++, p += 3) {
     x += Math.hypot(X[p + 3] - X[p], X[p + 4] - X[p + 1], X[p + 5] - X[p + 2]);
     y += Math.hypot(I[p + 3] - I[p], I[p + 4] - I[p + 1], I[p + 5] - I[p + 2]);
     r += len0[j];
     if (!sealed[j]) continue;
-    if (y > 1e-6 && x / y > ws) ws = x / y;
+    if (y > 1e-6) {
+      let s = x / y;
+      // base[j] keeps the least strain since this seal formed; the strain counts from it, never from under 1.
+      if (base) { if (s < base[j]) base[j] = s; s /= Math.max(1, base[j]); }
+      if (s > ws) ws = s;
+    }
     if (r > 1e-9 && x / r > wa) { wa = x / r; ja = j; }
   }
   out[0] = ws; out[1] = wa; out[2] = ja;
   return out;
+}
+
+/* The worst over sealed segments of the lesser of unexpected strain and anatomical elongation at each far point, so a
+   pop past both is judged seal by seal. 1 with none; a degenerate span is skipped. */
+export function worstBoth(X, I, len0, sealed, S) {
+  let x = 0, y = 0, r = 0, worst = 1;
+  for (let j = 0, p = 0; j < S; j++, p += 3) {
+    x += Math.hypot(X[p + 3] - X[p], X[p + 4] - X[p + 1], X[p + 5] - X[p + 2]);
+    y += Math.hypot(I[p + 3] - I[p], I[p + 4] - I[p + 1], I[p + 5] - I[p + 2]);
+    r += len0[j];
+    if (sealed[j] && y > 1e-6 && r > 1e-9) { const s = Math.min(x / y, x / r); if (s > worst) worst = s; }
+  }
+  return worst;
 }
 
 /* The emergency release's peel time (s) at unexpected strain s rising at rate (per second): gone by halfway to popStretch

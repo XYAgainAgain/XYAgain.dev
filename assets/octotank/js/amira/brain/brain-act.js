@@ -1,4 +1,4 @@
-import { ACT_KNOBS, goCall, goOutcome, rankArms, farSide, VisitGrid, ringSpots, pickTexture, span, inspectOutcome, playOutcome, playedOutcome, inspectedOutcome, pastSpot, pickBeat, swipePoint } from './brain-act-core.js';
+import { ACT_KNOBS, goCall, goOutcome, rankArms, farSide, VisitGrid, ringSpots, floorSpots, pickTexture, span, inspectOutcome, playOutcome, playedOutcome, inspectedOutcome, pastSpot, pickBeat, swipePoint } from './brain-act-core.js';
 import { denCenter } from './brain-host-core.js';
 import { chooseEye, eyeTurn, wrap } from '../attention.js';
 import { isRunning } from '../../diag/scenarios.js';
@@ -7,6 +7,8 @@ import { reachable, TRAVEL_KNOBS } from '../locomotion/loco-travel-core.js';
 import { extent } from '../locomotion/loco-carry-core.js';
 import { TANK } from '../../config.js';
 import { EYE } from '../body/mantle-core.js';
+import { FEEL_KNOBS, feelPath, holdNeed, pinTo, followTo } from '../arms/arm-feel-core.js';
+import { lookStation, pausePull } from '../locomotion/loco-hover-core.js';
 
 const LOWER = -2;   // mine[] for the arm setting a looked-at thing back down between goals
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
@@ -46,8 +48,11 @@ export class BrainAct {
     this.pushes = new Map();    // toy id → { p0, last, done }: a run of touches on it, and whether it moved under them
     this.log = [];
     this.stats = { goals: 0, trips: 0, arrivals: 0, unreachable: 0, yields: 0, inspections: 0, plays: 0, meals: 0, snacks: 0, rests: 0,
-      patrols: 0, legs: 0, aimlessS: 0, thumbS: 0, textures: {}, standDowns: 0, commands: 0, pushes: 0, failedTactics: 0, putDowns: 0, unsupported: 0, releaseLate: 0,
-      keeps: 0, stows: 0, drops: 0, survived: 0, fell: 0, beats: 0, turns: 0, taps: 0, shifts: 0, noShift: 0, pivots: 0 };
+      patrols: 0, legs: 0, zooms: 0, zoomLegs: 0, zoomSwims: 0, zoomHops: 0, zoomMisses: 0, zoomBreaths: 0, aimlessS: 0, thumbS: 0, textures: {}, standDowns: 0, commands: 0, pushes: 0, failedTactics: 0, putDowns: 0, unsupported: 0, releaseLate: 0,
+      keeps: 0, stows: 0, drops: 0, survived: 0, fell: 0, beats: 0, turns: 0, taps: 0, shifts: 0, noShift: 0, pivots: 0,
+      wraps: 0, flatFeels: 0, feelHolds: 0, liftFails: 0, feelSegs: 0, pauses: 0, hoverLooks: 0 };
+    this.pull = 0; this.paused = null; this.hoverLook = null; this._pauseTrip = null; this._pauseD = null; this._pausedIds = new Set();
+    this._pullOn = null; this._pullGoal = null;
     this.turn = null;           // { cmd, at, job }: the heading this coordinator commanded, until her body has turned onto it
     this.turnEnd = null;        // { job, at }: when the last one ended
     this.mealAt = -Infinity;
@@ -72,7 +77,8 @@ export class BrainAct {
       };
       loco.beforeCommand = () => !!this.knobs.on && this._wakeFor();
       this._listen = () => {};
-      this._listen.reset = (why) => this._standDown(why ?? 'reset');
+      // A reset moves her and the things, so the arms a goal set aside go back in; an ordinary stand-down keeps them.
+      this._listen.reset = (why) => { this._standDown(why ?? 'reset'); this.blockedOn?.clear(); this.host.tally?.arms?.clear(); };
       loco.listeners.add(this._listen);
     }
   }
@@ -108,18 +114,22 @@ export class BrainAct {
     this._reclaim();
     const B = this.brain, g = B.goal?.phase === 'go' ? B.goal : null;
     if ((this.job?.id ?? 0) !== (g?.id ?? 0)) this._switch(g);
+    this._pauses(dt);
     this._lower(dt);
     this._food();
     const job = this.job;
     // A meal ends its goal inside _food; the next tick switches.
     if (!job || (B.goal?.phase === 'go' ? B.goal.id : 0) !== job.id) return;
+    // Before the pauses below, so a spell never pays for flying once she is down.
+    if (job.kind === 'zoom') this._engage(this._flying() ? 'swim' : null);
     // A report the core never took (a paused brain) restarts the job.
     if (job.phase === DONE) { if (this._in(job) > 3) this._switch(g); return; }
     // A blocked reach on this goal's target fails the step under way once, however many of its arms report it.
-    const T = this.host.tally?.goal === job.id ? this.host.failed : 0;
-    if (T > job.tallied) { job.tallied = T; if (job.sent && !this._recoiled(job)) this._fail(job, 1, 'blocked'); }
+    const own = this.host.tally?.goal === job.id, T = own ? this.host.failed : 0, live = job.sent && !this._recoiled(job);
+    if (k.playFix && own && this.host.tally.arms?.size) this._blockArms(job, live);
+    if (T > job.tallied) { job.tallied = T; if (live) this._fail(job, 1, 'blocked'); }
     // A recoil pauses the step: its clock stops, and a reach the reflex took is sent again, not failed.
-    if (this._recoiling(job)) { job.at += dt; job.recoilAt = this.time; return; }
+    if (this._recoiling(job)) { this._pause(job, dt); job.recoilAt = this.time; return; }
     // A step that tips her lets go before she rolls, and she stays one-armed with that thing: tipDrop from how she
     // stood when it went out, or past tipY.
     if (job.sent && job.arms.length && (this._tipped() || this._up[1] < job.up0 - this.knobs.tipDrop)) {
@@ -129,8 +139,16 @@ export class BrainAct {
       this._fail(job, 1, 'tipping');
     }
     // A snack she is bringing to her mouth, and a moment after it, still her arm work where she stands.
-    if (k.marks && job.kind !== 'eat' && !this.trip && (this.plucked || this.time - this.mealAt < k.snackPause)) { job.at += dt; return; }
+    if (k.marks && job.kind !== 'eat' && !this.trip && (this.plucked || this.time - this.mealAt < k.snackPause)) { this._pause(job, dt); return; }
     if (job.phase !== DONE) this._run(job, dt);
+  }
+
+  /* A paused step's clocks stop: the step's, a feel's, the eye hold's, and a zoom's linger. */
+  _pause(job, dt) {
+    job.at += dt;
+    if (job.feel) { job.feel.at += dt; job.feel.touch += dt; }
+    if (job.eye && job.eye.held != null) job.eye.held += dt;
+    if (job.kind === 'zoom' && job.restUntil != null) job.restUntil += dt;
   }
 
   /* Why the brain's goals can't move her: wander off (scenarios and the rest soak turn it off), a paused brain, a scenario,
@@ -160,6 +178,7 @@ export class BrainAct {
     const hard = why !== 'command' && why !== 'after a command' && why !== 'another trip';
     if (hard) { this._landedSetDown(true); this.watches.clear(); }
     if (this.job) { this._putDown(this._entryOf(this.job.target), hard); this._unlook(this.job); }
+    this._endHoverLook();
     this._dropPluck(why);
     this._endLower(true);
     this._clearTurn();
@@ -184,9 +203,11 @@ export class BrainAct {
       this._clearTurn();
       this._freeArms();
       this._stopTrip(true);
+      this._endHoverLook();
       this._engage(null);
     }
     for (const id of this.fails.keys()) if (id !== g?.id) this.fails.delete(id);
+    for (const id of this.blockedOn?.keys() ?? []) if (id !== g?.id) this.blockedOn.delete(id);
     this.job = g ? this._newJob(g) : null;
     if (g) { this.stats.goals++; this._note(this.job, 'start', g.motive ? `${g.why}: ${g.motive}` : g.why); }
     const L = this.lowering;
@@ -194,7 +215,7 @@ export class BrainAct {
     // Play on the thing she was just looking over starts from the grip she has.
     const ep = this.arms.episodes[L.a], live = !!ep?.h && ep.toy === L.e && this.mine[L.a] === LOWER && this.arms.owner[L.a] === 'held';
     if (!live) this._endLower(true);
-    else if (g?.kind === 'play' && this.knobs.beats && this._entryOf(g.target) === L.e) this._carryIn(this.job, L);
+    else if (!L.coil && g?.kind === 'play' && this.knobs.beats && this._entryOf(g.target) === L.e) this._carryIn(this.job, L);
     else L.wait = false;
   }
 
@@ -203,8 +224,9 @@ export class BrainAct {
     const job = { id: g.id, key: g.key, kind: g.kind, target: g.target, goal: g, phase: 'go', at: now, t0: now,
       failed: this.fails.get(g.id) ?? 0, tallied: H.tally?.goal === g.id ? H.failed : 0,
       yields: 0, retryAt: 0, arms: [], bouts: 0, handled: 0, lost: 0, moved: 0, feature: false, sent: false, last: null,
-      nets: [], used: new Set(), catches: 0, boutOn: false, boutP: null, batAt: null };
+      nets: [], used: new Set(), catches: 0, boutOn: false, boutP: null, batAt: null, blocked: this.blockedOn?.get(g.id) ?? null };
     if (g.kind === 'patrol') { job.legs = Math.round(span(this.rng, k.patrolLegs)); job.leg = 0; job.misses = 0; job.phase = 'pick'; }
+    if (g.kind === 'zoom') { job.leg = 0; job.misses = 0; job.phase = 'pick'; }
     if (g.kind === 'aimless') { job.until = now + span(this.rng, k.aimlessFor); job.phase = 'texture'; job.tex = null; }
     if (g.kind === 'play') job.playFor = k.playMin + k.playSpread * this.rng.next();
     return job;
@@ -218,6 +240,7 @@ export class BrainAct {
       case 'rest': return this._rest(job, dt);
       case 'shelter': return this._rest(job, dt);
       case 'patrol': return this._patrol(job, dt);
+      case 'zoom': return this._zoom(job);
       case 'aimless': return this._aimless(job, dt);
       case 'keep': if (this.keepOn && this.loco.carryMode) return this._keep(job); return this._unsupported(job);
       default: return this._unsupported(job);
@@ -284,6 +307,7 @@ export class BrainAct {
     if (k.gentle) this._letOthersGo(e);
     switch (job.phase) {
       case 'go': return this._approach(job, e, 'look');
+      case 'hover': return this._hovering(job, e, dt);
       case 'side': return this._side(job, e);
       case 'look': if (this._looked(job, e)) this._phase(job, 'test'); return;
       case 'test': {
@@ -342,6 +366,7 @@ export class BrainAct {
     this._engage(job.played && (job.phase === 'bout' || job.phase === 'rest' || job.phase === 'beat' || job.phase === 'gap' || job.phase === 'shift') ? 'play' : null);
     switch (job.phase) {
       case 'go': if (k.beats && this._peeling(job.lastArm) && this._in(job) < k.peelWait) return; return this._approach(job, e, 'look');
+      case 'hover': return this._hovering(job, e, dt);
       case 'side': return this._side(job, e);
       case 'look': if (this._looked(job, e)) this._phase(job, this._handPhase(job)); return;
       case 'beat': return this._beat(job, e, dt);
@@ -392,8 +417,8 @@ export class BrainAct {
     if (!job.sent) {
       job.beat = job.miss ? 'tap' : pickBeat(this.beatRng, job.beat ?? null, this.host.carryable(job.target), this.host.weightOf(job.target) > k.pullMax);
       const grip = job.beat === 'lift' || job.beat === 'pull';
-      if (!this._sendStep(job, e, 'held', grip ? k.gripWait : 1, 1, job.lastArm, this._manner(job), job.beat === 'swipe' ? (a, o) => this._swipe(job, a, e, o) : null)) return;
-      job.moving = false; job.boutTouched = 0; job.beatP0 = this._pointOf(e, job.beatP0 ?? [0, 0, 0]);
+      if (!this._sendStep(job, e, 'held', grip ? k.gripWait : 1, 1, job.lastArm, this._feelReach(job, grip), job.beat === 'swipe' ? (a, o) => this._swipe(job, a, e, o) : null)) return;
+      job.moving = false; job.boutTouched = 0; job.beatP0 = this._pointOf(e, job.beatP0 ?? [0, 0, 0]); job.feel = null; job.grab = null;
       this.stats.beats++;
       this._note(job, 'beat', job.beat);
       if (!this.keepOn) job.playFrom ??= this.time;
@@ -402,16 +427,34 @@ export class BrainAct {
     }
     if (this._touchingAny(job, e)) { job.handled += dt; job.played = true; if (this.keepOn) job.playFrom ??= this.time; this._boutTouch(job, e); }
     const a = job.arms[0], ep = A.episodes[a], grip = job.beat === 'lift' || job.beat === 'pull';
-    if (grip && !job.moving && ep?.h && ep.toy === e) {
+    // A grab to play takes more than a fingertip: a short wrap first, and one that never holds leaves the beat a tap.
+    if (grip && !job.moving && k.feel && !job.grab && ep?.h && ep.toy === e) {
+      const f = this._feel(job, e, a, FEEL_KNOBS.playSegs, FEEL_KNOBS.playMax);
+      if (f === 'hold' || f === 'failed') job.grab = f;
+    }
+    if (grip && !job.moving && ep?.h && ep.toy === e && (!k.feel || job.grab === 'hold' || job.grab === 'skip')) {
       // From where the arm holds it, not the toy's center, so the reach starts where its seals already are.
       const G = A.gripPos, p = this._p, c = this.pose.center;
       p[0] = G[a * 3]; p[1] = G[a * 3 + 1]; p[2] = G[a * 3 + 2];
       if (job.beat === 'lift') p[1] += k.liftBy;
       else { const dx = c[0] - p[0], dz = c[2] - p[2], l = Math.max(1e-6, Math.hypot(dx, dz)); p[0] += (dx / l) * k.pullBy; p[2] += (dz / l) * k.pullBy; p[1] += 0.03; }
-      if (A.reach(a, p, { speed: k.moveSpeed, hold: 0.4 })) { this._mark(a, job.id, 'held', e); job.moving = true; }
+      // Out of a solid on the side the grip comes from; a pull with no room tries a lift, and a lift with none fails.
+      if (k.playFix) {
+        const from = [G[a * 3], G[a * 3 + 1], G[a * 3 + 2]];
+        let ok = A.clearAim?.(a, p, undefined, from);
+        if (ok === false && job.beat === 'pull') { p[0] = from[0]; p[1] = from[1] + k.liftBy; p[2] = from[2]; ok = A.clearAim(a, p, undefined, from); }
+        if (ok === false) return this._fail(job, 1, 'no room to move it');
+      }
+      this._raise(a, -1);
+      if (A.reach(a, p, { speed: k.moveSpeed, hold: 0.4 })) {
+        this._mark(a, job.id, 'held', e); job.moving = true;
+        // A grab that held first restarts the beat clock.
+        if (job.feel) job.at = this.time;
+      }
     }
     const on = this.mine[a] === job.id && !!A.arms[a]?.goal && this._ours(a, A.arms[a].goal);
-    if (on && this._in(job) < k.beatMax && !(grip && !job.moving && this._in(job) >= k.gripWait)) return;
+    const feeling = !!job.feel && !job.grab && !job.moving;
+    if (on && this._in(job) < k.beatMax && !(grip && !job.moving && !feeling && this._in(job) >= k.gripWait)) return;
     // A tap can take a grip too, and a grip left on the toy loads its seals through the gap's turn or trip.
     if (A.episodes[a]?.toy === e) A.dropToy(a, 'put down');
     this._boutEnd(job, e);
@@ -736,6 +779,47 @@ export class BrainAct {
     }
   }
 
+  // Zoomies: legs to far spots she hasn't stood in lately, each a swim or a hop; the brain ends the spell.
+
+  _zoom(job) {
+    const k = this.knobs;
+    switch (job.phase) {
+      case 'pick': {
+        if (this.time < (job.retryAt ?? 0)) return;
+        const c = this.pose.center, p = this.grid.pick(floorSpots(this.rng, TANK, 32).filter((q) => Math.hypot(q[0] - c[0], q[2] - c[2]) >= k.zoomNear && this._open(q)), this.time);
+        if (!p) return this._zoomMiss(job, 'nowhere to zoom');
+        job.spot = p;
+        return this._phase(job, 'leg');
+      }
+      case 'leg': {
+        const s = this._travel(job, job.spot);
+        if (s === 'going' || s === 'wait') return;
+        // Out of breath she lands where she is and waits for it, not a miss.
+        if (s === 'unreachable' && /breath|winded|heart/.test(this.loco.goLast?.reason ?? '') && this.jet) {
+          this.stats.zoomBreaths++;
+          const D = this.jet.debt;
+          job.restUntil = this.time + Math.max(1, (D.debt - D.k.jetReady) * D.k.jetRecover);
+          return this._phase(job, 'land');
+        }
+        if (s !== 'arrived') return this._zoomMiss(job, `leg ${s}`);
+        const pick = this.loco.goLast?.pick ?? '';
+        job.leg++; job.misses = 0; job.yields = 0;
+        this.stats.zoomLegs++; if (job.leg === 1) this.stats.zooms++;
+        if (pick.startsWith('swim')) this.stats.zoomSwims++; else if (pick.startsWith('hop')) this.stats.zoomHops++;
+        job.restUntil = this.time + span(this.rng, k.zoomRest);
+        return this._phase(job, 'land');
+      }
+      case 'land': if (this.time >= job.restUntil && !this._flying()) this._phase(job, 'pick'); return;
+    }
+  }
+
+  _zoomMiss(job, why) {
+    this.stats.zoomMisses++;
+    job.yields = 0;
+    if (++job.misses < this.knobs.zoomMisses) { job.retryAt = this.time + this.knobs.retryWait; return this._phase(job, 'pick'); }
+    return this._report(job, { done: job.leg ? 'success' : 'failed' }, why);
+  }
+
   // Aimless
 
   _aimless(job, dt) {
@@ -836,10 +920,12 @@ export class BrainAct {
      where she last saw the thing; at that spot without it, the goal ends and the sighting is forgotten. */
   _approach(job, e, next) {
     const k = this.knobs, near = k.nearR, seen = this.host.sees(job.target), was = seen ? null : this.brain.know.things.get(job.target)?.pos ?? null;
+    // At the remembered spot it is lost only past nearR + 0.2, where play's hand phases give a thing up; nearer, her arms reach it.
+    const found = k.playFix ? near + 0.2 : near;
     job.seenAt = seen ? job.seenAt ?? this.time : null;
     if (was && !this._flying() && this._from(was) <= near) {
       this._stopTrip(true);
-      return this._dist(e) <= near ? this._phase(job, next) : this._report(job, { done: 'failed', lost: true }, 'not where she saw it');
+      return this._dist(e) <= found ? this._phase(job, next) : this._report(job, { done: 'failed', lost: true }, 'not where she saw it');
     }
     const T = this.trip?.job === job ? this.trip : null;
     if (!T && this._dist(e) <= near) return this._phase(job, next);
@@ -850,17 +936,99 @@ export class BrainAct {
     const s = this._travel(job, was ? this._floorUnder(was) : e);
     if (swap !== null && this.trip) this.trip.t0 = swap;
     if (s === 'arrived') {
-      if (job.blind && this._dist(e) > near) return this._report(job, { done: 'failed', lost: true }, 'not where she saw it');
+      if (job.blind && this._dist(e) > found) return this._report(job, { done: 'failed', lost: true }, 'not where she saw it');
       return this._phase(job, next);
     }
-    // Every go leads with a look at the thing, so a refusal counts toward giving up however fast it comes. A blind trip
-    // that fails leaves its spot forgotten until she sees the thing again.
+    // Every go leads with a look at the thing, so a refusal counts toward giving up however fast it comes. A blind trip that
+    // fails with the thing out of her arms' reach leaves its spot forgotten until she sees it.
     if (s === 'unreachable') {
+      if (!job.blind && (job.kind === 'inspect' || job.kind === 'play') && this._hoverLookAt(job, e)) return;
       if (job.kind === 'play' && k.frustrate && !job.blind) return this._unreached(job);
-      return this._report(job, { unreachable: true, looked: true, lost: !!job.blind }, 'out of reach');
+      return this._report(job, { unreachable: true, looked: true, lost: !!job.blind && (!k.playFix || this._dist(e) > found) }, 'out of reach');
     }
-    if (s === 'blocked') return this._report(job, { done: 'blocked', lost: !!job.blind }, 'interrupted');
+    if (s === 'blocked') return this._report(job, { done: 'blocked', lost: !!job.blind && (!k.playFix || this._dist(e) > found) }, 'interrupted');
     if (s === 'gone') return this._retire(job);
+  }
+
+  /* True once she sets off to hold station beside a thing no way reaches, to look, then let go into the parachute. The goal
+     still ends out of reach. */
+  _hoverLookAt(job, e) {
+    const S = this.loco.swimMode;
+    // Perched, a launch waits on her anchors; she looks from the perch instead.
+    if (!S?.on || !S.knobs.hover || job.hovered || this.hoverLook || this.loco.perching || !S.ensure()) return false;
+    job.hovered = true;
+    const p = this._pointOf(e, [0, 0, 0]), q = lookStation(p, this.pose.center, S.space, S.clearances().clear, S.surfaceY() - S.body.girth - S.knobs.margin, S.knobs);
+    const H = { job: job.id, id: job.target, held: false, seen: 0 };
+    if (!q || S.hover(q, { look: p, why: `look at ${job.target}`, tag: H }) !== true || S.trip?.station?.tag !== H) return false;
+    this.hoverLook = H;
+    this.stats.hoverLooks++;
+    this._note(job, 'hover', `to look at ${job.target}`);
+    this._phase(job, 'hover');
+    return true;
+  }
+
+  _hovering(job, e, dt) {
+    const H = this.hoverLook, S = this.loco.swimMode, T = S?.trip;
+    if (!H || H.job !== job.id) return this._report(job, { unreachable: true, looked: true }, 'out of reach');
+    if (T?.station?.tag === H && T.hold) {
+      H.held = true;
+      if (T.hold.look) this._pointOf(e, T.hold.look);
+      if (this._looking(H, job.target, dt)) S.release('looked');
+    }
+    if (this._flying()) return;
+    this._endHoverLook();
+    return this._report(job, { unreachable: true, looked: true }, H.held ? 'looked at from midwater' : 'out of reach');
+  }
+
+  /* Returns whether the brain's look has held on `id` for its attention hold, or left it after holding. */
+  _looking(H, id, dt) {
+    const on = this.brain.look === id;
+    if (on) H.seen += dt;
+    return H.seen >= this.brain.T.attention.hold || (!on && H.seen > 0);
+  }
+
+  _endHoverLook() {
+    const H = this.hoverLook, P = this.paused, S = this.loco.swimMode;
+    this.hoverLook = null; this.paused = null;
+    if (H && S?.trip?.station?.tag === H) S.release('let go');
+    if (P && S?.trip === P.trip && S.trip?.hold) S.release('looked');
+  }
+
+  /* A pause builds from the novelty of what her eyes hold while she swims. A zoom leg, a look's own hold, and her goal's
+     target never pause her. */
+  _pauses(dt) {
+    const S = this.loco.swimMode, J = this.jet, B = this.brain;
+    const T = S?.trip, swimming = !!S?.on && !!S.knobs.hover && !!J && J.phase === 'thrust' && J.guide === S.guide && !!T && !T.failed && !T.station;
+    if (!swimming || this.job?.kind === 'zoom' || this.hoverLook) {
+      if (this.paused && T === this.paused.trip && T?.hold) S.release('looked');
+      this.pull = 0; this.paused = null; this._pullOn = null;
+      return;
+    }
+    if (T.hold) {
+      const P = this.paused;
+      if (P?.trip === T) {
+        const e = this._entryOf(P.id);
+        if (e && T.hold.look) this._pointOf(e, T.hold.look);
+        if (!e || this._looking(P, P.id, dt)) S.release('looked');
+      }
+      return;
+    }
+    this.paused = null;
+    // A redirect changes the trip's desire in place, which starts a new trip here.
+    if (this._pauseTrip !== T || this._pauseD !== T.d) { this._pauseTrip = T; this._pauseD = T.d; this._pausedIds.clear(); this.pull = 0; this._pullOn = null; }
+    const id = B.look, th = id ? B.know.things.get(id) : null, mine = id === B.goal?.target, goal = B.goal?.id ?? null;
+    // The pull belongs to the thing that built it: another thing in her eye, or another goal, starts it over.
+    if (goal !== this._pullGoal || (id && id !== this._pullOn)) { this.pull = 0; this._pullOn = id; this._pullGoal = goal; }
+    const nov = th && !mine && !this._pausedIds.has(id) && this.host.sees(id) && this._entryOf(id) ? th.novelty ?? 0 : 0;
+    this.pull = pausePull(this.pull, nov, dt, S.knobs);
+    // A full pull waits for room: she stops at the first spot her body fits, while the thing still holds her.
+    if (this.pull < 1) return;
+    if (S.pause({ look: this._pointOf(this._entryOf(id), [0, 0, 0]), why: `look at ${id}` }) !== true) return;
+    this.paused = { id, trip: T, seen: 0 };
+    this._pausedIds.add(id);
+    this.pull = 0;
+    this.stats.pauses++;
+    this._note(this.job, 'pause', `to look at ${id}`);
   }
 
   /* A thing whose body is lost leaves her knowledge; the core ends the goal on it once. */
@@ -917,14 +1085,21 @@ export class BrainAct {
     job.arms = [];
     if (!tipped) {
       this._pointOf(e, this._p);
-      let picks = this._best(this._p, tier, n + (avoid === null ? 0 : 1), true, e);
+      const skip = this.knobs.playFix && job.blocked?.size ? job.blocked : null;
+      let picks = this._best(this._p, tier, n + (avoid === null ? 0 : 1), true, e, skip);
+      // Only arms that failed blocked here could go: sending one again is no new tactic.
+      if (!picks.length && skip && this._best(this._p, tier, 1, true, e).length) { job.noArm = null; this._fail(job, 1, 'every arm blocked'); return false; }
       if (avoid !== null && picks.length > n) picks = picks.filter((a) => a !== avoid);
+      let unclear = 0;
       for (const a of picks.slice(0, n)) {
         if (!A.claim(a, tier)) continue;
-        if (!(how ? how(a, { ...opts, hold }) : A.reachToy(a, e, { ...opts, hold }))) { A.unclaim(a, tier); continue; }
+        A.aimMiss = false;
+        if (!(how ? how(a, { ...opts, hold }) : A.reachToy(a, e, { ...opts, hold }))) { if (A.aimMiss) unclear++; A.unclaim(a, tier); continue; }
         this._mark(a, job.id, tier, e);
         job.arms.push(a);
       }
+      // No target by the thing clears the furniture: the step fails at once, never as a wait for a free arm.
+      if (!job.arms.length && unclear && this.knobs.playFix) { job.noArm = null; this._fail(job, 1, 'no clear way to it'); return false; }
     }
     job.sent = job.arms.length > 0;
     job.at = this.time;
@@ -937,8 +1112,9 @@ export class BrainAct {
 
   _tipped() { return this.mantle.up(this._up)[1] < this.knobs.tipY; }
 
-  /* Arms ranked for point p at `tier`; `near` false skips the reach limit (self-play). An arm holding `own` stays a candidate. */
-  _best(p, tier, n, near = true, own = null) {
+  /* Arms ranked for point p at `tier`; `near` false skips the reach limit (self-play). An arm holding `own` stays a candidate,
+     and none in `skip` is one. */
+  _best(p, tier, n, near = true, own = null, skip = null) {
     const A = this.arms, L = this.loco, P = this.pose, cs = this._cands, R = A.reflexes;
     for (let a = 0; a < this.n; a++) {
       const c = cs[a], g = A.arms[a].goal, ep = A.episodes[a];
@@ -946,6 +1122,7 @@ export class BrainAct {
       c.owner = A.owner[a]; c.anchored = A.anchorCount[a] > 0;
       c.calm = !R?.state?.[a] || R.state[a] === 'calm';
       c.free = (!g || (this.mine[a] > 0 && this._ours(a, g)) || g.kind === 'gesture') && (!ep || (own && ep.toy === own)) && (L.task?.[a] ?? null) === null && a !== L.breakArm;
+      if (skip?.has(a)) c.free = false;
     }
     const eyes = P.eyeCenters(), ek = P.eyeKnobs, eye = eyes[chooseEye(P.yaw, eyes, p, ek.eyeAhead, ek.favor)];
     const k = near ? this.knobs : { ...this.knobs, reachR: Infinity };
@@ -980,6 +1157,18 @@ export class BrainAct {
     }
     job.spot = null;
     job.phase = 'side';
+  }
+
+  /* Arms that failed blocked on a goal sit out its sends to its end, through a restart of its job; one blocked while the
+     step stood paused or unsent sits out nothing. The tally's arms are taken either way. */
+  _blockArms(job, keep) {
+    const S = this.host.tally.arms;
+    if (keep) {
+      const M = this.blockedOn ??= new Map();
+      if (!job.blocked) M.set(job.id, job.blocked = new Set());
+      for (const a of S) job.blocked.add(a);
+    }
+    S.clear();
   }
 
   /* The phase her arms start the thing's work in once she is there. */
@@ -1076,20 +1265,26 @@ export class BrainAct {
   /* An inspection's handling under `gentle`: a thing she could carry is gripped, held up to her left eye, and turned a
      little, then kept in her grip for whatever comes next; one she couldn't is felt where it lies. */
   _lookOver(job, e, dt) {
-    const k = this.knobs, A = this.arms, lift = this.host.carryable(job.target);
+    const k = this.knobs, A = this.arms, lift = this.host.carryable(job.target) && job.lift !== false;
     this._track(job, e);
     if (this._touchingAny(job, e)) { job.handled += dt; this._engage('inspect'); this._boutTouch(job, e); }
     if (!job.feature && job.handled >= k.featureAt) { job.feature = true; this.brain.observe(job.target, 'feature', e.kind ?? 'shape'); }
     if (!job.sent) {
       if (job.bouts >= k.bouts || (this._explored(job.target) && job.handled >= k.handleMin) || job.handled >= k.handleMax) return this._phase(job, 'release');
-      if (!this._sendStep(job, e, lift ? 'held' : 'attend', lift ? k.gripWait + k.stageMax : k.handleHold, 1, null, this._manner(job))) return;
+      if (!this._sendStep(job, e, lift ? 'held' : 'attend', lift ? k.gripWait + k.stageMax : k.handleHold, 1, null, this._feelReach(job, lift))) return;
       this._boutStart(job);
-      job.bouts++; job.boutTouched = 0; job.eye = null;
+      job.bouts++; job.boutTouched = 0; job.eye = null; job.feel = null;
       return;
     }
     const a = job.arms[0], E = job.eye;
     if (!E) {
-      if (lift && A.episodes[a]?.h && A.episodes[a].toy === e) return this._eyeStage(job, e, a);
+      if (lift && k.feel) {
+        const f = this._feel(job, e, a, FEEL_KNOBS.segs, FEEL_KNOBS.feelMax);
+        if (f === 'hold') return this._eyeStage(job, e, a);
+        if (f === 'wait') return;
+        // A wrap that never held: she leaves it lying and feels it where it is, with a fresh bout.
+        if (f === 'failed') { this._boutEnd(job, e); if (A.episodes[a]?.toy === e) A.dropToy(a, 'felt where it lies'); this._freeArms(job.id); job.sent = false; job.feel = null; job.lift = false; return; }
+      } else if (lift && A.episodes[a]?.h && A.episodes[a].toy === e) return this._eyeStage(job, e, a);
       if (this._armsOn(job, e) && this._in(job) < (lift ? k.gripWait : k.handleHold + 1)) return;
       this._boutEnd(job, e);
       if (job.boutTouched === 0 && !this._recoiled(job)) return this._fail(job, 1, 'lost it');
@@ -1098,6 +1293,7 @@ export class BrainAct {
       return;
     }
     if (A.episodes[E.a]?.toy !== e) { job.eye = null; this._boutEnd(job, e); this._freeArms(job.id); job.sent = false; return; }
+    if (E.coil) return this._coilLift(job, e, E, dt);
     const g = A.arms[E.a].goal;
     if (g && this._ours(E.a, g) && this.time - E.at < k.stageMax) return;
     if (E.stage === 'up') return this._eyeStage(job, e, E.a);
@@ -1117,13 +1313,177 @@ export class BrainAct {
       const dx = eye[0] - c[0], dz = eye[2] - c[2], l = Math.max(1e-6, Math.hypot(dx, dz));
       E = job.eye = { a, stage: 'start', at: this.time, p0: [G[a * 3], G[a * 3 + 1], G[a * 3 + 2]],
         q: [eye[0] + (dx / l) * k.eyeOut, eye[1] + 0.01, eye[2] + (dz / l) * k.eyeOut], side: [-dz / l, 0, dx / l] };
+      // No room by her eye: she lifts it where she holds it, and with no room there either the step fails.
+      if (k.playFix && A.clearAim?.(a, E.q, undefined, E.p0) === false) {
+        E.q[0] = E.p0[0]; E.q[1] = E.p0[1] + k.liftBy; E.q[2] = E.p0[2];
+        if (!A.clearAim(a, E.q, undefined, E.p0)) { job.eye = null; return this._fail(job, 1, 'no room to lift it'); }
+      }
       this._note(job, 'to her eye', job.target);
+      // A coil that holds lifts the thing in it, so every sealed segment shares the load the whole way up.
+      const F = job.feel;
+      if (k.feel && F?.goal && A.arms[a].goal === F.goal) {
+        const p = this._pointOf(e, [0, 0, 0]), to = [E.q[0] - p[0], E.q[1] - p[1], E.q[2] - p[2]], l = Math.hypot(to[0], to[1], to[2]), M = FEEL_KNOBS.liftMax;
+        if (l > M) for (let i = 0; i < 3; i++) to[i] *= M / l;
+        Object.assign(E, { coil: true, stage: 'up', c0: p, q0: this._turnOf(e, [0, 0, 0, 1]), off: [0, 0, 0], to, held: null, turns: 0, lead0: F.goal.pts.slice(0, F.lead * 3) });
+        A.keepGrip(a);
+        return;
+      }
     }
+    this._raise(a, -1);
     const up = E.stage === 'start', q = up ? E.q : [E.q[0] + E.side[0] * k.eyeTwist, E.q[1], E.q[2] + E.side[2] * k.eyeTwist];
+    // A twist with no room holds it where it is.
+    if (!up && k.playFix && A.clearAim?.(a, q, undefined, E.q) === false) { q[0] = E.q[0]; q[1] = E.q[1]; q[2] = E.q[2]; }
     E.stage = up ? 'up' : 'turn'; E.at = this.time;
     // A reach drops the arm's toy tracking, and with it the taste hold's stretch, so the grip is kept by hand.
     A.keepGrip(a);
     if (A.reach(a, q, { speed: k.slow, hold: up ? k.eyeHold : 1 })) this._mark(a, job.id, 'held', e);
+  }
+
+  /* The coil carries the thing up toward her left eye, turns it across her view until she knows it, and sets it back down
+     where it lay, the arm still wrapped; a coil the arm loses goes on as the eye hold's reaches. */
+  _coilLift(job, e, E, dt) {
+    const k = this.knobs, A = this.arms, F = job.feel, g = F.goal, L = FEEL_KNOBS;
+    if (A.arms[E.a].goal !== g) { E.coil = false; E.stage = 'start'; E.at = this.time; return this._eyeStage(job, e, E.a); }
+    A.keepGrip(E.a);
+    const want = E.stage === 'down' ? [0, L.setDown, 0] : E.stage === 'turn' ? [E.to[0] + E.side[0] * k.eyeTwist, E.to[1], E.to[2] + E.side[2] * k.eyeTwist] : E.to;
+    if (this._coilStep(F, E, want, dt)) E.held ??= this.time;
+    if (E.held === null) return;
+    if (E.stage === 'up' && this.time - E.held >= k.eyeHold) { E.stage = 'turn'; E.held = null; return; }
+    if (E.stage === 'turn' && this.time - E.held >= 1) {
+      const known = this._explored(job.target) && job.handled >= k.handleMin;
+      if (!known && job.handled < k.handleMax && ++E.turns < k.bouts) { E.stage = 'up'; E.held = null; return; }
+      E.stage = 'down'; E.held = null; return;
+    }
+    if (E.stage !== 'down') return;
+    this._boutEnd(job, e);
+    if (A.episodes[E.a]?.toy === e) A.dropToy(E.a, 'set down');
+    this._freeArms(job.id);
+    job.eye = null;
+    return this._phase(job, 'release');
+  }
+
+  /* Moves a coil's thing toward offset `want` from where it lay, at liftSpeed; true once there. */
+  _coilStep(F, E, want, dt) {
+    const g = F.goal, o = E.off, dx = want[0] - o[0], dy = want[1] - o[1], dz = want[2] - o[2], d = Math.hypot(dx, dy, dz), step = FEEL_KNOBS.liftSpeed * dt;
+    if (d > step) { o[0] += dx * step / d; o[1] += dy * step / d; o[2] += dz * step / d; }
+    else { o[0] = want[0]; o[1] = want[1]; o[2] = want[2]; }
+    const c = this._fc ??= [0, 0, 0];
+    c[0] = E.c0[0] + o[0]; c[1] = E.c0[1] + o[1]; c[2] = E.c0[2] + o[2];
+    followTo(F.pin, g.pts, g.nrm, F.lead, c, E.q0);
+    followTo(F.face, g.face, this._fn ??= [0, 0, 0], 0, c, E.q0);
+    // The arm up to the coil swings with it; a lead left lying pins the coil in place.
+    for (let i = 0; i < F.lead; i++) for (let j = 0; j < 3; j++) g.pts[i * 3 + j] = E.lead0[i * 3 + j] + o[j] * (i + 1) / F.lead;
+    return d <= step;
+  }
+
+  /* Arm a coils on around e from its touch, tasting as it goes, until `want` segments (or all the coil covers) seal with a
+     grip: 'hold', 'wait', 'failed' after `max` s, or null before a touch it can coil from while the reach still runs. */
+  _feel(job, e, a, want, max) {
+    const A = this.arms, F = job.feel;
+    if (!F) {
+      if (!this._touching(a, e)) return null;
+      // A touch nearer the root than the coil's zone waits while the reach is still bringing the arm's outer part on.
+      if (this._distalTouch(a, e) < 0 && this._armsOn(job, e) && this._in(job) < this.knobs.gripWait) return null;
+      if (A.episodes[a] && A.episodes[a].toy !== e) A.dropToy(a, 'not the one she feels');
+      const w = this._wrapAround(a, e);
+      job.feel = { a, at: this.time, need: holdNeed(w?.cover ?? 1, want) };
+      if (w && A.wrap(a, w.path)) {
+        // Its suckers turn into the thing at the coil's middle, not the lead's.
+        const g = A.arms[a].goal, m = w.mid * 3, wf = g.k.wrapFace;
+        g.k = { ...g.k, wrapMid: FEEL_KNOBS.mid, wrapTip: FEEL_KNOBS.tip };
+        this._raise(a, w.from);
+        g.mid = w.mid; g.from = w.from; g.face[0] = g.pts[m] - g.nrm[m] * wf; g.face[1] = g.pts[m + 1] - g.nrm[m + 1] * wf; g.face[2] = g.pts[m + 2] - g.nrm[m + 2] * wf;
+        this._mark(a, job.id, 'held', e);
+        if (w.lies) { this.stats.flatFeels++; this._note(job, 'feel', `as it lies, ${w.cover} segments`); }
+        else { this.stats.wraps++; this._note(job, 'wrap', `${w.cover} segments`); }
+        const c = this._pointOf(e, [0, 0, 0]), q = this._turnOf(e, [0, 0, 0, 1]);
+        Object.assign(job.feel, { goal: g, lead: w.lead, pin: pinTo(g.pts, g.nrm, w.lead, g.count, c, q), face: pinTo(g.face, [0, 1, 0], 0, 1, c, q) });
+      }
+      else { this.stats.flatFeels++; this._note(job, 'feel', 'no wrap'); }
+      A.feel(a, e); (this._felt ??= new Uint8Array(this.n))[a] = 1;
+      job.feel.touch = this.time;
+      return 'wait';
+    }
+    // A refusal needs no handling: an ignore wears off inside feelMax, and a recoiling taste's reflex takes the arm.
+    A.feel(a, e);
+    if (this._touching(a, e)) F.touch = this.time;
+    // A feel whose arm was taken or that lost touch gives up now, not at its timeout.
+    const lost = (F.goal && A.arms[a].goal !== F.goal && !this._recoiled(job)) || this.time - F.touch > FEEL_KNOBS.lost;
+    // The coil rides the thing as it rolls or is nudged, so the arm stays on it.
+    if (F.goal && A.arms[a].goal === F.goal) {
+      const g = F.goal, c = this._pointOf(e, this._fc ??= [0, 0, 0]), q = this._turnOf(e, this._fr ??= [0, 0, 0, 1]);
+      followTo(F.pin, g.pts, g.nrm, F.lead, c, q);
+      followTo(F.face, g.face, this._fn ??= [0, 0, 0], 0, c, q);
+    }
+    // An episode's end frees the claim, so the coordinator reclaims the arm to keep its wrap.
+    if (A.owner[a] === 'idle' && this.mine[a] === job.id) A.claim(a, 'held');
+    const ep = A.episodes[a], sealed = this._sealedOn(a, e);
+    if (!lost && ep?.h && ep.toy === e && sealed >= F.need) { this.stats.feelHolds++; this.stats.feelSegs += sealed; return 'hold'; }
+    if (!lost && this.time - F.at < max) return 'wait';
+    this._raise(a, -1);
+    this.stats.liftFails++;
+    this._note(job, 'wrap', `held ${sealed} of ${F.need}`);
+    return 'failed';
+  }
+
+  /* Arm a's joints from `from` on may bend to FEEL_KNOBS.raise while it coils; -1 puts them back. */
+  _raise(a, from) {
+    const arm = this.arms.arms[a], R = arm.limRaise;
+    if (from < 0 && !this._raised?.[a]) return;
+    // A fetch holding the arm writes its folds here, so they stay.
+    if (from >= 0 || arm.goal?.kind !== 'fetch') for (let j = 0; j < arm.n; j++) R[j] = from >= 0 && j >= from ? FEEL_KNOBS.raise : 0;
+    arm._raised = true;
+    (this._raised ??= new Uint8Array(this.n))[a] = from >= 0 ? 1 : 0;
+  }
+
+  /* Arm a's most distal segment touching e inside the coil's zone, or -1. */
+  _distalTouch(a, e) {
+    const A = this.arms, S = A.S, arm = A.arms[a], from = FEEL_KNOBS.zone * arm.length;
+    for (let i = S - 1; i >= 0 && arm.arc0[i + 1] >= from; i--) if (A.touchKind[a * S + i] === 2 && A.touchEntry[a * S + i] === e) return i;
+    return -1;
+  }
+
+  /* The coil's path from arm a's most distal touch on e, or the arm's touching shape when no coil fits; null off e. */
+  _wrapAround(a, e) {
+    const A = this.arms, S = A.S, arm = A.arms[a], X = A.bodies[a].X, j = this._distalTouch(a, e);
+    const li = A.loose.indexOf(e);
+    if (li < 0) return null;
+    if (j < 0) return this._asItLies(a, e);
+    const g = a * S + j, s = [A.touchP[g * 3], A.touchP[g * 3 + 1], A.touchP[g * 3 + 2]], n = [A.touchN[g * 3], A.touchN[g * 3 + 1], A.touchN[g * 3 + 2]];
+    const i0 = Math.min(j, arm.n - 2), t = [X[i0 * 3 + 3] - X[i0 * 3], X[i0 * 3 + 4] - X[i0 * 3 + 1], X[i0 * 3 + 5] - X[i0 * 3 + 2]];
+    // The lead runs along her arm's intent chain to the touching segment, so the coil starts where the arm meets the thing.
+    const lead = arm.X.subarray(3, (i0 + 1) * 3);
+    const all = A.allSdf, sdf = A.sdf, q = this._fq ??= [0, 0, 0], at = A._looseAt + li;
+    A.world.unfocus();
+    // The thing itself and the furniture, never another toy, so the wrap ends where it meets the floor.
+    const dist = (x, y, z, out) => { const d = all.distanceTo(at, x, y, z, out), f = sdf.distance(x, y, z, q); if (f < d) { out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; return f; } return d; };
+    const r0 = arm.contactRad0 ?? arm.rad0, L = arm.length;
+    return feelPath(dist, lead, i0, s, n, t, arm.arc0[i0] + arm.len0[i0] / 2, { length: L, arc0: arm.arc0, lim: arm.lim, rad: (x) => r0[Math.max(0, Math.min(arm.n - 1, Math.round((x / L) * (arm.n - 1))))] })
+      ?? this._asItLies(a, e);
+  }
+
+  /* A thing too small or too awkward to coil around: the arm keeps the shape it touches it with, and carries that. */
+  _asItLies(a, e) {
+    const A = this.arms, S = A.S, arm = A.arms[a];
+    let j = -1, cover = 0;
+    for (let i = 0; i < S; i++) if (A.touchKind[a * S + i] === 2 && A.touchEntry[a * S + i] === e) { j = i; cover++; }
+    if (j < 0) return null;
+    const count = arm.n - 1, pts = Float64Array.from(arm.X.subarray(3, arm.n * 3)), nrm = new Float64Array(count * 3), g = (a * S + j) * 3;
+    for (let i = 0; i < count; i++) nrm.set(A.touchN.subarray(g, g + 3), i * 3);
+    return { path: { pts, nrm, count }, cover, mid: Math.min(j, count - 1), from: j, lead: j, lies: true };
+  }
+
+  /* The reach's manner, meeting the thing out along the arm when it is to wrap it. */
+  _feelReach(job, wrap) {
+    const m = this._manner(job);
+    return wrap && this.knobs.feel ? { ...m, contactArc: FEEL_KNOBS.arc } : m;
+  }
+
+  _sealedOn(a, e) {
+    const A = this.arms, S = A.S, bank = A.banks[a];
+    let n = 0;
+    for (let j = 0; j < S; j++) if (A.touchKind[a * S + j] === 2 && A.touchEntry[a * S + j] === e && bank.segSealed[j] > 0) n++;
+    return n;
   }
 
   /* The thing in job's eye hold goes to a lowering, which waits for the next goal unless told otherwise. */
@@ -1133,7 +1493,9 @@ export class BrainAct {
     const ep = E && e && this.arms.episodes[E.a];
     if (!ep?.h || ep.toy !== e) return;
     this._endLower(true);
-    this.lowering = { a: E.a, e, to: [E.p0[0], E.p0[1] + 0.01, E.p0[2]], wait: true, sent: false, at: this.time, up0: this.mantle.up(this._up)[1] };
+    // A coil sets its thing down in the coil; a tip reach would unwind it and drop the thing.
+    const coil = E.coil && job.feel?.goal && this.arms.arms[E.a].goal === job.feel.goal ? { F: job.feel, E } : null;
+    this.lowering = { a: E.a, e, to: [E.p0[0], E.p0[1] + 0.01, E.p0[2]], coil, wait: true, sent: false, at: this.time, up0: this.mantle.up(this._up)[1] };
     this.mine[E.a] = LOWER;
   }
 
@@ -1145,6 +1507,12 @@ export class BrainAct {
     if (!(ep?.h && ep.toy === L.e) || this._tipped() || this._up[1] < L.up0 - k.tipDrop) return this._endLower(true);
     if (L.wait) return;
     if (k.marks && (this.plucked || this.time - this.mealAt < k.snackPause)) { L.at += dt; return; }
+    if (L.coil) {
+      if (A.arms[L.a].goal !== L.coil.F.goal) return this._endLower(true);
+      A.keepGrip(L.a);
+      if (this._coilStep(L.coil.F, L.coil.E, [0, FEEL_KNOBS.setDown, 0], dt)) this._endLower(true);
+      return;
+    }
     if (!L.sent) { L.sent = true; L.at = this.time; if (A.reach(L.a, L.to, { speed: k.slow, hold: 0.3 })) this._mark(L.a, LOWER, 'held', L.e); }
     const g = A.arms[L.a].goal;
     if (g && this._ours(L.a, g) && this.time - L.at < k.stageMax) return;
@@ -1163,7 +1531,7 @@ export class BrainAct {
   _carryIn(job, L) {
     this.lowering = null;
     this._mark(L.a, job.id, 'held', L.e);
-    Object.assign(job, { phase: 'beat', at: this.time, sent: true, arms: [L.a], beat: 'lift', moving: false, boutTouched: 0, turned: 0 });
+    Object.assign(job, { phase: 'beat', at: this.time, sent: true, arms: [L.a], beat: 'lift', moving: false, boutTouched: 0, turned: 0, feel: null, grab: 'skip' });
     job.beatP0 = this._pointOf(L.e, [0, 0, 0]);
     if (!this.keepOn) job.playFrom ??= this.time;
     this._boutStart(job);
@@ -1432,7 +1800,7 @@ export class BrainAct {
     const A = this.arms;
     for (const a of job.arms) {
       const g = A.arms[a].goal;
-      if (this.mine[a] === job.id && g && (g.kind === 'reach' || g.kind === 'hold' || g.kind === 'fetch') && (A.track[a] === e || A.episodes[a]?.toy === e)) return true;
+      if (this.mine[a] === job.id && g && (g.kind === 'reach' || g.kind === 'hold' || g.kind === 'fetch' || g.kind === 'wrap') && (A.track[a] === e || A.episodes[a]?.toy === e)) return true;
     }
     return false;
   }
@@ -1469,7 +1837,10 @@ export class BrainAct {
   /* Only a request still the coordinator's is cancelled, by its identity: a reach a recoil saved is never resumed, and
      an arm something stronger took since keeps its new goal and claim. */
   _release(a) {
-    const A = this.arms, g = A.arms[a].goal, t = this.reqTier[a], R = A.reflexes;
+    this._raise(a, -1);
+    const A = this.arms, g = A.arms[a].goal, t = this.reqTier[a], R = A.reflexes, ep = A.episodes[a];
+    // A feel's episode outlasts its taste only while she feels; with no grip it goes back to ending on its hold.
+    if (this._felt?.[a]) { this._felt[a] = 0; if (ep && !ep.h) ep.commanded = false; }
     if (this.ask[a] && R?.stash?.[a]?.request === this.ask[a]) R.stash[a] = null;
     if (g && this._ours(a, g)) A.arms[a].moveOn();
     if (t && A.owner[a] === t && (!g || this._ours(a, g))) A.unclaim(a, t);
@@ -1524,6 +1895,12 @@ export class BrainAct {
   _pointOf(e, out) {
     const p = e.body.GetPosition();
     out[0] = p.GetX(); out[1] = p.GetY(); out[2] = p.GetZ();
+    return out;
+  }
+
+  _turnOf(e, out) {
+    const r = e.body.GetRotation();
+    out[0] = r.GetX(); out[1] = r.GetY(); out[2] = r.GetZ(); out[3] = r.GetW();
     return out;
   }
 

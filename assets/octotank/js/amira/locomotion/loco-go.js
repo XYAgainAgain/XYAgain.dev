@@ -9,7 +9,7 @@ import { TANK } from '../../config.js';
 import { section } from '../../diag/panel.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 
-/* loco.go(target, { urgency, purpose, source }): a place, a thing, or a perch spot, by the way that prices cheapest. Her eye
+/* loco.go(target, { urgency, purpose, source, ways }): a place, a thing, or a perch spot, by the way that prices cheapest. Her eye
    goes first; a command waits to land, end a stroke, and put things down. Nothing is wired until the first call. */
 
 const { seek: SEEK, planted: PLANTED } = ROLE;
@@ -39,7 +39,7 @@ export class Go {
 
   /* A goal, as a pending handle { done, desire, arrived, failed, ... } whose done resolves as loco.want's desire's does;
      with no look and no wait (a retreat) the desire itself; or why not, as a string. */
-  go(target, { urgency = null, purpose = 'approach', source = 'go' } = {}) {
+  go(target, { urgency = null, purpose = 'approach', source = 'go', ways = null } = {}) {
     const L = this.loco;
     if (!L.knobs.go) return 'getting there off';
     const t = this._resolve(target);
@@ -53,7 +53,7 @@ export class Go {
     const replaced = this.queued;
     if (replaced) this._drop(replaced, 'replaced');
     let resolve;
-    const h = { pending: true, raw: target, t, point: t.point, purpose, urgency: u, source, rec, t0: L.time, desire: null, arrived: false, failed: null, done: new Promise((r) => { resolve = r; }) };
+    const h = { pending: true, raw: target, t, point: t.point, purpose, urgency: u, source, ways: Array.isArray(ways) ? ways : null, rec, t0: L.time, desire: null, arrived: false, failed: null, done: new Promise((r) => { resolve = r; }) };
     h.resolve = resolve;
     // The look leads everything she does on purpose; a retreat goes at once.
     this._look(h);
@@ -240,7 +240,7 @@ export class Go {
     const surface = spot ? 'top' : at?.kind === 'top' ? (y >= sk.minY ? 'top' : 'floor') : at?.kind === 'face' || y > foot + k.faceRise ? 'face' : 'floor';
     const perch = !!spot || (surface === 'top' && t.kind === 'place');
     const rise = Math.max(0, y - Math.max(0.05, foot)), drop = Math.max(0, foot - Math.max(0, y));
-    const input = { flat, rise, drop, y, urgency: u, energy: e, debt: jet?.debt.debt ?? 0, surface, perch, reach: reachable(p, TANK, tk), blocked: false, route: null, lift: Math.max(cm[1], y), start: cm[1], swim: null, hop: 'no hops', squeeze: null };
+    const input = { flat, rise, drop, y, urgency: u, energy: e, debt: jet?.debt.debt ?? 0, surface, perch, reach: reachable(p, TANK, tk), blocked: false, route: null, lift: Math.max(cm[1], y), start: cm[1], swim: null, hop: 'no hops', squeeze: null, ways: h.ways };
     const speeds = { crawlCalm: L.knobs.speedCalm, crawlHurried: L.knobs.speedHurried, swimCalm: sk.speedCalm, swimFast: sk.speedRestless, launch: sk.launchT, settle: sk.settleT, swimDebt: jet?.k.swimDebt ?? 0.3, jetMeters: jet?.k.jetMeters ?? 3 };
     const out = { input, speeds, tk, swim: null, hop: null, via: null, perch: at };
     const phys = L.arms.phys, reach = this._reach ??= bodyReach(L.mantle);

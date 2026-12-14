@@ -16,7 +16,8 @@ import { ArmRecords } from './arm-records.js';
 import { ArmCrowd } from './arm-crowd.js';
 import { ArmReflexes } from './arm-reflex.js';
 import { ArmBlocked } from './arm-blocked.js';
-import { worstStretches, anatSpans, emergencyTime, rippleOrder, relaxStep, commandedStretch } from './arm-peel-core.js';
+import { worstStretches, worstBoth, anatSpans, emergencyTime, rippleOrder, relaxStep, commandedStretch } from './arm-peel-core.js';
+import { clearOf } from './aim-clear-core.js';
 
 /* Eight arm programs (arm-core.js) driving a kinematic Jolt capsule per segment. Each tick: root frames, programs and
    contact, arm-on-arm rounds, the suckers (touch, taste, flicker, grips), then the capsules follow the solved chains.
@@ -30,6 +31,7 @@ export const ARM_KNOBS = {
   capsuleStep: 0.05,     // stretch between the capsule sizes a segment can switch to
   slotGap: 0.004,        // m between arms laid side by side over one toy
   toyClear: 0.004,       // m a middle-of-the-arm contact sits over a toy's surface
+  playFix: true,         // a toy reach's target is kept a segment's radius out of the furniture (aim-clear-core.js)
   looseContact: true,    // arms lie over toys instead of passing into them (and flinging them, being kinematic)
   pushN: 2,              // N an arm can push a loose thing with; Jolt's own arm capsules skip toys unless armsHitToys is on
   breakMargin: 1,        // a grip tears once its pull passes this many times what its sealed suckers bear
@@ -96,9 +98,11 @@ export class Arms {
     this.joined = new Uint8Array(count);              // per slot, stepped in the shared solve this tick
     this.oneWay = new Uint8Array(count);              // and of those, carried by her spring without pushing back
     this.carried = new Uint8Array(count);             // set by her locomotion each tick: an arm whose stroke carries it, as a driven patch would
+    this.restBrace = new Uint8Array(count);           // set by her locomotion each tick: a resting arm bracing her, 1 draping on its rod's bends, 2 holding them
     this.handW = new Float64Array(count).fill(1);     // per slot, the share of a joined rod's root push she takes (rodKnobs.handRamp)
     this.handBank = new Float64Array(6 * count);      // per slot, the impulse and turn about the world origin a ramp held back and owes her
     this.travelling = false;                          // set by her locomotion each tick: she has somewhere to go, so her arms grip the floor
+    this.underway = false;                            // travelling as her locomotion's tick leaves it, this tick's new or finished desire included (the rest brace reads it)
     this._joinList = [];
     this._joinEntry = this.arms.map(() => ({ rod: null, p: null, q: null, oneWay: false, w: 1 }));
     // The water's velocity at a point, for the rods' drag: set once the tank's currents exist.
@@ -491,13 +495,13 @@ export class Arms {
       // Followed while the bend travels, then held: an arm that kept chasing a toy it was shoving would carry it off. Its
       // suckers keep turning toward the toy either way.
       else if (this.track[a]) {
-        if (g.kind === 'reach') this._toyTarget(a, this.track[a], g.target);
+        if (g.kind === 'reach') { this._toyTarget(a, this.track[a], g.target); if (!this.aimOk) this.blocked.unclear(a); }
         const p = this.track[a].body.GetPosition();
         if (g.face) { g.face[0] = p.GetX(); g.face[1] = p.GetY(); g.face[2] = p.GetZ(); }
       }
       // A driving rod's intent chain is a ghost: what it pokes into, its rod pushes.
       const rod = this.rods[a];
-      if (rod) { rod.gripping = !!this.episodes?.[a]?.h; if (!this.shadow) this._aimRod(a, dt); }
+      if (rod) { rod.gripping = !!this.episodes?.[a]?.h; rod.restBraced = this.restBrace[a]; rod.travelling = this.underway; if (!this.shadow) this._aimRod(a, dt); }
       // Coupled, the intent chain lies on things at its rod's girth: laid at its own thinner one, the rest shape it hands the
       // rod sinks into the floor, and the floor's push on the rod lifts and rolls her.
       if (rod) { arm.contactRad0 = this.coupling ? rod.rad0 : null; rod.coupled = this.coupling; }
@@ -514,17 +518,18 @@ export class Arms {
         // A rod laid out afresh holds no load: what was owed for it goes with the old pose.
         if (rod._fresh) this._handClear(a);
         if (joins) {
-          // A patch her spring drives carries its arm and takes nothing back: that spring is already her push and hold. So does
+          // A patch her spring drives carries its arm and, once handed over, takes nothing back: that spring is already her push and hold. So does
           // an arm her stroke carries between holds, or its swing for the next one shoves her into the wall she climbs.
-          const e = this._joinEntry[a], one = m.drive === 'force' && (m.armMode[a] !== 0 || this.carried[a] === 1), w = this._hand(a, one, dt, rod.rod.rootForce, rigid.M);
-          e.rod = rod.rod; e.p = arm.frame.p; e.q = rod._q; e.oneWay = w <= 0; e.w = w;
+          const e = this._joinEntry[a], one = m.drive === 'force' && (m.armMode[a] !== 0 || this.carried[a] === 1);
+          const w = this._hand(a, one, dt, rod.rod.rootForce, rigid.M, m.armMode[a] !== 0 && !rod._fresh && !this.underway && (rod.braceW > 0 || !!e.leave));
+          e.rod = rod.rod; e.p = arm.frame.p; e.q = rod._q; e.oneWay = w <= 0; e.w = w; e.leave = one && w > 0;
           list.push(e);
-          this.joined[a] = 1; this.oneWay[a] = one ? 1 : 0;
+          this.joined[a] = 1; this.oneWay[a] = w <= 0 ? 1 : 0;
         } else rod.commit();
         rodMs += performance.now() - t1;
       }
     }
-    this.carried.fill(0);
+    this.carried.fill(0); this.restBrace.fill(0);
     if (list.length) {
       // Her patch springs are inside the solve, so the arms' push and the springs' hold settle together.
       const C = this.coupler, rk = this.rodKnobs;
@@ -578,7 +583,7 @@ export class Arms {
       const t1 = performance.now();
       if (!shadow && dt > 0 && this.rodKnobs.toyPush === 'rod') this._rodPush(a, dt);
       // A one-way rod's momentum never reaches her, so neither does its push off her skin.
-      rod.settle(dt, this.joined[a] && !this.oneWay[a] ? this._her : null);
+      rod.settle(dt, this.joined[a] && !this.oneWay[a] ? this._her : null, this._joinEntry[a].leave ? this.handW[a] : 1);
       if (!shadow && (this.rodKnobs.grip > 0 || rod.rod._gLive)) {
         if (!gripping) { gripping = true; this.sdf.unfocus(); }
         rod.floorGrip(this.sdf, this.travelling);
@@ -676,15 +681,33 @@ export class Arms {
       const l = Math.hypot(dx, dy, dz);
       const off = l > 1e-6 ? (size * this.knobs.toyStandoff + body.rad[arm.n - 1]) / l : 0;
       out[0] = x + dx * off; out[1] = y + dy * off; out[2] = z + dz * off;
-      return arm.goal.keepOut ? this.reflexes.keepOut(a, out) : out;
+      return this._aimed(a, out, arm.n - 1, x, y + size + body.rad[arm.n - 1], z);
     }
     const fl = Math.hypot(dx, dz), ci = arm.gripAt, rk = this.rodKnobs;
     const ux = fl > 1e-6 ? 0.5 * dx / fl : 0, uz = fl > 1e-6 ? 0.5 * dz / fl : 0, ul = Math.hypot(ux, 1, uz);
     const clear = this.knobs.toyClear - (this.rods[a] && !this.shadow && rk.aim ? rk.aimPress : 0);
     const off = (size + body.rad[ci] + clear) / ul, sl = this.slot[a];
     out[0] = x + ux * off + this.slotDir[a * 2] * sl; out[1] = y + off; out[2] = z + uz * off + this.slotDir[a * 2 + 1] * sl;
+    return this._aimed(a, out, ci, x, y + size + body.rad[ci] + clear, z);
+  }
+
+  /* A toy target cleared of the furniture, else the point over the toy (x, top, z), then the keep-out; aimOk false when
+     neither clears or the keep-out pushes it back into a solid. */
+  _aimed(a, out, j, x, top, z) {
+    const goal = this.arms[a].goal, fix = this.knobs.playFix;
+    let ok = true;
+    if (fix && !this.clearAim(a, out, j)) { out[0] = x; out[1] = top; out[2] = z; ok = this.clearAim(a, out, j); }
     // A careful try after a recoil stops short of the noxious thing (arm-reflex.js).
-    return arm.goal?.keepOut ? this.reflexes.keepOut(a, out) : out;
+    const t = goal?.keepOut ? this.reflexes.keepOut(a, out) : out;
+    if (fix && ok && goal?.keepOut) ok = this.sdf.distance(t[0], t[1], t[2], this._aimN) >= this.bodies[a].rad[j] - 1e-6;
+    this.aimOk = ok;
+    return t;
+  }
+
+  /* p moved to lie segment j's radius (the grip segment's by default) clear of the furniture, leaving a solid on the side
+     of `from` (arm a's root by default); false, p untouched, if it can't be. */
+  clearAim(a, p, j = this.arms[a].gripAt, from = this.arms[a].frame.p) {
+    return clearOf(this.sdf, p, this.bodies[a].rad[j], this._aimN ??= [0, 0, 0], from);
   }
 
   /* A driving rod's reach or fetch (a stroke's foot too) aims through its rod: the intent chain goes for goal.aim, its target
@@ -724,8 +747,11 @@ export class Arms {
     if (!arm || !toy || this.reflexes?.latched(toy)) return false;
     // The goal decides tip or middle, and the target depends on which, so place it once the goal exists.
     const p = toy.body.GetPosition(), face = [p.GetX(), p.GetY(), p.GetZ()];
+    this.aimMiss = false;
     if (!arm.reach(this._toyTarget(i, toy, [0, 0, 0]), { face, ...opts })) return false;
     this._toyTarget(i, toy, arm.goal.target);
+    // No clear target: the reach just made is undone before it moves.
+    if (!this.aimOk) { arm.moveOn(); this.aimMiss = true; return false; }
     this.track[i] = toy;
     return true;
   }
@@ -1421,9 +1447,10 @@ export class Arms {
 
   /* Slot a's share of its rod's root push this tick, ramped toward 1 two-way and 0 one-way: a rod riding her holds a load
      her spring bore, and handed over in one tick it all lands on her at once. F: its root force last tick (N), M: hers (kg). */
-  _hand(a, one, dt, F, M) {
+  _hand(a, one, dt, F, M, ramp) {
     const k = this.rodKnobs, w = this.handW[a], T = k.handRamp;
-    if (one) return (this.handW[a] = 0);
+    // A rod the brace held passes its share to the spring taking its patch over handRamp, owing nothing back; any other one-way rod lets go at once.
+    if (one) return (this.handW[a] = k.leaveRamp && ramp && T > 0 && w > 0 ? Math.max(0, w - dt / T) : 0);
     // Only a load big enough to jolt her ramps; the rest goes over at once.
     const light = w === 0 && Math.hypot(F[0], F[1], F[2]) * dt < k.handOver * M;
     return (this.handW[a] = T > 0 && w < 1 && !light ? Math.min(1, w + dt / T) : 1);
@@ -1434,7 +1461,7 @@ export class Arms {
   _bank(list, dt, sm, ss, c) {
     const B = this.handBank, T = this.rodKnobs.handRamp, f = T > 0 ? Math.min(1, dt / T) : 1, rel = this._rel ??= [0, 0, 0, 0, 0, 0];
     for (const e of list) {
-      if (!(e.w > 0 && e.w < 1) || e.oneWay || !e.hP) continue;
+      if (!(e.w > 0 && e.w < 1) || e.oneWay || e.leave || !e.hP) continue;
       const o = 6 * this._joinEntry.indexOf(e);
       if (o < 0) continue;
       if (e.rod.failed) { this._handClear(o / 6); continue; }
@@ -1459,9 +1486,12 @@ export class Arms {
     this.handBank.fill(0, 6 * a, 6 * a + 6);
   }
 
+  /* The brace's held shape lives in a chain-driven rest, and it bears her only through the shared solve. */
+  braceable(a) { return !!this.rods[a] && this.coupling && this.rodKnobs.rest === 'chain'; }
+
   /* Drops every ramp and what it owed her, as an explicit move of her body (Tip her) does to her owed momentum. */
   handReset() {
-    this.handW.fill(1);
+    for (let a = 0; a < this.handW.length; a++) this.handW[a] = this.rodKnobs.leaveRamp && this._joinEntry[a].leave ? 0 : 1;
     this.handBank.fill(0);
   }
 
@@ -1539,8 +1569,8 @@ export class Arms {
       if (st.kind[j]) { rod.sealForce(j + 1, f3); tear(j, Math.hypot(f3[0], f3[1], f3[2]), Math.max(k.minGrip, st.cap[j]), 'rod'); }
     }
     const grace = !!rk.grace && !!this.sealIntent, intent = grace ? this._intent(a) : INTENT.touch, peel = grace && !!rk.peel;
-    // Without grace, a gesture whose suckers are quiet seals nothing and lets go of what it held, as its intent does under grace.
-    const hushed = !grace && body.intent.goal?.kind === 'gesture' && this.assigned?.[a]?.intent === 0;
+    // Without grace, a gesture whose suckers are quiet, or an idle arm assigned release, seals nothing and lets go of what it held, as its intent does under grace.
+    const asg = this.assigned?.[a], gk = body.intent.goal?.kind, hushed = !grace && asg?.intent === 0 && (gk === 'gesture' || (!gk && !!asg.release));
     this._peelN = 0;
     // Drag relax can run with no seal peeling, so either one left on is cleared.
     if (!peel && (this.peelLive?.[a] || this.relaxing?.[a])) this._peelOff(a);
@@ -1571,7 +1601,9 @@ export class Arms {
     }
     // Stuck and drawn out past popStretch of its own length (her body walking off, a toy dragging it), every seal pops.
     if (grab && rod.nSeals && !peel) {
-      const worst = worstStretch(X, I, st.kind, S), ss = this.sealStats;
+      // With sealBirth it pops on strain since each seal's birth, or on one seal past both its intent span and its anatomical length.
+      const W = rk.sealBirth ? worstStretches(X, I, body.intent.len0, st.kind, S, this._ws ??= [1, 1, -1], st.s0) : null;
+      const worst = W ? Math.max(W[0], worstBoth(X, I, body.intent.len0, st.kind, S)) : worstStretch(X, I, st.kind, S), ss = this.sealStats;
       if (worst > ss.stretch) ss.stretch = worst;
       if (worst > ss.stretchMax) ss.stretchMax = worst;
       if (worst >= rk.popStretch) {
@@ -1589,9 +1621,11 @@ export class Arms {
     }
     const ep = this.episodes[a], held = ep?.h ? this._segAt(body, ep.arc) : -99, pg = body.intent.goal?.kind === 'plant' ? body.intent.goal : null;
     if (st.plant && st.plant !== pg) { if (st.plantSeg >= 0) { if (peel) this._ask(a, st.plantSeg, 'plant', 0); else drop(st.plantSeg, 'plant'); } st.plant = null; st.plantSeg = -1; }
-    const pj = pg ? Math.max(0, Math.min(S - 1, pg.seg)) : -1, An = peel ? anatSpans(X, body.intent.len0, S + 1, this._anat) : null;
+    const pj = pg ? Math.max(0, Math.min(S - 1, pg.seg)) : -1, An = peel || (grab && rk.sealBirth) ? anatSpans(X, body.intent.len0, S + 1, this._anat ??= new Float64Array(S + 1)) : null;
+    // Under peel the anatomical span bars a seal; without peel the intent span does, and with sealBirth only once the anatomical span is past too.
+    const long = (i) => (peel ? An[i] : spanStretch(X, I, i)) >= rk.popStretch && !(!peel && An && An[i] < rk.popStretch);
     // A plant skips the refractory but not the stretch: a foot sealed on a span already past popStretch only pops.
-    if (pg && !st.plant && pg.point?.every(Number.isFinite) && !(grab && (An ? An[pj + 1] : spanStretch(X, I, pj + 1)) >= rk.popStretch)) {
+    if (pg && !st.plant && pg.point?.every(Number.isFinite) && !(grab && long(pj + 1))) {
       const j = pj, r = body.rad[j + 1];
       drop(j, 'plant');
       for (let i = 0; i < 3; i++) A[j * 3 + i] = pg.point[i] + pg.normal[i] * r;
@@ -1631,7 +1665,7 @@ export class Arms {
         }
         // Grabby, a patch drawn out past popStretch already can't take hold: it would only pop on the spot. Under grace an arm
         // recoiling seals nothing, and a seal forms only on a surface it can name.
-        if (!st.kind[j] && want && !(grab && (An ? An[i] : spanStretch(X, I, i)) >= rk.popStretch) && (!grace || (intent > INTENT.none && this._sealBirth(a, j, st, body, kind, entry)))) {
+        if (!st.kind[j] && want && !(grab && long(i)) && (!grace || (intent > INTENT.none && this._sealBirth(a, j, st, body, kind, entry)))) {
           st.kind[j] = kind; st.toy[j] = kind === 2 ? entry : null; st.at[j] = st.t0[j] = t; st.grip[j] = this._scale[j] || 1; st.cap[j] = grab ? bank.segHard[j] * st.grip[j] : bank.segCeil[j];
           if (!grace && kind === 2) {
             // Kept in the toy's frame, so the anchor rides the toy.
@@ -1690,6 +1724,7 @@ export class Arms {
         this._pend[np++] = j;
         continue;
       }
+      if (!rod.sealed[i]) st.s0[j] = spanStretch(X, I, i);
       // A seal limited while grace was on lets its limits go when grace is switched off, or the sliding anchor yo-yos.
       if (rod.sLim?.[i]) rod.seal(i, ax, ay, az, { compliance: rk.sealCompliance, maxForce: ceil, shear: Infinity, adhesion: Infinity });
       else rod.seal(i, ax, ay, az, { compliance: rk.sealCompliance, maxForce: ceil });
@@ -1724,7 +1759,7 @@ export class Arms {
       // A new seal whose node sits farther off its surface than its adhesion could draw in would only let go at once.
       const off = (X[o] - P6[w]) * nrm[0] + (X[o + 1] - P6[w + 1]) * nrm[1] + (X[o + 2] - P6[w + 2]) * nrm[2];
       const ok = !(fresh && off > ad * cc) && rod.seal(i, P6[w], P6[w + 1], P6[w + 2], { compliance: cc, maxForce: Math.max(k.minGrip, st.cap[j]), shear: sh, adhesion: ad, normal: nrm });
-      if (ok) { st.shear[j] = sh; st.adh[j] = ad; this.sealStats.live++; continue; }
+      if (ok) { if (fresh) st.s0[j] = spanStretch(X, I, i); st.shear[j] = sh; st.adh[j] = ad; this.sealStats.live++; continue; }
       if (!fresh) { if (st.kind[j] === 4) st.plantSeg = -1; drop(j, 'lost'); rest(j); continue; }
       st.kind[j] = 0; st.toy[j] = null; this.counts.seals--;
       if (st.plantSeg === j) { st.plant = null; st.plantSeg = -1; }
@@ -1737,8 +1772,8 @@ export class Arms {
     const st = this.seals[a], body = this.rods[a], rod = body.rod, arm = body.intent, rk = this.rodKnobs, S = this.S, t = this.time;
     const f3 = this._f3, g = arm.goal, flinch = g?.kind === 'recoil', F2 = INTENT.firm, N = st.N, floor = LOCO_KNOBS.floorCos;
     // Drag relax may lengthen an arm whose job doesn't need it short: not a grip, a fetch, a wrap, a hold on what it reached
-    // for, or a station's foot (firm), which is her pivot through a turn.
-    const relax = !!rk.dragRelax && !this.episodes[a]?.h && g?.kind !== 'fetch' && !(g?.kind === 'wrap' && !rk.relaxWraps) && !(g?.kind === 'hold' && this.track[a]) && !(g?.kind === 'plant' && g.firm);
+    // for, a station's foot (firm), which is her pivot through a turn, or a resting anchor (an assignment marked hold).
+    const relax = !!rk.dragRelax && !this.episodes[a]?.h && g?.kind !== 'fetch' && !(g?.kind === 'wrap' && !rk.relaxWraps) && !(g?.kind === 'hold' && this.track[a]) && !(g?.kind === 'plant' && g.firm) && !this.assigned?.[a]?.hold;
     let applied = 0, skid = false, jd = -1;
     for (let j = 0; j < S; j++) {
       const i = j + 1;
@@ -1778,7 +1813,7 @@ export class Arms {
         && (slid > DRAG_SLIDE * dt || F >= DRAG_LOAD * Math.max(st.shear[j], st.adh[j]))) jd = j;
     }
     this.sealApplied[a] = applied;
-    const W = worstStretches(body.X, arm.X, arm.len0, st.kind, S, this._ws ??= [1, 1, -1]), ss = this.sealStats;
+    const W = worstStretches(body.X, arm.X, arm.len0, st.kind, S, this._ws ??= [1, 1, -1], rk.sealBirth ? st.s0 : null), ss = this.sealStats;
     const strain = rod.nSeals ? W[0] : 0, rate = strain > 0 && this.sealStrain[a] > 0 ? (strain - this.sealStrain[a]) / dt : 0;
     this.sealStrain[a] = strain; this.sealAnat[a] = rod.nSeals ? W[1] : 1;
     if (rod.nSeals) {
@@ -1849,6 +1884,13 @@ export class Arms {
     this.banks[a].releaseSeg(j);
     this.peelLive[a] = 1;
     return true;
+  }
+
+  /* Arm a's releases asked for intent and not yet begun are withdrawn; _letGo asks again for any its intent still owes. */
+  unaskIntent(a) {
+    const st = this.seals[a];
+    if (!st?.pAt) return;
+    for (let j = 0; j < this.S; j++) if (!st.pKind[j] && st.pAt[j] === st.pAt[j] && st.pWhy[j] === 'intent') st.pAt[j] = NaN;
   }
 
   /* Queues seal j of arm a to let go with this tick's ripple; false if it already is. */
@@ -2110,6 +2152,15 @@ export class Arms {
     return true;
   }
 
+  /* Arm n's episode on toy, begun if it has none, lasts until something lets it go, so a wrap keeps tasting and sealing.
+     False while the arm is on another thing or leaves this one alone. */
+  feel(n, toy) {
+    const a = this.slotOf(n);
+    if (a < 0 || !toy || tasteRecoils(toy.taste ?? toy.tag) || this._ignored(a, toy) || (this.episodes[a] && this.episodes[a].toy !== toy)) return false;
+    (this.episodes[a] ?? this._start(a, toy)).commanded = true;
+    return true;
+  }
+
   releaseAll() {
     for (let a = 0; a < this.arms.length; a++) {
       this._end(a, true, 'release');
@@ -2208,7 +2259,7 @@ export class Arms {
 export function graceSeals(S) {
   return {
     P: new Float64Array(S * 3), N: new Float64Array(S * 3), prim: new Int32Array(S).fill(-1), pose: new Float64Array(S * 7),
-    int: new Uint8Array(S), riseT: new Float64Array(S).fill(-1), pre: new Float64Array(S).fill(NaN), shear: new Float64Array(S), adh: new Float64Array(S),
+    int: new Uint8Array(S), riseT: new Float64Array(S).fill(-1), pre: new Float64Array(S).fill(NaN), shear: new Float64Array(S), adh: new Float64Array(S), s0: new Float64Array(S),
     ...peelSeals(S),
   };
 }

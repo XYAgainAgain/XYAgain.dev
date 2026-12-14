@@ -171,6 +171,12 @@ export class ArmBlocked {
     this.arms.records?.note?.(a, 'cleared', 'side-stepped past what blocked it');
   }
 
+  /* A tracked reach whose target can't be kept clear of the furniture moves on as one inside a solid does. */
+  unclear(a) {
+    if (!this.knobs.on) { this.arms.arms[a].moveOn(); this.arms.records?.note?.(a, 'moveOn', 'blocked'); return; }
+    this.counts.inside++; this._moveOn(a, this.arms.arms[a], this.watch[a], 'inside', 0, 'no clear way to its target');
+  }
+
   _moveOn(a, arm, st, kind, gap, text) {
     this._event(a, kind, arm.goal, gap);
     if (text) this.arms.records?.note?.(a, 'blocked', text);

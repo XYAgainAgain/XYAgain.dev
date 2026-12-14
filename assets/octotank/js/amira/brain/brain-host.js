@@ -21,10 +21,12 @@ export class BrainHost {
     this.knobs = { ...HOST_KNOBS, ...knobs };
     this.clock = brainClock({ real, seed });
     this.real = real;
-    if (!this.knobs.legible) { this.knobs.simClock = false; this.knobs.restBreath = false; }
+    if (!this.knobs.legible) { this.knobs.simClock = false; this.knobs.restBreath = false; this.knobs.zoom = false; this.knobs.feel = false; }
+    // Only the coordinator flies a spell, so without it she is never offered one.
+    if (!this.knobs.act || !loco) this.knobs.zoom = false;
     this.sim = real && this.knobs.simClock ? new SimClock() : null;
     this.time = 0;
-    this.brain = new Brain({ now: this.sim ? this.sim.ms : this.clock(0), seed, tab: 'local', evidence: this.knobs.keep,
+    this.brain = new Brain({ now: this.sim ? this.sim.ms : this.clock(0), seed, tab: 'local', evidence: this.knobs.keep, zoom: this.knobs.zoom,
       start: this.knobs.legible ? { fun: this.knobs.startFun } : null });
     this.brain.keepCommit = !!this.sim;
     this.brain.organicRetry = this.knobs.legible;
@@ -38,6 +40,7 @@ export class BrainHost {
     // crawl's pull doesn't tear her grip (granite and shell boxes do).
     this._carryable = toys.map((t) => { const w = t.water?.weightInWater ?? 0; return extent(t.kind, t.size) <= this.knobs.carrySize && w > 0 && w < this.knobs.carryMax; });
     this._home = toys.map(() => false);
+    this._feltR = toys.map((t) => (t.kind === 'sphere' ? t.size[0] : t.kind === 'box' ? Math.min(...t.size) : t.size[1]));
     this.ticks = 0;
     this.effort = 0;
     this.inDen = false;
@@ -56,17 +59,18 @@ export class BrainHost {
     this._jetSeen = jet?.last ?? null;
     this._list = []; this._eyes = []; this._touching = [];
     this._acc = arms.arms.map(() => new Map()); this._free = []; this._p = [0, 0, 0]; this._hit = hitRecord();
-    this._rep = { goal: 0, crawl: 0, jets: 0, failed: 0 }; this._rel = { goal: 0, released: true };
+    this._rep = { goal: 0, crawl: 0, jets: 0, swims: 0, failed: 0 }; this._rel = { goal: 0, released: true };
     this._den = { id: DEN, dist: 0, usable: true }; this._placesIn = { den: this._den };
     this._modeIn = { urgent: false, target: false, looked: false, changed: false };
     this._reaching = new Array(arms.arms.length).fill(null);
+    this._marked = new Array(arms.arms.length).fill(null);
     this._recoiling = new Array(arms.arms.length).fill(false);
     this._look = { id: null, toy: -1, mode: null, reach: false, goal: 0 };
     this.msBuf = new Float32Array(STAT_WINDOW); this.msCount = 0;
     if (attention) attention.brain = this;
     if (den) den.gate = () => this._denGate();
     this.snails = null; this._snailSights = new Map(); this._sawAt = -1;
-    this.act = this.knobs.act && loco ? new BrainAct(this, { seed, knobs: this.knobs.legible ? {} : LEGIBLE_OFF }) : null;
+    this.act = this.knobs.act && loco ? new BrainAct(this, { seed, knobs: this.knobs.legible ? { feel: !!this.knobs.feel } : LEGIBLE_OFF }) : null;
   }
 
   /* The snails she can see and eat; one that is eaten or leaves is gone to the brain. */
@@ -112,18 +116,19 @@ export class BrainHost {
     const speed = this._started ? Math.hypot(P[0] - c[0], P[2] - c[2]) / dt : 0;
     c[0] = P[0]; c[1] = P[1]; c[2] = P[2]; this._started = true;
     this.effort = follow(this.effort, effortOf(speed, this.knobs), dt, this.knobs.effortTau);
-    let jets = 0;
+    let jets = 0, swims = 0;
     const last = this.jet?.last ?? null;
-    if (last && last !== this._jetSeen) { this._jetSeen = last; if (last.kind === 'jet') { jets = 1; this.jets++; } }
+    if (last && last !== this._jetSeen) { this._jetSeen = last; if (last.kind === 'jet') { jets = 1; this.jets++; } else if (this.knobs.zoom && last.reason !== 'drop') swims = 1; }
+    const g = B.goal?.phase === 'go' ? B.goal : null, rep = this._rep, C = this.act?.knobs.playFix ? this.act : null, M = this._marked;
     for (let a = 0; a < A.arms.length; a++) {
       const tr = A.track[a];
       this._reaching[a] = tr ? thingOf(tr).id : null;
       const r = A.reflexes?.state[a];
       this._recoiling[a] = !!r && r !== 'calm';
+      M[a] = C && g && C.mine[a] === g.id && C.reqOn[a] ? thingOf(C.reqOn[a]).id : null;
     }
-    const g = B.goal?.phase === 'go' ? B.goal : null, rep = this._rep;
-    this.failed = this.tally.update(A.records, g, this._reaching, this._recoiling);
-    rep.goal = g ? g.id : 0; rep.crawl = this.effort; rep.jets = jets; rep.failed = g ? (this.act?.knobs.on ? this.act.failedFor(g.id) : this.failed) : 0;
+    this.failed = this.tally.update(A.records, g, this._reaching, this._recoiling, C ? M : null);
+    rep.goal = g ? g.id : 0; rep.crawl = this.effort; rep.jets = jets; rep.swims = swims; rep.failed = g ? (this.act?.knobs.on ? this.act.failedFor(g.id) : this.failed) : 0;
     B.report(rep);
     const R = B.release;
     if (R && (!this.onRelease || this.onRelease(R))) { this._rel.goal = R.id; B.report(this._rel); }
@@ -132,22 +137,26 @@ export class BrainHost {
   /* Every arm's touches since the brain last sensed, gripped toys included: the brain samples contact at 4 Hz, a flickering
      touch slips between samples, and a grip can hold a toy its sucker side no longer lies against. */
   _contacts() {
-    const A = this.arms, out = this._touching;
-    for (const o of A.tastes) this._touch(o.arm, o.thing, o.kind, o.taste, o.novelty);
+    const A = this.arms, out = this._touching, N = A.touchN, G = A.gripPos;
+    for (const o of A.tastes) {
+      // A toy's middle lies its smallest half-size in from the felt surface; a snail is placed at the touch.
+      const i = this.toyAt.get(o.thing), r = i !== undefined ? this._feltR[i] : this.snails?.get(o.thing) ? 0 : NaN, q = (o.arm * A.S + o.seg) * 3;
+      this._touch(o.arm, o.thing, o.kind, o.taste, o.novelty, o.point[0] - N[q] * r, o.point[1] - N[q + 1] * r, o.point[2] - N[q + 2] * r);
+    }
     for (let a = 0; a < A.arms.length; a++) {
       const ep = A.episodes[a];
-      if (ep?.h) { const th = thingOf(ep.toy); this._touch(a, th.id, th.kind, ep.taste, undefined); }
+      if (ep?.h) { const th = thingOf(ep.toy); this._touch(a, th.id, th.kind, ep.taste, undefined, G[a * 3], G[a * 3 + 1], G[a * 3 + 2]); }
     }
     out.length = 0;
     for (const m of this._acc) for (const c of m.values()) out.push(c);
     return out;
   }
 
-  _touch(a, thing, kind, taste, novelty) {
+  _touch(a, thing, kind, taste, novelty, fx, fy, fz) {
     const m = this._acc[a];
     let c = m.get(thing);
     if (!c) { c = this._free.pop() ?? {}; c.arm = a; c.thing = thing; c.novelty = novelty; m.set(thing, c); }
-    c.kind = kind; c.taste = taste;
+    c.kind = kind; c.taste = taste; c.fx = fx; c.fy = fy; c.fz = fz;
     if (novelty !== undefined) c.novelty = novelty;
   }
 

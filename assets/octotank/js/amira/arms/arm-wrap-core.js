@@ -59,7 +59,8 @@ export function wrapTargets(arm, T, K, dt) {
   if (!finite3(F.p)) return 0;
   const ci = g.ci = wrapChain(F.p, g.pts, g.count, arm.len, P);
   arm.bendsFromPoints(P, T, S, arm.lim);
-  const sb = ak.stiffBehind, from = Math.max(1, ci - 1);
+  // `from`, when set, is the chain point a lead laid along the arm hands over to the wrap at.
+  const sb = ak.stiffBehind, from = Math.max(1, (g.from ?? ci) - 1);
   for (let j = 0; j < S; j++) {
     if (j < from) { K[j] = sb * k.wrapBase; continue; }
     const s = (j - from) / Math.max(1, S - 1 - from);

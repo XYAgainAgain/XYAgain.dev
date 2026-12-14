@@ -61,6 +61,13 @@ export const LOCO_KNOBS = {
   stanceSpeed: 0.01,      // m/s under which her crown counts as settled
   stanceSettle: 0.5,      // s settled before the stance takes hold
   restRide: true,         // with nowhere to go and no stance yet, her free arms ride her one-way, as under the stance
+  restBrace: true,        // and all but braceFeelers of them brace her two-way instead, draping until she is still, then holding their shape
+  braceFeelers: 1,        // free arms nearest her heading that keep feeling, riding her one-way, while the rest brace
+  braceGrips: true,       // an anchor that grips something with no program sending it keeps bracing, the thing in hand
+  braceSpeed: 0.01,       // m/s her crown's speed must fall under, and her spin under braceSpin, before a bracing arm holds its shape
+  braceSpin: 0.15,        // rad/s
+  braceTau: 0.3,          // s her speed and spin are smoothed over for that
+  stanceYield: 1,         // s a stance formed out of a brace takes to let her down onto what is under her (the rods' relaxTau); 0 pins her
   turnCap: 2.7,           // N a station may pull with while she turns on it
   turnFreeCoupled: 0.5,   // sharing her arms' solve, the share of that a commanded turn's free arms push their bases along it with
   pairWeights: [0.3, 0.5, 1.0, 0.9, 0.9, 1.0, 0.5, 0.3],   // by arm: pair 3 pushes most, then 4, 2, and 1

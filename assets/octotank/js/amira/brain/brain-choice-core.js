@@ -2,7 +2,7 @@ import { moodTilt } from './brain-mood-core.js';
 import { claimWins } from '../locomotion/loco-carry-core.js';
 
 /* A candidate: { key, kind, family, target, benefits: { meter: amount }, direct, want, opinion, opinionWeight, travel,
-   effort, recency, unreachable, gated, commit, tier }; every adjustment defaults to 1. */
+   effort, recency, unreachable, gated, vigor, commit, tier }; every adjustment defaults to 1. */
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 const num = (x, d) => (Number.isFinite(x) ? x : d);
@@ -59,7 +59,7 @@ export function scoreCandidate(c, ctx, T) {
   const bonus = c.want ? T.choice.wantBonus : 0;
   const adj = (1 + num(c.opinionWeight, T.adjust.opinion) * clamp(num(c.opinion, 0), -1, 1))
     * clamp(num(c.travel, 1), 0, 1) * Math.max(T.adjust.effortMin, Math.min(1, num(c.effort, 1)))
-    * Math.max(0, num(c.recency, 1)) * Math.max(0, num(c.unreachable, 1)) * (c.gated ? T.adjust.gatedPlay : 1);
+    * Math.max(0, num(c.recency, 1)) * Math.max(0, num(c.unreachable, 1)) * (c.gated ? T.adjust.gatedPlay : 1) * clamp(num(c.vigor, 1), 0, 1);
   const meterPart = T.choice.scale * base * tilt, direct = num(c.direct, 0) * tilt;
   const score = (meterPart + direct + bonus) * adj;
   return { key: c.key, cand: c, score: Number.isFinite(score) ? score : 0, parts, meterPart, direct, bonus, tilt, adj };
@@ -81,7 +81,7 @@ export function drawTopThree(scored, u, T) {
 }
 
 const VERB = { inspect: 'inspect', play: 'play with', eat: 'eat', rest: 'rest in', shelter: 'shelter at', keep: 'carry home',
-  arrange: 'arrange', improve: 'improve', company: 'visit', patrol: 'patrol', aimless: 'drift' };
+  arrange: 'arrange', improve: 'improve', company: 'visit', patrol: 'patrol', zoom: 'zoom around', aimless: 'drift' };
 const WANT = { inspect: 'new thing', revisit: 'it moved', investigate: 'touched it', follow: 'just learned it', keep: 'strayed from her den',
   different: 'restless', project: 'project', improve: 'inspired' };
 const LANE = { eat: 'starving', rest: 'exhausted', shelter: 'alarmed' };

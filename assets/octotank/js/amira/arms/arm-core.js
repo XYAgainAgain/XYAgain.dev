@@ -1168,6 +1168,7 @@ export class Arm {
     this.restCurl = 0;        // a share of the resting curl its gathered rest keeps at least (loco-perch.js: arms held close on a perch)
     this.restAsks = null;     // controllers asking it to rest apart from `resting` (a Set of names); either one rests it
     this.restW = 0;
+    this.restTo = NaN;        // 0–1, the rest weight loco-rest.js asks for, over `resting` and restAsks; NaN leaves them be
     this.calm = 0;            // 0–1, how calm its awake idle is told to be (loco-living.js); calmW follows it
     this.calmW = 0;
     this.awake = [0, 0];      // the awake idle bend's direction in the root frame, smoothed
@@ -1953,8 +1954,9 @@ export class Arm {
     const Fp = this.frame.p;
     this._jumped = this.started && !(len3(Fp[0] - this.P[0], Fp[1] - this.P[1], Fp[2] - this.P[2]) <= k.jumpReset);
     const restRate = dt / Math.max(1e-3, k.restTau);
-    const resting = this.resting || this.restAsks?.size > 0;
-    this.restW = !this.started ? (resting ? 1 : 0) : Math.max(0, Math.min(1, this.restW + (resting ? restRate : -restRate)));
+    const resting = this.resting || this.restAsks?.size > 0, to = this.restTo;
+    if (to >= 0) this.restW = !this.started ? to : this.restW + Math.max(-restRate, Math.min(restRate, to - this.restW));
+    else this.restW = !this.started ? (resting ? 1 : 0) : Math.max(0, Math.min(1, this.restW + (resting ? restRate : -restRate)));
     if (this.calm > 0 || this.calmW > 0) this._calmStep(dt);
     this._idleTargets(dt, world);
     let gripWant = 0;

@@ -20,8 +20,8 @@ function resist(value, delta, limit) {
 }
 
 export class TankCamera {
-  constructor(camera, canvas, { animals = [], scenery = [], say = () => {} } = {}) {
-    Object.assign(this, { camera, canvas, animals, scenery, say });
+  constructor(camera, canvas, { animals = [], scenery = [], critters = () => [], say = () => {} } = {}) {
+    Object.assign(this, { camera, canvas, animals, scenery, critters, say });
     this.knobs = { ...CAMERA_KNOBS };
     this.focus = new THREE.Vector3(0, TANK.h / 2, 0);
     this.current = this.focus.clone();
@@ -87,7 +87,10 @@ export class TankCamera {
 
   vertex(target, out = this.point) {
     const { mesh, index, instanceId } = target;
-    if (!mesh.parent || !mesh.geometry.attributes.position || index >= mesh.geometry.attributes.position.count) return null;
+    let root = mesh;
+    while (root.parent) root = root.parent;
+    // An eaten snail's body still has its group as parent, so only a mesh under the scene counts.
+    if (!root.isScene || !mesh.geometry.attributes.position || index >= mesh.geometry.attributes.position.count) return null;
     mesh.updateWorldMatrix(true, false);
     drawnVertex(mesh, index, out);
     if (instanceId !== undefined) { mesh.getMatrixAt(instanceId, this.instance); out.applyMatrix4(this.instance); }
@@ -99,7 +102,11 @@ export class TankCamera {
     if (this.tracking) {
       const point = this.vertex(this.tracking);
       if (point) this.focus.copy(point).add(this.offset);
-      else this.release();
+      else {
+        const name = this.tracking.mesh.userData.trackName;
+        this.release();
+        if (name) this.say(`Camera tracking released: ${name} is gone`);
+      }
     }
     this.limit();
     const motion = this.resetMotion;
@@ -216,7 +223,7 @@ export class TankCamera {
     const rect = this.canvas.getBoundingClientRect();
     const local = new THREE.Vector2(x - rect.left, y - rect.top);
     let best = null, score = this.knobs.pickRadius ** 2;
-    for (const mesh of this.animals) {
+    for (const mesh of [...this.animals, ...this.critters()]) {
       if (!mesh.visible || !mesh.geometry?.attributes.position || mesh.isInstancedMesh) continue;
       mesh.updateWorldMatrix(true, false);
       const count = mesh.geometry.attributes.position.count;
@@ -267,7 +274,8 @@ export class TankCamera {
     this.pinnedFraming = true;
     this.zoomAnchor = null; this.lean.set(0, 0);
     this.focus.copy(this.point); this.limit();
-    this.say(this.animals.includes(target.mesh) ? 'Camera tracking Amira' : 'Camera anchored to scenery');
+    const name = target.mesh.userData.trackName ?? (this.animals.includes(target.mesh) ? 'Amira' : null);
+    this.say(name ? `Camera tracking ${name}` : 'Camera anchored to scenery');
   }
 
   release() {

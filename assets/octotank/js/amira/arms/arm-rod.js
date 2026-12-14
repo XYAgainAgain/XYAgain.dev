@@ -2,7 +2,7 @@ import { ROD_KNOBS, frameQuat, jointQuat } from './arm-rod-core.js';
 import { CoupledRod } from './arm-rod-coupled.js';
 import { restArm, armVolume, projectPoint, travelPoint, focusChain, chainBends, bodyRadius } from './arm-core.js';
 import { solidsOf, capLength, sidePush, foldTarget } from './arm-clear-core.js';
-import { gatherWeight, liveBends, gatherRest, rideStep, curlFloor } from './arm-gather-core.js';
+import { gatherWeight, liveBends, gatherRest, rideStep, curlFloor, blendBends, rollBends } from './arm-gather-core.js';
 import { pumpTurn, pumpAxis } from './arm-plant-core.js';
 
 /* A rod arm's body chain: the intent Arm keeps its programs and its chain, its chain's bends set the rod's rest shape, and the
@@ -97,6 +97,7 @@ export const ROD_ARM_KNOBS = {
   peelFast: 3,           // ticks an emergency release takes
   peelStretch: 1.35,     // unexpected strain (arc over the commanded length) from which it paces itself by the stretch rate
   popHard: 1.6,          // unexpected strain at which whatever still holds lets go at once
+  sealBirth: true,       // a seal's unexpected strain counts from the least its span reached since it formed, never under 1
   // Drag relax: a firm hold being dragged off, whose job doesn't need the arm short, lengthens the span to it toward
   // dragMax at what its suckers bear, then pops; while it runs, the hold may slide dragSlipMax.
   dragRelax: true,
@@ -120,10 +121,12 @@ export const ROD_ARM_KNOBS = {
   coupleExtra: 0,        // iterations a short coupled step may add (the lone rod's own step keeps its three)
   handRamp: 0.15,        // s a rod handed back to her two-way takes to push her in full; 0 hands its whole root load over at once
   handOver: 0.02,        // m/s: a root load that would change her speed less than this in one tick goes over at once
+  leaveRamp: true,       // a rod the rest brace held hands its share down over handRamp as her spring takes its patch, whatever its load
   looseStroke: true,     // coupled, a stroke's seek and plant don't firm the arm: braced, a foot pressed for its seal levers her over
 };
 
 const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+const NO_HOLD = Object.freeze({ on: false, w: 0, seed: false, creep: false, drop: false, tw: null, lam: null });
 
 /* Her arm numbers that get rod bodies from the ?rods flag: all of them when it is absent or 'all', else the listed ones
    (so 'none', or an empty list, gives none). */
@@ -248,6 +251,8 @@ export class RodArm {
     this._s3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     this.clearStats = { capped: 0, pushed: 0, reverted: 0, folded: 0 };
     this.gatherW = 0;                     // how far the rest shape has let go of the chain for the relaxed one (arm-gather-core.js)
+    this.restBraced = 0;                  // set from outside each tick (Arms.restBrace): 1 drapes on the rod's bends, 2 holds them
+    this.travelling = false;              // set from outside each tick (Arms.underway)
     this._sync();
   }
 
@@ -272,6 +277,7 @@ export class RodArm {
     this.rod = new CoupledRod({ len: arm.len0, rad: this.drawRad0, mass: this.mass }, this.k);
     this.restGen = arm.restGen;
     this.started = false;
+    this._hold = null;
     this._resets = 0;
   }
 
@@ -284,7 +290,7 @@ export class RodArm {
     const want = this.gripping || ((kind === 'hold' || kind === 'plant') && !stroke) || kind === 'fetch' || kind === 'wrap' ? 1 : 0;
     this.grab = !this.started ? want : this.grab + (want - this.grab) * (dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.grabTau)) : 0);
     if (k.rest === 'targets') {
-      this.gatherW = 0;
+      this.gatherW = 0; this._hold = null;
       rod.setRestFromBends(arm.tgt, arm.twist, arm.lam);
       const ak = arm.knobs, ref = k.stiffRef > 0 ? k.stiffRef : ROD_ARM_KNOBS.stiffRef;
       for (let j = 0; j < rod.n; j++) {
@@ -309,14 +315,24 @@ export class RodArm {
       // Resting with nothing to do, the shape lets go of the chain for one creeping onto the rod's own bends (a program, a tuck or
       // a reach, takes it back, and a gesture rides on it); awake, the relaxed shape tracks the chain, so letting go starts with no jump.
       const ride = rideStep(this._ride ??= { g: null, k: 0, w: 0, t: -1 }, k.gatherRide ? arm.goal : null, arm.w, Math.max(0, dt), k.rideFade), rk = ride.k;
-      const gw = k.gather && fromChain && this.started ? gatherWeight(arm.restW, k.gatherFrom, k.gatherTo) * (rk + (1 - rk) * (1 - arm.w)) : 0, R = this._Br ??= new Float64Array(B.length);
+      const gw0 = k.gather && fromChain && this.started ? gatherWeight(arm.restW, k.gatherFrom, k.gatherTo) * (rk + (1 - rk) * (1 - arm.w)) : 0, R = this._Br ??= new Float64Array(B.length);
+      // A rest brace is the gathered rest seeded from the rod's live bends and creeping on them until it holds: the chain never drives it.
+      const level = fromChain && this.started ? this.restBraced : 0;
+      const h = level > 0 || this._hold ? this._restBrace(dt, level, rk) : NO_HOLD, held = h.w > 0, gw = Math.max(gw0, h.w), tw = h.tw ?? arm.twist;
+      // R holds the bends under the seed tick's twist until the hold lets go; the gathered rest reads them under the chain's.
+      if (h.drop) rollBends(R, h.twH, arm.twist, rod.n, R);
       if (gw > 0) {
-        const L = ride.g ? null : liveBends(rod.q, rod.qg, arm.twist, rod.n, this._Bl ??= new Float64Array(B.length));
-        if (L && arm.restCurl > 0 && !this.gripping && (!arm.goal || arm.goal.kind === 'gesture')) curlFloor(L, arm.frame.cu, arm.frame.cv, this._curlFloor(arm.restCurl, arm.restCurlBase ?? 0), rod.n, this._touched);
-        gatherRest(B, R, L, lim, dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.relaxTau)) : 0, gw, ride.g?.D ?? null, ride.w * rk, rod.n);
+        const L = ride.g && !held ? null : liveBends(rod.q, rod.qg, tw, rod.n, this._Bl ??= new Float64Array(B.length));
+        if (L && !held && arm.restCurl > 0 && !this.gripping && (!arm.goal || arm.goal.kind === 'gesture')) curlFloor(L, arm.frame.cu, arm.frame.cv, this._curlFloor(arm.restCurl, arm.restCurlBase ?? 0), rod.n, this._touched);
+        const f = h.seed ? 1 : held && !h.creep ? 0 : dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.relaxTau)) : 0;
+        if (held && !h.on) {
+          // Handing back, the chain's bends, the gesture's, and the held ones meet under the blended twist the rest is built with.
+          const n = rod.n, D = ride.g?.D ? rollBends(ride.g.D, arm.twist, tw, n, this._Dt ??= new Float64Array(B.length)) : null;
+          B = gatherRest(rollBends(B, arm.twist, tw, n, this._Bt ??= new Float64Array(B.length)), rollBends(R, h.twH, tw, n, this._Rt ??= new Float64Array(B.length)), L, lim, f, gw, D, ride.w * rk, n);
+        } else gatherRest(B, R, L, lim, f, gw, held && h.on ? null : ride.g?.D ?? null, ride.w * rk, rod.n);
       } else R.set(B);
-      this.gatherW = gw;
-      rod.setRestFromBends(B, arm.twist, arm.lam);
+      this.gatherW = gw0;
+      rod.setRestFromBends(B, tw, h.lam ?? arm.lam);
       if (!viaChain) { this._pumpQuiet(dt); this._pumpRest(); }
       // Soft tissue, firmed where the program braces: a braced stretch of arm is braceFactor times stiffer, a relaxed one is
       // the passive tissue (with the muscle map's own small change in muscle mode).
@@ -326,10 +342,29 @@ export class RodArm {
         rod.bendScale[j] = this.stiff * (M ? M.bendStiff[j] : 1) * f; rod.stretchScale[j] = (M ? M.axialStiff[j] : 1) * f;
       }
       if (k.grip > 0 && k.gripSoft < 1) this._floorJoints(dt);
-      if (lim && k.limitGain > 0 && this.started) this._limitSpring(B, lim, dt);
+      if (lim && k.limitGain > 0 && this.started) this._limitSpring(B, lim, dt, tw);
       else this._Ls.fill(0);
       if (!viaChain) this._pumpCurl();
     }
+  }
+
+  get braceW() { return this._hold?.w ?? 0; }
+
+  /* The rest brace, seeded on its first tick, creeping at level 1 and held at 2: weight 1 while on, and let go, it hands back as the gathered rest does, at
+     restTau, or at weightRise while a program has the arm or she travels, then drops (no _hold). Its twist and stretch are the seed tick's, blended by the weight. */
+  _restBrace(dt, level, rk) {
+    const arm = this.intent, ak = arm.knobs, on = level > 0, h = this._hold ??= { on: false, r: 0, p: 0, w: 0, seed: false, creep: false, drop: false, tw: null, lam: null, twH: null, lamH: null, twB: null, lamB: null };
+    h.seed = on && !h.on; h.creep = level === 1;
+    if (h.seed) { h.twH = Float64Array.from(arm.twist); h.lamH = Float64Array.from(arm.lam); }
+    h.on = on;
+    const t = dt > 0 ? dt : 0;
+    h.r = on ? 1 : Math.max(0, h.r - t / Math.max(1e-3, ak.restTau));
+    h.p = on ? 1 : arm.goal || this.travelling ? Math.max(0, h.p - (1 - rk) * t / Math.max(1e-3, ak.weightRise)) : h.p;
+    h.w = on ? 1 : gatherWeight(h.r, this.k.gatherFrom, this.k.gatherTo) * h.p;
+    if (!(h.w > 0)) { h.tw = h.lam = null; h.drop = true; this._hold = null; return h; }
+    h.tw = blendBends(arm.twist, h.twH, h.w, h.twB ??= new Float64Array(arm.twist.length));
+    h.lam = blendBends(arm.lam, h.lamH, h.w, h.lamB ??= new Float64Array(arm.lam.length));
+    return h;
   }
 
   /* The resting curl per joint (arm-core.js _curl) times share, plus base rad: the least a relaxed shape curls toward the suckers. */
@@ -409,8 +444,8 @@ export class RodArm {
 
   /* A second spring per joint, one-sided, cubic from the soft limit and straight past the limit, folded into the rest-shape spring so both
      solves stay implicit: linearized at the live bend with its true slope, or a stiffness read a tick late chatters every joint in the band. */
-  _limitSpring(B, L, dt = 0) {
-    const rod = this.rod, k = this.k, q = rod.q, R = rod.rest, tw = this.intent.twist, soft = k.limitSoft, G = k.limitGain, S = this.n - 1, Ls = this._Ls, fade = k.limitTau > 0 ? (dt > 0 ? Math.exp(-dt / k.limitTau) : 1) : 0;
+  _limitSpring(B, L, dt = 0, tw = this.intent.twist) {
+    const rod = this.rod, k = this.k, q = rod.q, R = rod.rest, soft = k.limitSoft, G = k.limitGain, S = this.n - 1, Ls = this._Ls, fade = k.limitTau > 0 ? (dt > 0 ? Math.exp(-dt / k.limitTau) : 1) : 0;
     for (let j = 1; j < S; j++) {
       const a = 4 * (j - 1), b = 4 * j, ax = q[a], ay = q[a + 1], az = q[a + 2], aw = q[a + 3], bx = q[b], by = q[b + 1], bz = q[b + 2], bw = q[b + 3];
       const rx = aw * bx - ax * bw - ay * bz + az * by, ry = aw * by + ax * bz - ay * bw - az * bx, rz = aw * bz - ax * by + ay * bx - az * bw, rw = aw * bw + ax * bx + ay * by + az * bz;
@@ -444,7 +479,7 @@ export class RodArm {
     this._sync();
     const rod = this.rod, F = arm.frame, q = frameQuat(F.u, F.v, F.d, this._q);
     // A root that jumped (a reset, a teleport) laid the intent chain afresh; dragged there, the rod would whip.
-    if (arm._jumped) { this.started = false; this._ride = null; }
+    if (arm._jumped) { this.started = false; this._ride = null; this._hold = null; }
     this._rest(dt);
     if (!this.started) {
       // On the intent chain as it lies, which its own contact has already laid clear at full length.
@@ -610,7 +645,7 @@ export class RodArm {
   /* After the last round: what contact moved, the rod keeps as velocity (a point pushed out of a rock must not keep
      its inward speed, or it goes back in); then the frames turn onto the corrected segments. her (a joined rod's, from
      Arms): her body, center, velocity and spin, mass, inverse inertia, and the push P and turn L she takes back. */
-  settle(dt, her = null) {
+  settle(dt, her = null, share = 1) {
     if (this.intent.valid === false) return;
     const rod = this.rod, X = this.X, x = rod.x, n = this.n, h = this._placed ? 0 : dt, joined = this._joined, nb = this._nb ??= [0, 0, 0];
     // A toy's push since the last round can stretch a segment or swing it into a solid; clearance and the cap have the last word.
@@ -625,8 +660,9 @@ export class RodArm {
       if (s > 0) {
         const c = her.c, rx = x[o] - c[0], ry = x[o + 1] - c[1], rz = x[o + 2] - c[2], w = her.w, v = her.v, nx = nb[0], ny = nb[1], nz = nb[2];
         const cx = ry * nz - rz * ny, cy = rz * nx - rx * nz, cz = rx * ny - ry * nx, I = her.Ii;
-        const extra = 1 / her.M + cx * (I[0] * cx + I[1] * cy + I[2] * cz) + cy * (I[3] * cx + I[4] * cy + I[5] * cz) + cz * (I[6] * cx + I[7] * cy + I[8] * cz);
-        const j = rod.pushOutOn(i, nx * s, ny * s, nz * s, h, v[0] + w[1] * rz - w[2] * ry, v[1] + w[2] * rx - w[0] * rz, v[2] + w[0] * ry - w[1] * rx, extra);
+        // A rod handing its share of her down meets her at that share, as the shared solve does: the rest of the push goes to her spring.
+        const extra = share * (1 / her.M + cx * (I[0] * cx + I[1] * cy + I[2] * cz) + cy * (I[3] * cx + I[4] * cy + I[5] * cz) + cz * (I[6] * cx + I[7] * cy + I[8] * cz));
+        const j = share * rod.pushOutOn(i, nx * s, ny * s, nz * s, h, v[0] + w[1] * rz - w[2] * ry, v[1] + w[2] * rx - w[0] * rz, v[2] + w[0] * ry - w[1] * rx, extra);
         if (j > 0) {
           her.P[0] -= nx * j; her.P[1] -= ny * j; her.P[2] -= nz * j; her.L[0] -= cx * j; her.L[1] -= cy * j; her.L[2] -= cz * j;
           // The next contact, on any rod, meets her as this one left her: against a frozen her, many at once over-push.
@@ -700,7 +736,7 @@ export class RodArm {
   get contactHold() { return { X: this.X, touched: this._touched, hit: this._hit }; }
 
   /* Seat the rod on the intent chain again, at rest. */
-  reset() { this.started = false; this._ride = null; this.rod.gripRate.fill(0); this.rod._gLive = false; }
+  reset() { this.started = false; this._ride = null; this._hold = null; this.rod.gripRate.fill(0); this.rod._gLive = false; }
 
   /* Ends a gesture's ride at once, without the fade a program taking the arm gets. */
   dropRide() { this._ride = null; }

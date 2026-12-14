@@ -24,11 +24,13 @@ export const HOST_KNOBS = {
   keepY: 0.15,          // m above the floor a toy at her den may lie
   carryMax: 0.7,        // N in water a toy she carries may weigh; the limit the ball scenario uses
   carrySize: 0.1,       // m, the longest toy she carries; a stow holds it out along her arm, not in her web
-  legible: true,        // ?legible=0 turns off simClock, restBreath, startFun, organicRetry, and the coordinator's LEGIBLE_OFF knobs
+  legible: true,        // ?legible=0 turns off simClock, restBreath, startFun, organicRetry, zoom, feel, and the coordinator's LEGIBLE_OFF knobs
   simClock: true,       // on the page, brain time runs with the physics; off, it is the wall clock
   restBreath: true,     // resting, her breath falls to the resting rate whatever her mood, and slower asleep
   sleepBreath: 0.75,    // of the resting rate asleep
   startFun: 0.75,       // fun on a fresh page; the brain's own start (0.5) stays for the census
+  zoom: true,           // ?zoom=0: no zoomies, and swims cost her no energy
+  feel: true,           // ?feel=0: inspect and play lift on a fingertip grip, with no feeling wrap first
 };
 
 // 19:00 EST on 2026-11-02, an Eastern evening in standard time.
@@ -128,12 +130,15 @@ export class FailTally {
     this.read = new Float64Array(n);   // events each arm had logged at the last scan
     this.seq = new Float64Array(n); this.count = new Float64Array(n);   // the newest event at that scan, which a repeat folds into
     this.goal = 0; this.failed = 0;
+    this.arms = new Set();             // arms blocked on this goal's target since the coordinator last took them
     this.was = new Array(n).fill(null); this.wasRecoil = new Array(n).fill(false);
-    this._goal = null; this._reaching = null; this._recoiling = null;
+    this._goal = null; this._reaching = null; this._recoiling = null; this._marked = null;
     this._onEvent = (a, e, times) => {
       const g = this._goal;
-      if (!g?.target || e.kind !== 'moveOn' || e.text !== 'blocked') return;
-      if (!(this.wasRecoil[a] || this._recoiling[a]) && (this.was[a] ?? this._reaching[a]) === g.target) this.failed += times;
+      if (!g?.target || e.kind !== 'moveOn' || e.text !== 'blocked' || this.wasRecoil[a] || this._recoiling[a]) return;
+      if ((this.was[a] ?? this._reaching[a]) === g.target) { this.failed += times; this.arms.add(a); }
+      // A point reach the goal's step sent (a swipe) tracks no toy: its arm sits out, and the count stays the toy reaches'.
+      else if (this._marked?.[a] === g.target) this.arms.add(a);
     };
   }
 
@@ -153,11 +158,11 @@ export class FailTally {
     }
   }
 
-  /* The current goal's count of failed tactics. goal: { id, target } or null; reaching[a] the thing id arm a reaches for
-     now, recoiling[a] whether its reflex has it. A move-on clears the reach it ends, so the last call's say wins. */
-  update(records, goal, reaching, recoiling) {
-    if ((goal?.id ?? 0) !== this.goal) { this.goal = goal?.id ?? 0; this.failed = 0; }
-    this._goal = goal; this._reaching = reaching; this._recoiling = recoiling;
+  /* The goal's failed tactics. goal { id, target } or null; per arm, the thing id it reaches for, its reflex, and (marked,
+     optional) the thing its goal's step sent it to. A move-on clears the reach it ends, so the last call's say wins. */
+  update(records, goal, reaching, recoiling, marked = null) {
+    if ((goal?.id ?? 0) !== this.goal) { this.goal = goal?.id ?? 0; this.failed = 0; this.arms.clear(); }
+    this._goal = goal; this._reaching = reaching; this._recoiling = recoiling; this._marked = marked;
     this.scan(records, this._onEvent);
     for (let a = 0; a < this.was.length; a++) { this.was[a] = reaching[a] ?? null; this.wasRecoil[a] = !!recoiling[a]; }
     return this.failed;

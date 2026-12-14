@@ -26,7 +26,7 @@ import { isRunning } from './diag/scenarios.js';
 import { BodyParts } from './amira/body/body-parts.js';
 import { attachDebug } from './diag/debug.js';
 import { WaterVisuals } from './water/visuals.js';
-import { createPanel } from './diag/panel.js';
+import { createPanel, section } from './diag/panel.js';
 import { TankCamera } from './tank/camera.js';
 import { TankGlass } from './tank/glass.js';
 import { wallGeometry } from './tank/geometry.js';
@@ -49,7 +49,8 @@ import { Snails } from './yummies/snails.js';
    ?bench=arm (her set aside, one arm on a mount: diag/bench.js)  ?rod=0 (the bench arm authored, no rod)  ?twin=1 (the bench's twin check; with ?toys=0)
    ?rods=none (her authored arms; all eight are rods by default)  ?rods=3,4 (only those arms rods)  ?rodmode=shadow (the rods run beside her
    authored arms, touching nothing)  ?couple=0 (each rod steps alone on a root dragged to her, nothing fed back; by default
-   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)  ?brain=0 (no brain: the stand-in picks her looks, her den digs whenever her arms rest, and nothing sets her breath)  ?act=0 (her brain thinks and looks, but wander picks her trips and nothing turns her goals into work)  ?keep=0 (no favorites or collecting: handling teaches opinions by the older outcome rules, and she never carries a favorite home)  ?legible=0 (no play beats or frustration, no careful or eye-held inspections, no snack, grumpy, or pupil marks, no resting breath, no fresh-page fun, the snail retry on its old minute, and her brain on the wall clock)
+   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)  ?brain=0 (no brain: the stand-in picks her looks, her den digs whenever her arms rest, and nothing sets her breath)  ?act=0 (her brain thinks and looks, but wander picks her trips and nothing turns her goals into work)  ?keep=0 (no favorites or collecting: handling teaches opinions by the older outcome rules, and she never carries a favorite home)  ?legible=0 (no play beats or frustration, no careful or eye-held inspections, no snack, grumpy, or pupil marks, no resting breath, no fresh-page fun, the snail retry on its old minute, no zoomies or feeling wrap, and her brain on the wall clock)  ?zoom=0 (no zoomies, and swims cost her no energy)  ?feel=0 (inspect and play lift on a fingertip grip, with no feeling wrap)
+   ?playfix=0 (a touch leaves where she remembers a thing alone, an arm that failed blocked is sent again on the same goal, and reach points may lie inside sand, rock, or glass)
    ?grabby=0 (seals as they were: no beat, no stretch and pop; the bench keeps them as they were unless ?grabby=1)  ?peel=0 (seals let go in one tick, not over a peel)  ?latch=0 (no wide berth after two stings)  ?firm=0 (stations' feet flicker like exploring ones)
    ?recruit=0 (no recruiter: each idle arm starts its strokes on its own hazard, every arm explores as it would at rest)
    ?glide=0 (her body answers force without the water she drags; ?addedMass= and ?addedSpin= set each share)
@@ -63,6 +64,10 @@ import { Snails } from './yummies/snails.js';
    ?pulse=0 (jets and swims push at one constant force against the mantle's linear drag: no squeezes, no coasts between)
    ?swimarms=0 (a jet's arms trail and a swim's tuck under her, not following her wake)
    ?armpump=0 (a swim's or jet's arms hold their opening through each pulse: no opening on the refill, no closing on the squeeze)
+   ?hover=0 (both below)  ?pulselift=0 (a pulsing swim's weight and height hold come from one steady push with no source,
+   not the squeezes and the arms' closing strokes)
+   ?holdstation=0 (no holding station midwater: no pauses on a swim to look, no swims up to look at a thing out of reach, no
+   letting go into the parachute from a hold)
    ?armvary=0 (a swim's or jet's trailing arms all laid by one rule: no per-arm opening, lift, reach, tip bend, sway, or lag)
    ?pumpcurl=0 (the arm pump swings only the base: no curl down the arm, no staggered strokes, no firmer tip, no quieting on rock)  ?proxvary=0 (no per-arm bow in the trailing arms' near half)
    ?swimease=0 (a swim's or jet's arms take the trailing pose at launch instead of opening out of a tuck over her first path)
@@ -87,12 +92,19 @@ import { Snails } from './yummies/snails.js';
    ?toyden=1 (the toys start in her den instead of on the open front sand)
    ?gripbrace=0 (a grip's pull at rest or perched moves her whole body, not only the patch)
    ?restride=0 (at rest before the stance forms, her free arms push her body back through the shared solve)
+   ?restbrace=0 (at rest with no stance, her free arms ride her one-way as ?restride says, and an eye's turn carries them too: no anchors
+   draping two-way and holding their shape once she is still, no feeler, no stance yield, and no leave ramp; on, the brace takes restride's place for all but the feeler)
+   ?rest=0 (settled off the perch, her free arms stay awake; in her den they lie as they fall, with no curl, no feeler, and nothing anchored)
+   ?restleave=0 (on a queued trip the arms she rested on keep their seals through her look lead, until the trip begins)
+   ?sealbirth=0 (a seal's strain counts against the intent arc alone, so one formed on an arm already stretched pops at once)
+   ?stanceyield=0 (with the brace on, a stance formed out of a brace pins her where her braced arms held her, carrying their share of her weight)
+   ?leaveramp=0 (an arm the brace held drops its share of her in one tick as her spring takes its patch, the stance forming, not over the hand ramp; ?handramp=0 drops both ramps)
    ?rightfix=0 (the righting latches on the climb's support normal and her crown ring's up, and lets every hold go at once)
    ?pane=legacy (the old rim light and glossy sand)  ?triplanar=0|walls (the sand's planar mapping, or one side projection)
    ?contact=0 (no contact shadows)  ?interp=0 (her and the toys drawn at each tick's pose and held until the next, not blended
    between the last two ticks)  ?spanblend=0 (a frame that runs two ticks draws the latest tick at once and holds it until the next)
    ?actblend=0 (any panel action redraws the arms at once and snaps the next tick, not only a rod reset or an explicit move of her)
-   ?snails=0 (no snails grazing the glass and rock) */
+   ?snails=0 (no snails grazing the glass and rock)  ?snailmove=0 (snails glide without the foot ripple, stalk waggle and flinch, head sweep, or shell sway) */
 
 const params = new URLSearchParams(location.search);
 const root = document.documentElement;
@@ -208,17 +220,23 @@ async function boot() {
   if (params.get('grabby') === '0') arms.rodKnobs.grabby = false;
   if (params.get('grace') === '0') arms.rodKnobs.grace = false;
   if (params.get('peel') === '0') arms.rodKnobs.peel = false;
+  if (params.get('sealbirth') === '0') arms.rodKnobs.sealBirth = false;
   if (params.get('latch') === '0') arms.reflexes.latchKnobs.latch = false;
   if (params.get('firm') === '0' && loco) loco.knobs.stationFirm = false;
   if (params.get('recruit') === '0' && loco) loco.knobs.recruit = false;
   if (params.get('shiver') === '0') arms.rodKnobs.restFollow = 0;
   // An arm handed back to her two-way passes on its root load over a ramp; ?handramp=0 hands it all over in one tick.
   if (params.get('handramp') === '0') arms.rodKnobs.handRamp = 0;
+  if (params.get('leaveramp') === '0') arms.rodKnobs.leaveRamp = false;
   if (params.get('twitch') === '0' && loco) { loco.knobs.strokeSpan = 0; loco.knobs.strokeFade = 0; loco.knobs.restQuiet = false; }
   if (params.get('slide') === '0' && loco) loco.knobs.feetCouple = false;
   if (params.get('stance') === '0' && loco) loco.knobs.stanceFrame = false;
   if (params.get('gripbrace') === '0' && carry) carry.knobs.feelBrace = false;
   if (params.get('restride') === '0' && loco) loco.knobs.restRide = false;
+  if (params.get('restbrace') === '0' && loco) loco.knobs.restBrace = false;
+  if (params.get('stanceyield') === '0' && loco) loco.knobs.stanceYield = 0;
+  if (params.get('rest') === '0' && loco?.rest) loco.rest.knobs.on = false;
+  if (params.get('restleave') === '0' && loco?.rest) loco.rest.knobs.leave = false;
   // Her mood picks how she travels and whether she crosses the divider; ?travel=0 has her crawl her own side as before.
   if (params.get('travel') === '0' && loco?.wander) loco.wander.travel.knobs.on = false;
   if (params.get('hop') === '0' && loco?.hopMode) loco.hopMode.knobs.on = false;
@@ -232,6 +250,8 @@ async function boot() {
   if (params.get('pulse') === '0' && loco) loco.knobs.pulse = false;
   if (params.get('swimarms') === '0' && loco) loco.knobs.swimArms = false;
   if (params.get('armpump') === '0' && loco) loco.knobs.armPump = false;
+  if ((params.get('pulselift') === '0' || params.get('hover') === '0') && loco) loco.knobs.pulseLift = false;
+  if ((params.get('holdstation') === '0' || params.get('hover') === '0') && loco?.swimMode) loco.swimMode.knobs.hover = false;
   if (params.get('armvary') === '0' && loco) loco.knobs.armVary = 0;
   if (params.get('pumpcurl') === '0' && loco) { loco.knobs.pumpBend = 0; loco.knobs.pumpStagger = 0; loco.knobs.pumpTip = loco.knobs.armTip; loco.knobs.pumpTouch = 0; }
   if (params.get('proxvary') === '0' && loco) loco.knobs.proxVary = 0;
@@ -260,8 +280,12 @@ async function boot() {
   if (params.get('calm') === '0' && loco) { loco.knobs.stationCalmCmd = false; loco.knobs.stationCalmZero = false; }
   // Her brain leads her looks, her den, and her breath, on sim time from the wall clock at load; ?brain=0 turns it off.
   const brain = !bench && params.get('brain') !== '0'
-    ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys, rock: W.rockwork?.field ?? null, site: start }, { seed, real: true, knobs: { act: params.get('act') !== '0', keep: params.get('keep') !== '0', legible: params.get('legible') !== '0' } }) : null;
+    ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys, rock: W.rockwork?.field ?? null, site: start }, { seed, real: true, knobs: { act: params.get('act') !== '0', keep: params.get('keep') !== '0', legible: params.get('legible') !== '0', zoom: params.get('zoom') !== '0', feel: params.get('feel') !== '0' } }) : null;
   if (params.get('go') === '0' && loco) loco.knobs.go = false;
+  // Her touches place what they feel, a goal's blocked arms sit out its sends, and her reach points stay out of solids.
+  const playFix = (on) => { arms.knobs.playFix = on; if (brain) { brain.brain.feltPos = on; if (brain.act) brain.act.knobs.playFix = on; } };
+  if (params.get('playfix') === '0') playFix(false);
+  if (brain) section('brain').add({ name: 'Play fixes', label: () => `Play fixes: ${arms.knobs.playFix ? 'on' : 'off'}`, run: () => playFix(!arms.knobs.playFix) });
   const snailsOn = !bench && params.get('snails') !== '0';
 
   // A long lens keeps the exhibit readable from the front while preserving its depth.
@@ -332,7 +356,7 @@ async function boot() {
   let materialsSwapped = null;
   water.onTint = (on) => { for (const r of rigidMeshes) if (r.tint) r.mesh.material = on ? r.tint : mats.toy; materialsSwapped?.(); };
   water.setTint(water.knobs.tint);
-  const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed }) : null;
+  const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed, move: params.get('snailmove') !== '0' }) : null;
   const ctx = { phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
   ctx.brain = brain;
   if (brain && snails) brain.attachSnails(snails);
@@ -367,6 +391,7 @@ async function boot() {
   const cameraRig = new TankCamera(camera, renderer.domElement, {
     animals: [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts?.parts.map((p) => p.mesh) ?? [])].filter(Boolean),
     scenery: [...rigidMeshes.filter(({ e }) => e.tag !== 'arm').map((r) => r.mesh), ...(sand ? [sand.mesh] : [])], say,
+    critters: () => snails?.trackables ?? [],
   });
   tank.cameraRig = cameraRig; tank.knobs.camera = cameraRig.knobs;
   if (sand) {

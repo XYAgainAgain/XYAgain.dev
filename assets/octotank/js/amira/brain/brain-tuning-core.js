@@ -26,7 +26,7 @@ export const TUNING = {
   awakeOnly: ['stimulation', 'fun', 'expression'],
   curve: { fullness: 'square', energy: 'square', comfort: 'square', stimulation: 'line', fun: 'line', expression: 'line' },
   pressureFloor: 0.05,
-  energy: { awake: -0.0012, crawl: -0.002, curled: 0.008, half: 0.012, full: 0.025, jet: -0.008, haulOut: -0.03, display: 1.3 },
+  energy: { awake: -0.0012, crawl: -0.002, curled: 0.008, half: 0.012, full: 0.025, jet: -0.008, swim: -0.003, haulOut: -0.03, display: 1.3 },
   comfort: {
     halfLife: 120,
     targets: { den: 0.95, shelter: 0.85, ordinary: 0.75, exposed: 0.50 },
@@ -39,6 +39,7 @@ export const TUNING = {
     // Stimulation gains. A patrol pays per fresh cell; its budget refills every patrolRefill s.
     patrolCell: 0.02, patrolFresh: 300, patrolRefill: 300, playStimPerMin: 0.02, moved: 0.01, movedSelf: 10, stale: 0.03, staleAfter: 86400,
     spot: 0.02, spotCell: 0.25, spotAfter: 3600, spotMax: 512,   // spotCell m
+    zoomPerMin: 0.08, zoomStimPerMin: 0.06,   // while a zoom spell's swim or hop is in the water
   },
   // Each condition clears `clearGap` past its entry, so a meter hovering at a line doesn't keep re-announcing it.
   clearGap: 0.05,
@@ -128,6 +129,7 @@ export const TUNING = {
     arrange: { expression: 0.12, stimulation: 0.03, fun: 0.01 },
     improve: { expression: 0.05, stimulation: 0.03 },
     patrol: { stimulation: 0.05 },
+    zoom: { fun: 0.04, stimulation: 0.02 },   // stimulation pays out only up to this per spell
     keep: { comfort: 0.03 },
     restCurl: 120,
   },
@@ -145,6 +147,7 @@ export const TUNING = {
     // [s since finishing, factor]
     recency: [[120, 0.15], [600, 0.6], [21600, 1], [86400, 1.1]],
     company: [[120, 0.15], [600, 0.6]],   // after a visit ends, per source; 1 past the last row
+    zoom: [[300, 0.15], [1200, 0.6]],     // after a spell; she comes out of one winded
     unreachable: [[300, 0.15], [1800, 0.5]],
     gatedPlay: 0.2,
   },
@@ -155,7 +158,10 @@ export const TUNING = {
     bothUrgentEat: 10, releaseMax: 10,
     foodSpeed: 0.127,   // m/s, her crawl at food urgency; mirrors speedCalm and speedHurried in locomotion-core.js
   },
-  urgency: { ordinary: 0.30, food: 0.55, retreat: 0.85 },
+  urgency: { ordinary: 0.30, food: 0.55, retreat: 0.85, zoom: 0.7 },
+  // Zoomies pull at `pull` × the larger of boredom (fun or stimulation from bored[0] down to bored[1]) and a pleased or
+  // excited mood × the fun left to have (1 − fun over `room`), all × energy's smoothstep from `from` to `to`.
+  zoom: { from: 0.55, to: 0.9, pull: 0.8, bored: [0.6, 0.3], pleased: [0.2, 0.6], excited: 0.4, room: 0.5, fade: 0.7 },
   wants: { max: 3, life: 300, projectLife: 1200, perEvent: 2, refill: 60 },
   attention: { review: 0.25, hold: 2, weights: { new: 3, moved: 2, familiar: 1 }, moveMax: 1.5, fadeFrom: 0.8, fadeTo: 1.2, fadeShare: 0.5 },
   touch: { weights: SUCKER_KNOBS.tasteWeight, boutGap: 2, investigate: 0.35 },

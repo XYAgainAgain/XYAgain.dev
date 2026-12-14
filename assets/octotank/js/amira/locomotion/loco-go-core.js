@@ -59,10 +59,10 @@ export function overhangAlong(from, to, reach, field, minY = GO_KNOBS.overhangY)
 /* Every way to a target, priced, and the cheapest; a passage only when nothing else gets there. Input in m, s, and 0–1:
    flat, rise, drop, y, urgency, energy, debt, surface ('floor', 'top', 'face'), perch, reach, blocked, route { flat }, overhang,
    lift and start (the higher of her and the target, and her height), swim { ok: true or why, length, share, foot },
-   hop (true or why), squeeze { ok: true or why, slot or via }. Rows are { means, label, t, effort, breath, cost, ok, why }. */
+   hop (true or why), squeeze { ok: true or why, slot or via }, ways (the means allowed; null for all). Rows are { means, label, t, effort, breath, cost, ok, why }. */
 export function priceGo(input, speeds, k = GO_KNOBS, tk = TRAVEL_KNOBS) {
   const { flat = 0, rise = 0, drop = 0, y = 0, urgency = 0.3, energy = 0.5, debt = 0, surface = 'floor', perch = false, reach = true, blocked = false,
-    route = null, overhang = false, lift = 0, start = 0, swim = null, hop = 'not asked', squeeze = null } = input;
+    route = null, overhang = false, lift = 0, start = 0, swim = null, hop = 'not asked', squeeze = null, ways = null } = input;
   const u = clamp(urgency, 0, 1), e = clamp(energy, 0, 1), w = goWeights(u, e, k);
   const vC = Math.max(1e-3, lerp(speeds.crawlCalm, speeds.crawlHurried, u) * tk.crawlEff);
   const up = Math.max(0, rise) / Math.max(1e-3, tk.climbSpeed), down = Math.max(0, drop) / Math.max(1e-3, tk.climbSpeed);
@@ -71,6 +71,7 @@ export function priceGo(input, speeds, k = GO_KNOBS, tk = TRAVEL_KNOBS) {
   const directRefusal = blocked ? (route ? 'meets rock' : overhang ? 'under an overhang' : null) : null;
   const rows = [];
   const row = (means, label, t, effort, breath, why) => {
+    if (why === null && ways && !ways.includes(means)) why = 'not wanted';
     const cost = why === null ? w.time * t + w.effort * effort + w.breath * breath : Infinity;
     const ok = Number.isFinite(cost);
     const r = { means, label, t, effort, breath, cost: ok ? cost : Infinity, ok, why: ok ? null : why ?? 'nonfinite cost' };

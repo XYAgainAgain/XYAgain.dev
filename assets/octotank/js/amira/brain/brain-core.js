@@ -23,13 +23,15 @@ const RELUCTANCE = 45; // s for a refusal's reluctance to fall to 1/e; each refu
 const HUNGER_PUSH = 0.25; // hunger's push at the hard line, rising to 1.25 at empty
 const SIGHT_MAX = 128, OBS_MAX = 64;
 const finiteFrom0 = (x) => (Number.isFinite(x) && x >= 0 ? x : null);
+const smoothstep = (a, b, x) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
 const idOf = (x) => (typeof x === 'string' ? x : Number.isFinite(x) ? String(x) : null);
 
 export class Brain {
-  constructor({ now = NaN, seed = 1, sliders = SLIDERS, tuning = null, tab = 'local', record = null, evidence = true, start = null } = {}) {
+  constructor({ now = NaN, seed = 1, sliders = SLIDERS, tuning = null, tab = 'local', record = null, evidence = true, start = null, zoom = true } = {}) {
     const T = this.T = tuning ?? personalize(sliders);
     // An inspection or play teaches an opinion only after she touched its thing, and play's floor counts from that touch.
     this.evidence = !!evidence;
+    this.zoom = !!zoom;
     this.rows = lineTable(T);
     this.clock = new BrainClock(now, T);
     const t = this.clock.t;
@@ -52,6 +54,7 @@ export class Brain {
     this.look = null; this.startle = null; this.woken = null; this.paused = false;
     this.keepCommit = false;   // a pause moves her goal's commitment on with it, so the goal resumes with what it had left
     this.organicRetry = true;  // a refused meal comes back on hunger outgrowing her fading reluctance or fresh evidence, never a window
+    this.feltPos = true;       // a touch places the thing where her arms felt it, unless her eyes saw it in the same sense
     this.lastNoxious = -Infinity; this.lastResult = -Infinity;
     this._urgentLook = null; this._palmAt = null; this._scored = [];
     this._conditions(t); this._mood(t); this.display.snap(this.moodNow);
@@ -177,7 +180,7 @@ export class Brain {
     return got;
   }
 
-  /* A body summary, ignored while paused: goal id, engaged (play, thumb, work, inspect, company), crawl 0–1, jets and haulOuts since the last report, displaying,
+  /* A body summary, ignored while paused: goal id, engaged (play, thumb, work, inspect, company, swim), crawl 0–1, jets, swims, and haulOuts since the last report, displaying,
      failed (distinct tactics), released or aborted (answering that goal id), unreachable (looked: after a look at it), lost (not where she last saw it), done, outcome, result. */
   report(s = {}) {
     if (this.paused || !this.born) return;
@@ -187,6 +190,7 @@ export class Brain {
     if ('displaying' in s) b.displaying = !!s.displaying;
     if (Number.isFinite(s.goal)) b.goal = s.goal;
     if (s.jets > 0) this.auth.meter('energy', this.T.energy.jet * s.jets, 'jet', t);
+    if (s.swims > 0) this.auth.meter('energy', this.T.energy.swim * s.swims, 'swim', t);
     if (s.haulOuts > 0) this.auth.meter('energy', this.T.energy.haulOut * s.haulOuts, 'haulOut', t);
     if (s.result) this._result(s.result, t);
     const letGo = s.released === true || s.aborted === true;
@@ -374,9 +378,15 @@ export class Brain {
   _touchEvent(e, t) {
     const b = e.bout, K = this.know;
     if (typeof b.thing !== 'string') return;
-    if (!K.things.has(b.thing)) K.see(t, { id: b.thing, kind: b.kind ?? b.thing });
+    const made = !K.things.has(b.thing);
+    if (made) K.see(t, { id: b.thing, kind: b.kind ?? b.thing });
     const th = K.things.get(b.thing);
     const touchedAt = th.touchedAt;
+    // A record this touch made carries its sense's stamp, though no eye placed it.
+    if (this.feltPos && e.type !== 'close' && b.feltAt === t && b.fn > 0 && (made || th.seenAt !== t)) {
+      const p = th.pos ??= [0, 0, 0];
+      p[0] = b.fs[0] / b.fn; p[1] = b.fs[1] / b.fn; p[2] = b.fs[2] / b.fn;
+    }
     th.novelty = Number.isFinite(b.novelty) ? clamp01(b.novelty) : 1; th.touchedAt = t;
     if (e.type === 'open') {
       const G = this.T.gains, C = this.T.comfort;
@@ -516,6 +526,10 @@ export class Brain {
     }
     this.patrolBudget = Math.min(T.offers.patrol.stimulation, this.patrolBudget + T.offers.patrol.stimulation * e / G.patrolRefill);
     if (engaged === 'thumb') this.auth.meter('fun', G.thumbPerMin * e / 60, 'thumb', t);
+    if (engaged === 'swim' && g?.kind === 'zoom') {
+      g.funPaid += this.auth.meter('fun', G.zoomPerMin * e / 60, 'zoomFun', t);
+      this._payGoal(g, T.offers.zoom.stimulation, G.zoomStimPerMin * e / 60, t);
+    }
     if (engaged === 'work') this.auth.meter('expression', G.workPerMin * e / 60, 'work', t);
     const company = engaged === 'company' ? (g?.target === 'julia' ? 'julia' : 'visitor') : null;
     this.auth.lift(liftStep(this.record.lift, e, company, T), 'drift', t);
@@ -624,6 +638,15 @@ export class Brain {
     if (W.shelter?.id) out.push({ key: `shelter:${W.shelter.id}`, kind: 'shelter', family: 'rest', target: W.shelter.id, benefits: shelterBenefits(m, T),
       travel: travelFactor(W.shelter.dist, T), commit: 'other', tier: 'attend' });
     out.push({ key: 'patrol', kind: 'patrol', family: 'explore', target: null, benefits: T.offers.patrol, travel: travelFactor(W.patrol, T), commit: 'other', tier: 'attend' });
+    const Z = T.zoom, vigor = this.zoom ? smoothstep(Z.from, Z.to, m.energy) : 0;
+    if (vigor > 0) {
+      const r = K.sinceDone('zoom', 'zoom', t), D = this.display;
+      const bored = clamp01((Z.bored[0] - Math.min(m.fun, m.stimulation)) / (Z.bored[0] - Z.bored[1]));
+      const mood = Math.max(clamp01((D.valence - Z.pleased[0]) / (Z.pleased[1] - Z.pleased[0])), clamp01((D.arousal - T.mood.background[1]) / Z.excited));
+      const play = mood * clamp01((1 - m.fun) / Z.room);
+      out.push({ key: 'zoom', kind: 'zoom', family: 'play', target: null, benefits: T.offers.zoom, vigor, gated: !playOk, direct: Z.pull * Math.max(bored, play),
+        recency: doing === 'zoom' ? 1 : windowFactor(r.since, T.adjust.zoom), urgency: T.urgency.zoom, commit: 'play', tier: 'attend' });
+    }
     const freshWork = t - this.lastResult >= T.gains.resultEvery;
     for (const p of W.projects) {
       if (typeof p?.id !== 'string' || !(p.pieces ?? []).every((id) => { const th = K.things.get(id); return th && !th.gone && K.kind(th.kind).explored; })) continue;
@@ -716,10 +739,20 @@ export class Brain {
       if (this._pending && s !== 'half' && s !== 'stirring') this._startPending(t);
       else if (!this._pending) this.selector.clear();
     }
-    const scored = this._score(t);
+    let scored = this._score(t);
+    // A spell ends as its pull fades, never on a clock, and only on the ground: ending it mid-leg cancels the swim under her.
+    const z = this.goal?.phase === 'go' && this.goal.kind === 'zoom' ? this.goal : null, zs = z && scored.find((s) => s.key === 'zoom')?.score;
+    // It fades from its first in-spell score, since the start's is discounted by the recency window.
+    if (z && z.score0 === null) z.score0 = zs ?? 0;
+    else if (z && this.body.engaged !== 'swim' && !(zs >= this.T.zoom.fade * z.score0)) {
+      this._end('success', t, false);
+      scored = this._score(t);
+    }
     const fresh = new Set(scored.filter((s) => s.cand.fresh).map((s) => s.key));
     const cur = this.goal;
-    const r = this.selector.review(t, scored, this.rng.draw.next(), { lane: this._lane(scored, t), bypassFloor: fresh, protect: cur?.kind === 'eat' || cur?.why === 'lane' });
+    // A new thing may cut a spell short only on the ground, for the same reason the fade waits for it.
+    const flying = cur?.kind === 'zoom' && this.body.engaged === 'swim';
+    const r = this.selector.review(t, scored, this.rng.draw.next(), { lane: this._lane(scored, t), bypassFloor: fresh, protect: cur?.kind === 'eat' || cur?.why === 'lane' || flying });
     const pick = this.selector.goal;
     if (r.action === 'keep' || r.action === 'none' || !pick) {
       // A rest kept until the willing nap is due becomes that nap, so her half-sleep can deepen.
@@ -745,7 +778,7 @@ export class Brain {
     const urgency = sel.why === 'lane' && c.kind === 'shelter' ? T.urgency.retreat : c.urgency ?? T.urgency.ordinary;
     this.goal = { id: ++this._goalSeq, key: c.key, kind: c.kind, family: c.family, target: c.target ?? null, tier: c.tier ?? 'attend',
       urgency, nap: !!c.nap, commit: c.commit ?? 'other', phase: 'go', since: t, why: sel.why ?? 'choose', motive: this._motive(sel),
-      score: sel.score, stimPaid: 0, failed: 0, outcome: null };
+      score: sel.score, score0: null, stimPaid: 0, funPaid: 0, failed: 0, outcome: null };
     this.body.released = this.goal.tier !== 'held';
     // `fresh` bypasses the selector floor for the first pull only.
     if (c.kind === 'inspect') { const th = this.know.things.get(c.target); if (th) th.pulled = true; }
@@ -781,6 +814,7 @@ export class Brain {
       this.know.finished(g.target, g.kind === 'improve' ? 'arrange' : g.kind, t, false);
     }
     if (g.kind === 'company') this.know.finished(g.target, 'company', t, false);
+    if (g.kind === 'zoom') { this.know.finished('zoom', 'zoom', t, g.funPaid > 0); if (g.funPaid > 0) this.pile.add('enjoyedPlay', 'zoom', t); }
     if (how === 'success') {
       this.wants.drop(g.kind, g.target);
       if (g.kind === 'company') {

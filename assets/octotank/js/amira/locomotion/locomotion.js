@@ -10,6 +10,8 @@ import { STANCE_KNOBS, hzGains } from './stance-core.js';
 import { section } from '../../diag/panel.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 import { installLiving } from './loco-living.js';
+import { installRest } from './loco-rest.js';
+import { newRigid } from '../arms/rod-coupler-core.js';
 
 /* Her locomotion: a desire (a target and an urgency) solved by her arms alone. Each arm runs its own stroke machine on
    its own seeded clock; a planted arm drives its skin patch with one spring along its own line, pushing on the floor.
@@ -17,6 +19,7 @@ import { installLiving } from './loco-living.js';
 
 const WINDOW = 1800;
 const { idle: IDLE, seek: SEEK, planted: PLANTED, recover: RECOVER, station: STATION, busy: BUSY, cool: COOL } = ROLE;
+const ANCHOR = 1, FEEL = 2;
 // A pool arm's word for its suckers in Arms.assigned: INTENT none; an arm left without a word resolves to touch.
 export const QUIET = Object.freeze({ intent: 0 });
 // A feeler keeps its place on her leading side until another arm leads by this much more.
@@ -137,6 +140,10 @@ export class Locomotion {
     this._score = new Float64Array(n); this._elig = new Uint8Array(n); this._seat = new Uint8Array(n); this._crew = [];
     this.assignStats = { changes: new Float64Array(n), suspended: 0, resumed: 0, expired: 0, why: {} };
     this.feeler = new Uint8Array(n);
+    // The rest brace: each arm's part in it (ANCHOR or FEEL, kept until the brace ends) and whether it has taken hold.
+    this.braceRole = new Uint8Array(n);
+    this.braceHeld = new Uint8Array(n);
+    this._braceT = NaN; this._stillV = 1; this._stillW = 1; this._yield = false; this._braceBore = false;
     this.sleepy = false;
     this._restAt = NaN; this._wakeUntil = -Infinity; this._recruitWas = false;
     this._avoidV = Array.from({ length: n }, () => [0, 0, 0]);
@@ -153,7 +160,10 @@ export class Locomotion {
     loc.add({ type: 'range', name: 'Stance tilt hold', values: [0, 0.5, 1, 2], get: () => k.stanceTiltHz, set: (v) => { k.stanceTiltHz = v; }, label: () => (k.stanceTiltHz > 0 ? `Stance tilt hold ${k.stanceTiltHz} Hz` : 'Stance tilt hold: off') });
     loc.add({ name: 'Station calm', label: () => (k.stationCalmCmd ? 'Stations at rest: only a commanded turn keeps them' : 'Stations at rest: any turn keeps them'), run: () => { k.stationCalmCmd = k.stationCalmZero = !k.stationCalmCmd; } });
     loc.add({ type: 'range', name: 'Stance hold', values: [1, 3, 6, 12], get: () => k.stanceHoldN, set: (v) => { k.stanceHoldN = v; }, label: () => `Stance hold ${k.stanceHoldN} N` });
+    loc.add({ name: 'Rest brace', label: () => (k.restBrace ? 'Rest brace: on' : 'Rest brace: off'), run: () => { k.restBrace = !k.restBrace; } });
+    loc.add({ type: 'range', name: 'Stance yield', values: [0, 0.5, 1, 2, 4], get: () => k.stanceYield, set: (v) => { k.stanceYield = v; }, label: () => (k.stanceYield > 0 ? `Stance yield ${k.stanceYield} s` : 'Stance yield: off') });
     installLiving(this, { seed });
+    installRest(this);
   }
 
   /* A mode beside the push (the climb's pull): an object with the same calls as PUSH. */
@@ -199,6 +209,8 @@ export class Locomotion {
       if (this.stanceOn) for (let a = 0; a < this.n; a++) this.stanceP.set(this.mantle.rootWorld(a, this._p3), a * 3);
     }
     this._stood = this.stanceOn;
+    // The brace starts over too: new parts, and every anchor drapes again before it holds.
+    this.braceRole?.fill(0); this.braceHeld?.fill(0); this._braceT = NaN; this._braceBore = false;
   }
 
   _resolve(target) {
@@ -257,6 +269,7 @@ export class Locomotion {
     if (dt > 0) for (const f of this.listeners) f(dt);
     // After the listeners, so a righting, a jet, or a climb's pin started this tick stops the squeeze before the mantle takes it.
     if (this._assistLive) this._assistTick(dt);
+    this.arms.underway = !!this.desire && !this.hold;
   }
 
   _tick(dt) {
@@ -271,10 +284,11 @@ export class Locomotion {
     this.arms.travelling = !!this.desire && !this.hold;
     if (k.recruit) { this._recruitWas = true; this._sleepTick(); this._interrupts(); this._quietOff(); }
     else if (this._recruitWas) this._recruitOff();
-    if (this.hold) { this._assistEnd('held'); m.wetIdle = !!this.holdBy && !this.desire; st.mode = 'held'; this._started = false; this._fadeCap.fill(0); return; }
+    if (this.hold) { this._yield = false; this._braceBore = false; this._assistEnd('held'); m.wetIdle = !!this.holdBy && !this.desire; st.mode = 'held'; this._started = false; this._fadeCap.fill(0); return; }
     if (this.pose.rigid || m.drive !== 'force') {
       if (this._live) this._standDown(2);
       this._live = false;
+      this._braceBore = false;
       st.mode = this.pose.path ? 'rigid (path)' : 'rigid';
       return;
     }
@@ -282,6 +296,7 @@ export class Locomotion {
       if (this._live) this._standDown(0);
       m.armMode.fill(0);
       this._live = false;
+      this._braceBore = false;
       st.mode = 'off';
       return;
     }
@@ -390,7 +405,11 @@ export class Locomotion {
     else if (!this.stanceOn && !d && !this.flipped && this.settleT >= k.stanceSettle) {
       for (let a = 0; a < this.n; a++) m.rootWorld(a, this._p3), this.stanceP.set(this._p3, a * 3);
       this.stanceOn = true;
+      this._yield = k.restBrace && this._braceBore;
     }
+    // A stance formed out of a brace takes on the weight her bracing arms bore, and lets it down as they would.
+    if (!this.stanceOn) this._yield = false;
+    else if (this._yield && k.restBrace && k.stanceYield > 0) this._yieldStance(dt);
     if (k.recruit) { this._modeTasks(); this._recruit(d, helpMin); }
     let planted = 0, seeking = 0, stations = 0;
     // Only a commanded turn, on the stations it planted for the job, still turns her through their springs.
@@ -399,6 +418,10 @@ export class Locomotion {
     const perchHold = this.perching && this.perchHold && k.stanceFrame && !!m.armFrame;
     const rm = this.rightMode, righting = !!rm && (rm.on || rm.fadeT < rm.k.rightFade);
     if (righting) this._stood = false; else if (this.stanceOn) this._stood = true;
+    // At rest with no stance and nothing to turn her, her arms brace her; an eye's turn with no command never moves her body.
+    const brace = k.restBrace && !!A.restBrace && this._canBrace() && !d && !this.stanceOn && !this.perching && !righting && !this.flipped && !Number.isFinite(pose.command) && !(st.stations > 0);
+    if (!k.restBrace) this._braceBore = false;
+    const still = k.restBrace ? this._braceRoles(brace, dt) : false;
     for (let a = 0; a < this.n; a++) {
       const arm = A.arms[a], g = arm.goal, mine = !!g && g.loco === this;
       let role = this.role[a];
@@ -429,6 +452,7 @@ export class Locomotion {
         if ((rested && !this._fading(a)) || this.roleT[a] >= k.recoverMax) this._set(a, IDLE);
       } else if (role === COOL && this.roleT[a] >= k.seekCool) this._set(a, IDLE);
       role = this.role[a];
+      const part = brace ? this._braceArm(a, role, still) : 0;
       const springy = role === PLANTED || role === STATION, fading = this._fading(a);
       m.armMode[a] = springy ? 1 : 0;
       if (springy) {
@@ -467,16 +491,73 @@ export class Locomotion {
       if (role === SEEK) seeking++;
       // An arm swinging to its next hold, and in a turn or a squeeze every arm nothing else holds, rides her (Arms.carried):
       // their swing, drag, and contact fight the motion her springs make.
-      if (A.carried && role !== BUSY && !A.episodes?.[a]?.h && (role === SEEK || turning || ride)) A.carried[a] = 1;
+      if (A.carried && role !== BUSY && !A.episodes?.[a]?.h && (role === SEEK || (turning && !brace) || ride)) A.carried[a] = 1;
       // A free arm's push back through the shared solve rocks her whole body while nothing holds her. Gripping arms, and every arm
       // before a stance forms after a landing, a roll, or a stand-down (she settles on them), stay two-way.
-      if (k.restRide && this._stood && A.carried && !d && !this.stanceOn && !this.perching && !righting && role !== BUSY && !A.episodes?.[a]?.h) A.carried[a] = 1;
+      if (k.restRide && this._stood && A.carried && !d && !this.stanceOn && !this.perching && !righting && role !== BUSY && !A.episodes?.[a]?.h && part !== ANCHOR) A.carried[a] = 1;
+      if (part === ANCHOR) A.restBrace[a] = this.braceHeld[a] ? 2 : 1;
+      else if (part === FEEL && A.carried) A.carried[a] = 1;
       st.roles[a] = fading ? 'fade' : springy || !this.stanceOn ? ROLE_NAMES[role] : 'stance';
     }
     st.planted = planted; st.seeking = seeking; st.stations = stations;
     if ((this.stanceOn && k.stanceFrame && m.armFrame) || perchHold) this._stanceGains();
     if (onFeet && planted + stations > 0 && eYaw) this._turnOnFeet(eYaw);
     if (k.recruit) { this._breaks(d, turning); this._lives(d); }
+  }
+
+  /* Her stillness and the rest brace's parts, each tick restBrace is on: a brace starting makes the braceFeelers free arms nearest her
+     heading feelers and every other braceable arm an anchor until it ends. True while she is still enough for an anchor to hold. */
+  _braceRoles(on, dt) {
+    const k = this.knobs, m = this.mantle, w = m.rigidState(this._braceRigid ??= newRigid()).w, f = 1 - Math.exp(-dt / Math.max(1e-3, k.braceTau));
+    this._stillV += (Math.hypot(this.v[0], this.v[1], this.v[2]) - this._stillV) * f;
+    this._stillW += (Math.hypot(w[0], w[1], w[2]) - this._stillW) * f;
+    if (!on) { this.braceRole.fill(0); this.braceHeld.fill(0); this._braceT = NaN; this._braceBore = false; return false; }
+    const A = this.arms, R = this.braceRole;
+    if (!(Math.abs(this.time - dt - this._braceT) < 1e-6)) {
+      const hx = Math.cos(this.pose.yaw), hz = Math.sin(this.pose.yaw), rank = this._braceRank ??= [], lead = this._braceLead ??= new Float64Array(this.n);
+      this.braceHeld.fill(0);
+      this._braceBore = false;
+      rank.length = 0;
+      for (let a = 0; a < this.n; a++) {
+        R[a] = A.braceable(a) ? ANCHOR : 0;
+        if (!R[a] || A.arms[a].goal || A.episodes?.[a]?.h || !(this.role[a] === IDLE || this.role[a] === COOL)) continue;
+        const rf = m.rootFrame(a, this._rf), nl = Math.hypot(rf.n[0], rf.n[2]);
+        lead[a] = nl > 1e-6 ? (rf.n[0] * hx + rf.n[2] * hz) / nl : -1;
+        rank.push(a);
+      }
+      rank.sort((x, y) => lead[y] - lead[x] || x - y);
+      for (let i = 0; i < Math.min(Math.round(k.braceFeelers), rank.length); i++) R[rank[i]] = FEEL;
+    }
+    this._braceT = this.time;
+    // Last tick's solve: an anchor joined two-way with its hold on bore her, so a stance after it has weight to take over.
+    for (let a = 0; a < this.n && !this._braceBore; a++) this._braceBore = R[a] === ANCHOR && !!A.joined?.[a] && !A.oneWay?.[a] && A.rods?.[a]?.braceW > 0;
+    return this._stillV < k.braceSpeed && this._stillW < k.braceSpin;
+  }
+
+  _canBrace() {
+    for (let a = 0; a < this.n; a++) if (this.arms.braceable?.(a)) return true;
+    return false;
+  }
+
+  /* Arm a's part in the rest brace this tick: its role while it is free of every program, else 0. An anchor holds its shape
+     once she is still and keeps holding it while it stays free; working, it lets go, and starts over when it is free again. */
+  _braceArm(a, role, still) {
+    const A = this.arms, H = this.braceHeld, R = this.braceRole[a], grip = !!A.episodes?.[a]?.h;
+    // A grip alone makes the role BUSY, so an anchor holding something with no program sending it is still free here.
+    const part = !A.arms[a].goal && (grip ? R === ANCHOR && this.knobs.braceGrips : role === IDLE || role === COOL) ? R : 0;
+    if (part !== ANCHOR) H[a] = 0;
+    else if (still) H[a] = 1;
+    return part;
+  }
+
+  /* The stance's points sink together by her bases' mean lift, never rise: what her arms bore passes to what is under her. */
+  _yieldStance(dt) {
+    const P = this.stanceP;
+    let e = 0;
+    for (let a = 0; a < this.n; a++) e += P[a * 3 + 1] - this.mantle.rootWorld(a, this._p3)[1];
+    if (!(e > 0)) return;
+    const s = (e / this.n) * (1 - Math.exp(-dt / this.knobs.stanceYield));
+    for (let a = 0; a < this.n; a++) P[a * 3 + 1] -= s;
   }
 
   _stanceGains() {

@@ -58,6 +58,9 @@ export const PULSE_KNOBS = {
   entrainAlong: 0.2,      // water she carries moving along her length, of her mass; broadside it is the mantle's addedMass
   dragLin: 0.05,          // 1/s of skin friction under the quadratic drag, so a slow body settles
   rho: 1025,              // kg/m³, seawater
+  pulseLift: true,        // false: one steady push with no source holds a swim up
+  webShare: 0.3,          // of each cycle's lift, the closing web's with every arm stroking full size (design)
+  liftHoldV: 0.05,        // m/s back toward her route's height, at most (design)
 };
 
 export const FEW_KNOBS = {
@@ -88,6 +91,11 @@ export class OxygenDebt {
     if (Number.isFinite(meters) && meters > 0) this.debt = Math.min(1, this.debt + (meters * cost) / this.k.jetMeters);
     return this.spent;
   }
+  /* Returns whether the debt is spent. */
+  owe(x) {
+    if (Number.isFinite(x) && x > 0) this.debt = Math.min(1, this.debt + x);
+    return this.spent;
+  }
   end() { if (this.jetting) { this.jetting = false; this.restT = 0; } }
   tick(dt) {
     if (!(dt > 0) || this.jetting) return;
@@ -113,16 +121,31 @@ export function jetThrust(M, drag, vJet, vAlong, k = JET_KNOBS) {
 
 /* The swim's thrust as an acceleration (m/s², mass-free) along unit course d at velocity v: jetThrust's hold on vWant
    along d (never backward) and `side` (1/s) of damping on her drift off it, both times `gate`, plus `sink` (her net weight
-   per kg) held up at `lift`, and `pull` (m/s², or null) times gate; capped at aMax. Written into out. */
-export function swimThrust(d, v, vWant, drag, sink, { kv, side, aMax }, gate = 1, lift = 1, out = [0, 0, 0], pull = null) {
+   per kg) held up at `lift`, and `pull` (m/s², or null) times gate; capped at aMax. Written into out. `level` keeps only
+   the steer's level part off courseNormal(d). */
+export function swimThrust(d, v, vWant, drag, sink, { kv, side, aMax }, gate = 1, lift = 1, out = [0, 0, 0], pull = null, level = false) {
   const along = v[0] * d[0] + v[1] * d[1] + v[2] * d[2], fwd = Math.max(0, kv * (vWant - along) + drag * vWant) * gate, sg = side * gate;
   out[0] = d[0] * fwd - sg * (v[0] - along * d[0]);
   out[1] = d[1] * fwd - sg * (v[1] - along * d[1]) + sink * lift;
   out[2] = d[2] * fwd - sg * (v[2] - along * d[2]);
   if (pull) { out[0] += pull[0] * gate; out[1] += pull[1] * gate; out[2] += pull[2] * gate; }
+  if (level) {
+    const n = courseNormal(d, _n), e = out[0] * n[0] + out[1] * n[1] + out[2] * n[2];
+    out[0] -= e * n[0]; out[2] -= e * n[2]; out[1] = 0;
+  }
   const l = Math.hypot(out[0], out[1], out[2]);
   if (!Number.isFinite(l)) { out[0] = 0; out[1] = 0; out[2] = 0; }
   else if (l > aMax) { const f = aMax / l; out[0] *= f; out[1] *= f; out[2] *= f; }
+  return out;
+}
+
+const _n = [0, 0, 0];
+
+/* The unit normal to course d in its vertical plane, pointing up; zero for a vertical course. */
+export function courseNormal(d, out = [0, 0, 0]) {
+  const x = -d[1] * d[0], y = 1 - d[1] * d[1], z = -d[1] * d[2], l = Math.hypot(x, y, z);
+  if (!(l > 1e-4)) { out[0] = 0; out[1] = 0; out[2] = 0; return out; }
+  out[0] = x / l; out[1] = y / l; out[2] = z / l;
   return out;
 }
 
@@ -229,6 +252,8 @@ export class PulseClock {
     const c = clamp(this.k.pulseShare, 0.05, 0.95), e0 = this._e0();
     this.phase = now ? 1 - 1e-9 : c + (1 - c) * (Math.acos(clamp(1 - 1 / (1 - e0), -1, 1)) / Math.PI);
     this.hz = this.k.pulseHz; this.dv = 0; this.depth = 0; this.squeezes = 0;
+    this.dvY = 0; this.dvW = 0; this.outY = 0; this.outW = 0;
+    this.nY = [0, 0, 0]; this.nW = [0, 0, 0]; this.dG = [0, 0, 0];
   }
 
   _e0() { return 0.5 - 0.5 * clamp(this.k.pulseSwell, 0, 1); }
@@ -240,23 +265,55 @@ export class PulseClock {
     return (Math.cos((Math.PI * a) / c) - Math.cos((Math.PI * b) / c)) / 2;
   }
 
-  tick(dt, plan) {
+  // A half sine over [0, pumpClose): the web pushes as fast as the arms close.
+  _winArm(a, b) {
+    const c = clamp(this.k.pumpClose ?? 0.4, 0.05, 0.95);
+    a = clamp(a, 0, c); b = clamp(b, 0, c);
+    return (Math.cos((Math.PI * a) / c) - Math.cos((Math.PI * b) / c)) / 2;
+  }
+
+  /* Returns the forward m/s due. A plan may also set dvY, the squeeze's lift, due in outY. Each stroke starts with the arms'
+     close on screen, pumpLag behind the squeeze, and planW(clock) sizes its lift then, due in outW. */
+  tick(dt, plan, planW = null) {
     if (!(dt > 0)) return 0;
-    let p1 = this.phase + dt * this.hz, out = 0;
+    const p0 = this.phase;
+    let p1 = p0 + dt * this.hz, out = 0, y = 0, wrap = false;
     if (p1 >= 1) {
-      out += this.dv * this._win(this.phase, 1);
+      const w0 = this._win(this.phase, 1);
+      out += this.dv * w0; y += this.dvY * w0;
       this.squeezes++;
       const hz = this.hz, dv = plan ? plan(this) : 0;
       this.dv = Number.isFinite(dv) ? Math.max(0, dv) : 0;
+      if (!(this.dvY >= 0)) this.dvY = 0;
       // The tick's time past the rollover runs at the new squeeze's rate.
       p1 = Math.min(this.hz === hz ? p1 - 1 : ((p1 - 1) / hz) * this.hz, 0.999);
-      out += this.dv * this._win(0, p1);
-    } else out = this.dv * this._win(this.phase, p1);
+      const w1 = this._win(0, p1);
+      out += this.dv * w1; y += this.dvY * w1;
+      wrap = true;
+    } else { const w = this._win(this.phase, p1); out = this.dv * w; y = this.dvY * w; }
     this.phase = p1;
+    this.outY = y;
+    let wy = 0;
+    if (planW || this.dvW > 0) {
+      const a0 = p0 - (this.k.pumpLag ?? 0), a = a0 - Math.floor(a0), b = a + (wrap ? p1 + 1 : p1) - p0;
+      if (b >= 1) {
+        wy += this.dvW * this._winArm(a, 1);
+        const w = planW ? planW(this) : 0;
+        this.dvW = w > 0 ? w : 0;
+        wy += this.dvW * this._winArm(0, b - 1);
+      } else wy = this.dvW * this._winArm(a, b);
+    }
+    this.outW = wy;
     return out;
   }
 
   get squeezing() { return this.phase < clamp(this.k.pulseShare, 0.05, 0.95); }
+
+  /* While the arms' close carries a stroke's planned lift. */
+  get stroking() {
+    const a = this.phase - (this.k.pumpLag ?? 0);
+    return this.dvW > 0 && a - Math.floor(a) < clamp(this.k.pumpClose ?? 0.4, 0.05, 0.95);
+  }
 
   /* The breathing muscles' phase (0 drawn in, 1 squeezed out): out over the squeeze, back in past rest on the refill. */
   get exhale() {

@@ -70,6 +70,16 @@ export function gatherRest(B, R, L, lim, f, gw, d, w, n) {
   return B;
 }
 
+/* Bends S written under the rolls from (as liveBends and jointQuat read them), rewritten under the rolls to; out may be S. */
+export function rollBends(S, from, to, n, out) {
+  out[0] = S[0]; out[1] = S[1];
+  for (let j = 1; j < n; j++) {
+    const t = from[j - 1] - to[j - 1], c = Math.cos(t), s = Math.sin(t), u = S[2 * j], v = S[2 * j + 1];
+    out[2 * j] = u * c - v * s; out[2 * j + 1] = u * s + v * c;
+  }
+  return out;
+}
+
 /* out = a + (b − a)·w per entry; w 0 copies a exactly, w 1 b. */
 export function blendBends(a, b, w, out) {
   if (!(w > 0)) { if (out !== a) out.set(a); return out; }

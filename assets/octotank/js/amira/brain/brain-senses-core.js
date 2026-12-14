@@ -55,6 +55,11 @@ export class TouchBouts {
         this.open.set(c.thing, b);
       }
       b.arms.add(c.arm); b.last = now; b.novelty = c.novelty ?? b.novelty;
+      // fx, fy, fz: where the contact's arm places the thing, NaN for none.
+      if (Number.isFinite(c.fx)) {
+        if (b.feltAt !== now) { b.fs ??= [0, 0, 0]; b.fs[0] = 0; b.fs[1] = 0; b.fs[2] = 0; b.fn = 0; b.feltAt = now; }
+        b.fs[0] += c.fx; b.fs[1] += c.fy; b.fs[2] += c.fz; b.fn++;
+      }
       held.add(c.thing);
     }
     for (const thing of held) {
