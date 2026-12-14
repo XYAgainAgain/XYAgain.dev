@@ -6,27 +6,16 @@ import { Water } from '../water/buoyancy.js';
 import { WATER_KNOBS } from '../water/buoyancy-core.js';
 import { buildShell, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
 import { fitZone } from '../amira/locomotion/loco-passage-core.js';
+import { WORLDS, worldName, ROCK_COLLIDERS, rockCollider, toyOptions, sandOptions, layoutOptions, tunnelsOn, toysInDen, waterOn } from './world-options.js';
+
+export { WORLDS, worldName, ROCK_COLLIDERS, rockCollider };
 
 /* Her tank's world for the page and the headless harness alike: the glass, the furniture, the sand, her spawn, the toys,
    and the water. 'divider' is the slotted test wall and two boulders; 'rockwork' is the baked layout. */
 
-export const WORLDS = ['rockwork', 'divider'];
-
-export function worldName(params, fallback = 'rockwork') {
-  const w = params.get('world');
-  return WORLDS.includes(w) ? w : fallback;
-}
-
-export const ROCK_COLLIDERS = ['single', 'chunks'];
 export const ROCK_CHUNKS = { size: 0, height: 0, pad: 3, bevel: 0.003 };
 // m: the open front sand between the kelp and the right pane, clear of the den.
 const TOY_SAND = { x: [-0.4, 0.95], z: [0.08, 0.47], top: 0.3 };
-
-/* ?rock=single: the rock as a plain mesh body. The default hands it over as culled pieces; one piece covers the grid. */
-export function rockCollider(params, fallback = 'chunks') {
-  const r = params.get('rock');
-  return ROCK_COLLIDERS.includes(r) ? r : fallback;
-}
 
 async function fetchBytes(url) {
   const r = await fetch(url);
@@ -88,15 +77,13 @@ function fitPassages(world, field, layout) {
    the spawn; `assets` as loadLayout's. */
 export async function buildWorld(phys, { name = 'rockwork', params = new URLSearchParams(), seed = 1, level = 10, mantleKnobs = {}, assets = null } = {}) {
   const walls = buildTank(phys);
-  const floaters = +(params.get('floaters') ?? WATER_KNOBS.floaters) || 0;
-  const count = Math.max(0, Math.min(80, +(params.get('toys') ?? 12) || 0));
-  const newSand = () => (params.get('sand') === '0' ? null : new TankSand(phys, { seed: Number.isFinite(Number(params.get('sandseed'))) && params.has('sandseed') ? Number(params.get('sandseed')) : 420 }));
+  const { floaters, count } = toyOptions(params);
+  const newSand = () => { const sandKnobs = sandOptions(params); return sandKnobs ? new TankSand(phys, sandKnobs) : null; };
   const world = { name, walls, panel: [], rocks: [], layoutKnobs: null, apertures: [], passages: [], passageNotes: [], wander: { rocks: [], panelX: null, panelT: null }, layout: null, rockwork: null };
   let waterKnobs = { floaters };
   if (name === 'divider') {
     const layoutKnobs = world.layoutKnobs = { ...LAYOUT_KNOBS };
-    if (params.has('gap')) layoutKnobs.gapH = +params.get('gap') || layoutKnobs.gapH;
-    if (params.get('bullnose') === '0') layoutKnobs.bullnose = false;
+    layoutOptions(params, layoutKnobs);
     world.panel = buildPanel(phys, layoutKnobs);
     world.rocks = buildRocks(phys);
     world.sand = newSand();
@@ -111,7 +98,7 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     entry.tag = 'rock'; entry.taste = 'rock';
     world.layout = layout;
     // ?tunnel=0 leaves every passage unused, so none is fitted.
-    if (params.get('tunnel') !== '0') fitPassages(world, field, layout);
+    if (tunnelsOn(params)) fitPassages(world, field, layout);
     world.rockwork = phys.rockwork = { entry, field, passages: world.passages, notes: world.passageNotes };
     for (const note of world.passageNotes) console.info(`Tank: squeeze zone ${note}`);
     world.sand = newSand();
@@ -119,13 +106,13 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     if (!den) throw new Error('tank-layout.json: no "Den hollow" piece');
     const ext = shellExtent(level, mantleKnobs);
     world.start = denSpawn(field, den, world.sand, ext);
-    const b = den.bounds, inDen = params.get('toyden') === '1';
+    const b = den.bounds, inDen = toysInDen(params);
     const band = inDen ? { x: [b.x[0], b.x[0] + (b.x[1] - b.x[0]) / 3], z: b.z, top: b.y[1] } : TOY_SAND;
     const keepOut = [[...world.start, ext.reach]];
     world.toys = buildToysOn(phys, seed, count, { field, band, den: inDen ? b : { x: band.x, y: [0, band.top], z: band.z }, keepOut, floor: (x, z) => (world.sand ? world.sand.field.sample(x, z) : 0), floaters });
     waterKnobs = { floaters, surfaceY: layout.tank?.water ?? WATER_KNOBS.surfaceY };
   }
   // ?water=0 keeps the toys' real masses but leaves them in air: no buoyancy, no drag.
-  world.water = phys.water = new Water(phys, world.toys, { enabled: params.get('water') !== '0', knobs: waterKnobs });
+  world.water = phys.water = new Water(phys, world.toys, { enabled: waterOn(params), knobs: waterKnobs });
   return world;
 }

@@ -1,47 +1,48 @@
+// The bare side-effect imports below fix module load order; don't prune them as unused.
 import * as THREE from 'three/webgpu';
-import { TANK, FIXED_DT } from './config.js';
+import { FIXED_DT } from './config.js';
 import { seedFromUrl } from '../../pond/js/rng.js';
 import { loadJolt, Physics } from './tank/physics.js';
-import { Mantle, MANTLE_KNOBS } from './amira/body/mantle.js';
-import { SHELL_LEVELS } from './amira/body/mantle-core.js';
+import './amira/body/mantle.js';
 import { buildWorld, worldName } from './tank/world.js';
-import { rockRaycast } from './tank/rock-ray.js';
-import { Arms } from './amira/arms/arms.js';
-import { SuckerView } from './amira/arms/sucker-view.js';
-import { ArmView } from './amira/arms/arm-view.js';
-import { Pose } from './amira/body/pose.js';
-import { Attention } from './amira/attention.js';
-import { Locomotion } from './amira/locomotion/locomotion.js';
-import { Wander } from './amira/locomotion/loco-wander.js';
-import { Carry } from './amira/locomotion/loco-carry.js';
-import { installRight } from './amira/locomotion/loco-right.js';
-import { installClimb } from './amira/locomotion/loco-climb.js';
-import { installSqueeze } from './amira/locomotion/loco-squeeze.js';
-import { installJet } from './amira/locomotion/loco-jet.js';
-import { installFew } from './amira/locomotion/loco-few.js';
-import { Den } from './amira/locomotion/loco-den.js';
-import { BrainHost } from './amira/brain/brain-host.js';
-import { clickDispatch } from './amira/locomotion/loco-click.js';
-import { isRunning } from './diag/scenarios.js';
-import { BodyParts } from './amira/body/body-parts.js';
-import { attachDebug } from './diag/debug.js';
+import './tank/rock-ray.js';
+import './amira/arms/arms.js';
+import './amira/arms/sucker-view.js';
+import './amira/arms/arm-view.js';
+import './amira/body/pose.js';
+import './amira/locomotion/loco-wander.js';
+import './amira/locomotion/loco-right.js';
+import './amira/locomotion/loco-climb.js';
+import './amira/locomotion/loco-squeeze.js';
+import './amira/locomotion/loco-jet.js';
+import './amira/locomotion/loco-few.js';
+import './amira/locomotion/loco-den.js';
+import './amira/brain/brain-host.js';
+import { bindClicks } from './tank/input.js';
+import './amira/body/body-parts.js';
+import './diag/debug.js';
 import { WaterVisuals } from './water/visuals.js';
 import { createPanel, section } from './diag/panel.js';
-import { TankCamera } from './tank/camera.js';
+import './tank/camera.js';
 import { TankGlass } from './tank/glass.js';
-import { wallGeometry } from './tank/geometry.js';
+import './tank/geometry.js';
 import { registerWeight } from './tank/sand-weight.js';
 import { WallOptics } from './tank/wall-optics.js';
-import { TankLights } from './tank/lights.js';
-import { Occupancy } from './tank/occupancy.js';
-import { Mount, Bench, BENCH_KNOBS, benchBodyMass } from './diag/bench.js';
-import { RodDiag } from './diag/rod-diag.js';
-import { SuckerDiag } from './diag/sucker-diag.js';
-import { BrainDiag } from './diag/brain-diag.js';
-import { rodArms, ROD_ARM_KNOBS } from './amira/arms/arm-rod.js';
-import { blend, interpGeometry, interpMaterial, keepPrevious } from './tank/render-interp.js';
-import { captureMode, maxShift, slerpQuat, TELEPORT } from './tank/render-interp-core.js';
+import './tank/lights.js';
+import { createScene, buildMeshes, buildViews, markCasters, buildCameraRig } from './tank/scene.js';
+import { buildBench, benchOptions } from './diag/bench-build.js';
+import { debugTank, exposeTank, attachDiags } from './diag/tank-diag.js';
+import { rigidDraw } from './tank/render-interp.js';
+import { tankFrame } from './tank/frame.js';
 import { Snails } from './yummies/snails.js';
+import { bodyOptions, mantleOptions } from './amira/body/body-options.js';
+import { physicsOptions, armOptions } from './amira/arms/arm-options.js';
+import { namePerches } from './amira/locomotion/swim-options.js';
+import { playFixControl } from './amira/brain/brain-options.js';
+import { wantSnails } from './tank/world-options.js';
+import { joltDebug, wantWebGL, legacyPaneOn, sandLook, sandTexture, snailMove, waterView, legibleEyes, showStatus } from './diag/view-options.js';
+import { buildAmira, buildBrain, applySwitches } from './amira/build.js';
+import { makePreTick, feedCurrents } from './tank/simulation.js';
 
 /* Amira's tank: Jolt from the import map, her soft body and arms (amira/), the rockwork, the toys, and the panel.
    Flags: ?world=divider (the slotted test wall and two boulders; the bench always has it)  ?rock=single (the rockwork as one mesh body)  ?verts=150|300|500  ?drive=force|pin|free  ?seed=  ?gl=1  ?joltdebug=1  ?gap=  ?toys=  ?iters=  ?pa=
@@ -125,17 +126,22 @@ async function createRenderer(forceWebGL) {
 
 const say = (msg) => { if (status) status.textContent = msg; };
 
+const PAGE_SWITCHES = ['keeptask', 'blocked', 'glide', 'grabby', 'grace', 'peel', 'sealbirth', 'latch', 'firm', 'recruit', 'shiver', 'handramp', 'leaveramp',
+  'twitch', 'slide', 'stance', 'gripbrace', 'restride', 'restbrace', 'stanceyield', 'rest', 'restleave', 'travel', 'hop', 'tunnel', 'rightfix',
+  'swim', namePerches, showStatus, 'fastroute', 'pulse', 'swimarms', 'armpump', 'pulselift', 'holdstation', 'hover', 'armvary', 'pumpcurl', 'proxvary',
+  'swimease', 'smallfix', 'land', 'tightpace', 'gesture', 'restcalm', 'restdrape', 'hybrid', 'swimtouch', 'assist', 'onetrip', 'pushoff', 'pushden',
+  'perch', 'perchleave', 'wrapfix', 'perchfoot', 'perchclose', 'gatherride', 'climbspan', 'climbhold', 'climbrelease', 'calm'];
+
 async function boot() {
   const seed = seedFromUrl();
-  const level = SHELL_LEVELS[params.get('verts') ?? '500'] ?? SHELL_LEVELS[500];
-  const drive = ['pin', 'free'].includes(params.get('drive')) ? params.get('drive') : 'force';
+  const { level, drive } = bodyOptions(params);
 
   say('loading Jolt');
-  const joltP = loadJolt({ debug: params.get('joltdebug') === '1' });
+  const joltP = loadJolt({ debug: joltDebug(params) });
   let renderer;
   try {
     const firefox = /firefox/i.test(navigator.userAgent);
-    renderer = await createRenderer(params.get('gl') === '1' || (firefox && params.get('gl') !== '0'));
+    renderer = await createRenderer(wantWebGL(params, firefox));
   } catch (err) {
     console.warn('Tank: WebGPU init failed, retrying on WebGL2.', err);
     try { renderer = await createRenderer(true); }
@@ -145,255 +151,52 @@ async function boot() {
   const Jolt = await joltP;
   say('building');
 
-  const phys = new Physics(Jolt, { armsHitToys: params.get('armtoys') === '1' });
-  // Any mantle knob can ride the query string by its own name (?forceK=2000&bend=none); iters and pa are short forms.
-  const mantleKnobs = {};
-  const alias = { iters: 'iterations', pa: 'pressurePa' };
-  for (const [key, raw] of params) {
-    const name = alias[key] ?? key;
-    // A bare ?pa would read as 0 Pa and override the per-level pressure, so blanks are skipped.
-    if (!(name in MANTLE_KNOBS) || raw.trim() === '') continue;
-    if (typeof MANTLE_KNOBS[name] === 'string') mantleKnobs[name] = raw;
-    else if (Number.isFinite(+raw)) mantleKnobs[name] = +raw;
-  }
-  const benchOn = params.get('bench') === 'arm', twin = benchOn && params.get('twin') === '1';
+  const phys = new Physics(Jolt, physicsOptions(params));
+  const mantleKnobs = mantleOptions(params);
+  const { benchOn, twin } = benchOptions(params);
   const W = await buildWorld(phys, { name: benchOn ? 'divider' : worldName(params), params, seed, level, mantleKnobs });
-  const { walls, panel, rocks, sand, start, toys, water, layoutKnobs } = W;
-  const legacyPane = params.get('pane') === 'legacy';
-  if (sand) {
-    sand.knobs.triplanar = params.get('triplanar') === '0' ? 'off' : params.get('triplanar') === 'walls' ? 'walls' : 'on';
-    if (legacyPane) sand.knobs.roughFloor = 0;
-  }
-  const armKnobs = params.has('collider') ? { collider: params.get('collider') } : {};
-  // Her arms run on their muscles; ?muscle=0 runs them on the authored targets alone, as before the muscle map.
-  armKnobs.muscle = params.get('muscle') === '0' ? 0 : 1;
-  // Her arms steer off each other before they touch, which thins the tangles but still lets two meet; ?crowd=0 turns it off.
-  armKnobs.crowd = params.get('crowd') === '0' ? 0 : 1;
+  const { walls, panel, rocks, sand, toys, water, layoutKnobs } = W;
+  const legacyPane = legacyPaneOn(params);
+  if (sand) sandLook(sand, params, legacyPane);
+  const armKnobs = armOptions(params);
   // The bench sets her aside: a mount holds one arm (a rod unless ?rod=0), and nothing of her body, posture, attention,
   // or locomotion is built.
   let mantle, arms, pose = null, attention = null, loco = null, carry = null, jet = null, bench = null, den = null;
   if (benchOn) {
-    mantle = new Mount({ ...BENCH_KNOBS });
-    const index = mantle.k.index, rods = params.get('rod') === '0' ? [] : [index];
-    // Its intent chain keeps every finishing pass, as the twin check's twin does; the twin check closes both rod-to-intent channels.
-    arms = new Arms(phys, mantle, armKnobs, { seed, indices: [index], rods, rodKnobs: { ...(twin ? { hold: 'off', aim: false } : {}), toyPush: 'rod', gripLoad: true, seals: true, grabby: params.get('grabby') === '1', grace: params.get('grace') === '1', peel: params.get('peel') !== '0', bendLimit: params.get('bends') === '1', grip: params.get('slide') === '1' ? ROD_ARM_KNOBS.grip : 0, ...(params.get('shiver') === '1' ? {} : { restFollow: 0 }), ...(params.get('clear') === '0' ? { clear: false } : {}), gather: params.get('gather') === '1', intentRounds: 0 }, bodyMass: benchBodyMass(1040) });
-    arms.travelling = params.get('slide') === '1';
-    bench = new Bench({ arms, mount: mantle, phys, seed, toys, rocks, twin });
+    ({ mantle, arms, bench } = buildBench({ params, phys, armKnobs, seed, toys, rocks, twin }));
   } else {
-    mantle = new Mantle(phys, { n: level, origin: start, drive, knobs: mantleKnobs });
-    // Her body answers her arms: they share one solve, the arms her locomotion moves riding her (Shared-Solve-On-Notes.md).
-    // The panel's Shared solve switch turns it off live.
-    const rods = rodArms(params.get('rods')), couple = params.get('couple') !== '0';
-    // Her rod arms push toys, bear their grips, and seal unless ?loads=0; a rod sitting out one shared tick passes
-    // them on through the explicit root wrench, off with the solve, since fed back every tick it grows at her mass.
-    const rodKnobs = params.get('loads') !== '0' ? { toyPush: 'rod', gripLoad: true, seals: true, wrench: true } : {};
-    // Before the build, whose first tick lays the rods' rest shapes.
-    if (params.get('bends') === '0') rodKnobs.bendLimit = false;
-    if (params.get('slide') === '0') rodKnobs.grip = 0;
-    if (params.get('clear') === '0') rodKnobs.clear = false;
-    if (params.get('gather') === '0') rodKnobs.gather = false;
-    arms = new Arms(phys, mantle, armKnobs, { seed, rods, rodKnobs, rodMode: params.get('rodmode') === 'shadow' ? 'shadow' : 'drive', couple });
-    const locoOn = params.get('loco') !== '0';
-    pose = new Pose(mantle, start, {}, { seed, rigid: !locoOn });
-    pose.tick(0);
-    attention = new Attention(pose, arms, toys, { seed, knobs: params.get('curious') === '0' ? { curious: false } : {} });
-    loco = new Locomotion({ mantle, arms, pose, attention, toys }, { seed, knobs: { enabled: locoOn, wander: params.get('wander') !== '0' } });
-    loco.wander = new Wander(loco, { toys, attention, seed, ...W.wander });
-    carry = new Carry({ mantle, arms, loco });
-    installClimb(loco);
-    installSqueeze(loco, { apertures: W.apertures });
-    jet = installJet(loco, { seed });
-    installFew(loco, { carry });
-    installRight(loco);
-    // Resting on the sand she settles into a den she digs; ?den=0 leaves her lying on the bed as it is.
-    if (sand) den = new Den({ loco, mantle, arms, sand, jet }, { knobs: params.get('den') === '0' ? { on: false } : {} });
-    // The records read locomotion's roles to tell a stroke from a station; Arms itself never sees locomotion.
-    arms.records.setLoco(loco);
+    ({ mantle, arms, pose, attention, loco, carry, jet, den } = buildAmira({ phys, W, params, seed, level, drive, mantleKnobs, armKnobs }));
   }
-  // An incidental touch can't end an arm's task, and a held reach that something blocks side-steps once, then moves on;
-  // ?keeptask=0 and ?blocked=0 show her without either.
-  arms.suckerKnobs.keepTask = params.get('keeptask') !== '0';
-  arms.blocked.knobs.on = params.get('blocked') !== '0';
-  // Grabby, intent-sized, and peeling seals (all with her loads on), the latch a thing that has stung her enough trips, and stations that hold their feet;
-  // ?grabby=0, ?grace=0, ?peel=0, ?latch=0, and ?firm=0 show her without each.
-  if (params.get('glide') === '0') { mantle.knobs.addedMass = 0; mantle.knobs.addedSpin = 0; }
-  if (params.get('grabby') === '0') arms.rodKnobs.grabby = false;
-  if (params.get('grace') === '0') arms.rodKnobs.grace = false;
-  if (params.get('peel') === '0') arms.rodKnobs.peel = false;
-  if (params.get('sealbirth') === '0') arms.rodKnobs.sealBirth = false;
-  if (params.get('latch') === '0') arms.reflexes.latchKnobs.latch = false;
-  if (params.get('firm') === '0' && loco) loco.knobs.stationFirm = false;
-  if (params.get('recruit') === '0' && loco) loco.knobs.recruit = false;
-  if (params.get('shiver') === '0') arms.rodKnobs.restFollow = 0;
-  // An arm handed back to her two-way passes on its root load over a ramp; ?handramp=0 hands it all over in one tick.
-  if (params.get('handramp') === '0') arms.rodKnobs.handRamp = 0;
-  if (params.get('leaveramp') === '0') arms.rodKnobs.leaveRamp = false;
-  if (params.get('twitch') === '0' && loco) { loco.knobs.strokeSpan = 0; loco.knobs.strokeFade = 0; loco.knobs.restQuiet = false; }
-  if (params.get('slide') === '0' && loco) loco.knobs.feetCouple = false;
-  if (params.get('stance') === '0' && loco) loco.knobs.stanceFrame = false;
-  if (params.get('gripbrace') === '0' && carry) carry.knobs.feelBrace = false;
-  if (params.get('restride') === '0' && loco) loco.knobs.restRide = false;
-  if (params.get('restbrace') === '0' && loco) loco.knobs.restBrace = false;
-  if (params.get('stanceyield') === '0' && loco) loco.knobs.stanceYield = 0;
-  if (params.get('rest') === '0' && loco?.rest) loco.rest.knobs.on = false;
-  if (params.get('restleave') === '0' && loco?.rest) loco.rest.knobs.leave = false;
-  // Her mood picks how she travels and whether she crosses the divider; ?travel=0 has her crawl her own side as before.
-  if (params.get('travel') === '0' && loco?.wander) loco.wander.travel.knobs.on = false;
-  if (params.get('hop') === '0' && loco?.hopMode) loco.hopMode.knobs.on = false;
-  if (params.get('tunnel') === '0' && loco) loco.knobs.tunnels = false;
-  if (params.get('rightfix') === '0' && loco) loco.knobs.rightFix = false;
-  if (params.get('swim') === '0' && loco?.swimMode) loco.swimMode.knobs.on = false;
-  else if (loco?.swimMode) loco.swimMode.pieces = W.layout?.pieces ?? null;
-  if (loco?.swimMode) loco.swimMode.say = say;
-  if (params.get('fastroute') === '0' && loco?.swimMode) loco.swimMode.knobs.fastRoute = false;
-  else loco?.swimMode?.prebuild();
-  if (params.get('pulse') === '0' && loco) loco.knobs.pulse = false;
-  if (params.get('swimarms') === '0' && loco) loco.knobs.swimArms = false;
-  if (params.get('armpump') === '0' && loco) loco.knobs.armPump = false;
-  if ((params.get('pulselift') === '0' || params.get('hover') === '0') && loco) loco.knobs.pulseLift = false;
-  if ((params.get('holdstation') === '0' || params.get('hover') === '0') && loco?.swimMode) loco.swimMode.knobs.hover = false;
-  if (params.get('armvary') === '0' && loco) loco.knobs.armVary = 0;
-  if (params.get('pumpcurl') === '0' && loco) { loco.knobs.pumpBend = 0; loco.knobs.pumpStagger = 0; loco.knobs.pumpTip = loco.knobs.armTip; loco.knobs.pumpTouch = 0; }
-  if (params.get('proxvary') === '0' && loco) loco.knobs.proxVary = 0;
-  if (params.get('swimease') === '0' && loco) loco.knobs.swimEase = 0;
-  if (params.get('smallfix') === '0') arms.knobs.smallFix = false;
-  if (params.get('land') === '0' && loco?.swimMode) loco.swimMode.knobs.land = false;
-  if (params.get('tightpace') === '0' && loco?.swimMode) loco.swimMode.knobs.slowMin = 0.4;
-  if (params.get('gesture') === '1' && loco?.living) loco.living.knobs.on = true;
-  if (params.get('restcalm') === '0' && loco?.living) loco.living.knobs.calm = 0;
-  if (params.get('restdrape') === '1' && loco?.living) loco.living.knobs.drape = true;
-  if (params.get('hybrid') === '0' && loco) loco.knobs.hybrid = false;
-  if (params.get('swimtouch') === '1' && loco) loco.knobs.swimTouch = true;
-  if (params.get('assist') === '1' && loco) loco.knobs.assist = 1;
-  if (params.get('onetrip') === '0' && loco) loco.knobs.oneTrip = false;
-  if (params.get('pushoff') === '0' && loco) loco.knobs.pushOff = false;
-  if (params.get('pushden') === '1' && loco?.pushMode) loco.pushMode.knobs.den = true;
-  if (params.get('perch') === '0' && loco?.perchMode) loco.perchMode.knobs.on = false;
-  if (params.get('perchleave') === '0' && loco?.perchMode) loco.perchMode.knobs.leave = false;
-  if (params.get('wrapfix') === '0') { arms.knobs.wrapFeedback = true; arms.rodKnobs.relaxWraps = true; }
-  if (params.get('perchfoot') === '0' && loco?.perchMode) loco.perchMode.knobs.footCurl = 0;
-  if (params.get('perchclose') === '0' && loco?.perchMode) loco.perchMode.knobs.closeCurl = 0;
-  if (params.get('gatherride') === '0') arms.rodKnobs.gatherRide = false;
-  if (params.get('climbspan') === '1' && loco) loco.knobs.stationSpan = 1.45;
-  if (params.get('climbhold') === '0' && loco) loco.knobs.stationHold = false;
-  if (params.get('climbrelease') === 'spare' && loco) loco.knobs.stationRelease = 'spare';
-  if (params.get('calm') === '0' && loco) { loco.knobs.stationCalmCmd = false; loco.knobs.stationCalmZero = false; }
+  const switched = { mantle, arms, loco, carry, W, say };
+  applySwitches(switched, params, PAGE_SWITCHES);
   // Her brain leads her looks, her den, and her breath, on sim time from the wall clock at load; ?brain=0 turns it off.
-  const brain = !bench && params.get('brain') !== '0'
-    ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys, rock: W.rockwork?.field ?? null, site: start }, { seed, real: true, knobs: { act: params.get('act') !== '0', keep: params.get('keep') !== '0', legible: params.get('legible') !== '0', zoom: params.get('zoom') !== '0', feel: params.get('feel') !== '0' } }) : null;
-  if (params.get('go') === '0' && loco) loco.knobs.go = false;
-  // Her touches place what they feel, a goal's blocked arms sit out its sends, and her reach points stay out of solids.
-  const playFix = (on) => { arms.knobs.playFix = on; if (brain) { brain.brain.feltPos = on; if (brain.act) brain.act.knobs.playFix = on; } };
-  if (params.get('playfix') === '0') playFix(false);
-  if (brain) section('brain').add({ name: 'Play fixes', label: () => `Play fixes: ${arms.knobs.playFix ? 'on' : 'off'}`, run: () => playFix(!arms.knobs.playFix) });
-  const snailsOn = !bench && params.get('snails') !== '0';
+  const brain = !bench ? buildBrain({ arms, attention, pose, mantle, loco, den, jet, W }, { seed, params, real: true }) : null;
+  switched.brain = brain;
+  applySwitches(switched, params, ['go', 'playfix']);
+  if (brain) section('brain').add(playFixControl(switched));
+  const snailsOn = !bench && wantSnails(params);
 
-  // A long lens keeps the exhibit readable from the front while preserving its depth.
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x06080d);
-  const camera = new THREE.PerspectiveCamera(22, innerWidth / innerHeight, 0.05, 20);
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  renderer.setSize(innerWidth, innerHeight);
-  const lights = new TankLights(scene, renderer, { legacy: legacyPane });
-  const occupancy = params.get('contact') === '0' ? null : new Occupancy(renderer, scene, {}, { rock: W.rockwork?.field });
-  if (sand) await sand.mount(scene, [256, 512, 1024].includes(+params.get('sandtex')) ? +params.get('sandtex') : 1024);
+  const { scene, camera, lights, occupancy } = createScene({ renderer, params, legacyPane, W });
+  if (sand) await sand.mount(scene, sandTexture(params));
 
-  const mats = {
-    floor: new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.9 }),
-    wall: new THREE.MeshStandardMaterial({ color: 0x24324a, roughness: 0.9, transparent: true, opacity: 0.25, depthWrite: false }),
-    panel: new THREE.MeshStandardMaterial({ color: 0x5a4a3e, roughness: 0.95 }),
-    rock: new THREE.MeshStandardMaterial({ color: 0x4e4a46, roughness: 1 }),
-    toy: new THREE.MeshStandardMaterial({ color: 0xe0b23c, roughness: 0.4, metalness: 0.1 }),
-    arm: new THREE.MeshStandardMaterial({ color: 0xb9503f, roughness: 0.6 }),
-  };
-  const rigidMeshes = [];
-  for (const e of phys.rigid) {
-    if (e.tag === 'sand') continue;
-    if (e.tag === 'wall') { if (e.pos[2] > 0) continue; }   // the front glass stays clear
-    let geo;
-    if (e.tag === 'wall') geo = wallGeometry(e);
-    else if (e.kind === 'mesh') {
-      const m = W.rockwork.field.mesh();
-      geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
-      geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
-    }
-    else if (e.kind === 'box') geo = new THREE.BoxGeometry(e.size[0] * 2, e.size[1] * 2, e.size[2] * 2);
-    else if (e.kind === 'sphere') geo = new THREE.SphereGeometry(e.size[0], 20, 14);
-    else if (e.kind === 'capsule') geo = new THREE.CapsuleGeometry(e.size[1], e.size[0] * 2, 4, 10);
-    else geo = new THREE.CylinderGeometry(e.size[1], e.size[1], e.size[0] * 2, 16);
-    const mesh = new THREE.Mesh(geo, e.taste === 'floor' ? mats.floor : mats[e.tag] ?? mats.toy);
-    // Rays on the rock come from the field: a mesh raycast would test every triangle.
-    if (W.rockwork && e === W.rockwork.entry) mesh.raycast = rockRaycast(W.rockwork.field, geo.attributes.position.array);
-    scene.add(mesh);
-    const tint = e.water ? new THREE.MeshStandardMaterial({ color: e.water.tint, roughness: 0.4, metalness: 0.1 }) : null;
-    rigidMeshes.push({ e, mesh, tint });
-  }
-  // Blended draws are a drawn-frame matter, so a headless page keeps the tick's pose.
-  const interp = params.get('interp') !== '0' && params.get('render') !== '0';
-  const mantleGeo = new THREE.BufferGeometry();
-  // Blended, the mesh needs a separate copy of the tick's shell: mantle.positions is rewritten inside the next tick.
-  const mantleDrawn = interp ? new Float32Array(mantle.positions) : mantle.positions;
-  mantleGeo.setAttribute('position', new THREE.BufferAttribute(mantleDrawn, 3));
-  mantleGeo.setIndex(new THREE.BufferAttribute(mantle.shell.faces, 1));
-  mantleGeo.computeVertexNormals();
-  const mantleMat = new THREE.MeshStandardMaterial({ color: bench ? 0x9aa7ad : 0x8c5fb0, roughness: bench ? 0.6 : 0.35, metalness: 0.05, side: THREE.DoubleSide });
-  if (interp) { interpGeometry(mantleGeo); interpMaterial(mantleMat); }
-  const mantleMesh = new THREE.Mesh(mantleGeo, mantleMat);
-  if (interp) mantleMesh.userData.blend = blend;
-  mantleMesh.position.set(...mantle.origin);
-  // Its bounding sphere is from the spawn pose and never follows her, so culling would hide her from a close camera.
-  mantleMesh.frustumCulled = false;
-  scene.add(mantleMesh);
-  const bodyParts = bench ? null : new BodyParts(mantle, scene, {}, { seed });
-  if (bodyParts) { pose.eyeKnobs = bodyParts.knobs; jet.parts = bodyParts; if (interp) bodyParts.interpolate(); }
-  const rootMarkers = new THREE.InstancedMesh(new THREE.SphereGeometry(0.006, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a }), mantle.roots.length);
-  scene.add(rootMarkers);
-  const m4 = new THREE.Matrix4(), tmp3 = [0, 0, 0];
-  const rootPrev = new Float64Array(mantle.roots.length * 3), rootCur = new Float64Array(mantle.roots.length * 3);
+  const { mats, rigidMeshes, interp, mantleGeo, mantleDrawn, mantleMesh, bodyParts, rootMarkers, m4, tmp3, rootPrev, rootCur } = buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose, jet });
 
   let materialsSwapped = null;
   water.onTint = (on) => { for (const r of rigidMeshes) if (r.tint) r.mesh.material = on ? r.tint : mats.toy; materialsSwapped?.(); };
   water.setTint(water.knobs.tint);
-  const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed, move: params.get('snailmove') !== '0' }) : null;
+  const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed, move: snailMove(params) }) : null;
   const ctx = { phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
   ctx.brain = brain;
   if (brain && snails) brain.attachSnails(snails);
-  const tank = attachDebug(ctx);
-  tank.scene = scene; tank.camera = camera; tank.renderer = renderer; tank.bodyParts = bodyParts;
-  if (bodyParts) tank.knobs.parts = bodyParts.knobs;
-  if (bodyParts && params.get('legible') === '0') bodyParts.knobs.noticeOpen = 0;
-  if (bench) { tank.bench = bench; tank.knobs.bench = bench.mount.k; }
-  tank.attention = attention; if (attention) tank.knobs.attention = attention.knobs;
-  tank.carry = carry;
-  if (den) { tank.den = den; tank.knobs.den = den.knobs; }
-  if (loco?.wander) { tank.travel = loco.wander.travel; tank.knobs.travel = loco.wander.travel.knobs; }
-  if (loco?.hopMode) { tank.hop = loco.hopMode; tank.knobs.hop = loco.hopMode.knobs; }
-  tank.water = water; tank.knobs.water = water.knobs;
-  tank.suckerView = new SuckerView(arms, scene, { interp });
-  const armView = tank.armView = new ArmView(arms, mantle, scene, Number(params.get('girth')) > 0 ? { girth: +params.get('girth') } : {}, { interp });
-  tank.knobs.armView = armView.knobs;
-  armView.capsuleMeshes = rigidMeshes.filter((r) => r.e.tag === 'arm').map((r) => r.mesh);
-  armView.capsules = params.get('capsules') === '1';
-  // Her intent chains stay hidden until asked for (O); the bench shows its ghost from the start.
-  if (!bench) armView.ghost = false;
-  if (bench) bench.view = armView;
-  else if (arms._anyRod) tank.rods = ctx.rods = new RodDiag(arms, { view: () => armView });
-  if (!bench) tank.suckers = ctx.suckers = new SuckerDiag(arms, { loco });
-  if (brain) tank.brainDiag = ctx.brainDiag = new BrainDiag(tank);
-  // She and the toys cast the contact shadows and none of them receive them, both set before the water's first patch.
-  const herMeshes = [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts ? [...bodyParts.parts.map((p) => p.mesh), ...bodyParts.eyes.map((e) => e.pupil)] : [])];
-  for (const mesh of [...herMeshes, armView.cups, armView.ghostMesh, ...armView.capsuleMeshes]) if (mesh) mesh.userData.noContact = true;
-  if (occupancy) for (const mesh of [...herMeshes, ...rigidMeshes.filter(({ e }) => e.tag === 'toy').map((r) => r.mesh)]) occupancy.registerCaster(mesh);
+  const tank = debugTank({ ctx, scene, camera, renderer, bodyParts });
+  legibleEyes(bodyParts, params);
+  exposeTank({ tank, bench, attention, carry, den, loco, water });
+  const armView = buildViews({ tank, arms, mantle, scene, params, interp, rigidMeshes });
+  attachDiags({ tank, ctx, bench, armView, arms, loco, brain });
+  markCasters({ mantleMesh, armView, bodyParts, occupancy, rigidMeshes });
   tank.lights = lights; tank.knobs.lights = lights.knobs;
   tank.occupancy = occupancy; if (occupancy) tank.knobs.occupancy = occupancy.knobs;
-  const cameraRig = new TankCamera(camera, renderer.domElement, {
-    animals: [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts?.parts.map((p) => p.mesh) ?? [])].filter(Boolean),
-    scenery: [...rigidMeshes.filter(({ e }) => e.tag !== 'arm').map((r) => r.mesh), ...(sand ? [sand.mesh] : [])], say,
-    critters: () => snails?.trackables ?? [],
-  });
-  tank.cameraRig = cameraRig; tank.knobs.camera = cameraRig.knobs;
+  const cameraRig = buildCameraRig({ camera, renderer, mantleMesh, armView, bodyParts, rigidMeshes, sand, say, snails, tank });
   if (sand) {
     tank.sand = sand; tank.knobs.sand = sand.knobs;
     registerWeight(sand.contacts, sand.field, mantle, arms);
@@ -404,12 +207,10 @@ async function boot() {
     cameraRig.fit();
   });
   window.tank = tank;
-  const waterVisuals = new WaterVisuals({ renderer, scene, camera, ctx, jet, seed, enabled: params.get('waterview') !== '0', occupancy });
+  const waterVisuals = new WaterVisuals({ renderer, scene, camera, ctx, jet, seed, enabled: waterView(params), occupancy });
   tank.waterVisuals = waterVisuals;
   materialsSwapped = () => waterVisuals.surface.markDirty();
-  // The rods feel the tank's currents, which are the visuals' for now.
-  const flow = [0, 0, 0];
-  arms.ambient = (x, y, z, out) => { waterVisuals.currents.sample(x, y, z, phys.time, water.knobs.surfaceY, flow); out[0] = flow[0]; out[1] = flow[1]; out[2] = flow[2]; };
+  feedCurrents({ arms, currents: waterVisuals.currents, phys, water });
   tank.knobs.waterVisuals = waterVisuals.knobs;
   const glass = tank.glass = new TankGlass(scene);
   tank.knobs.glass = glass.knobs;
@@ -417,177 +218,17 @@ async function boot() {
   tank.knobs.wallOptics = wallOptics.knobs; cameraRig.optics = wallOptics;
   const diag = createPanel({ el: document.getElementById('panel'), readout: hud, controls: document.getElementById('controls'), ctx, tank, toys, seed, say });
 
-  const syncRigid = (all = false) => {
-    for (const { e, mesh } of rigidMeshes) {
-      if (e.motion === 'static' && !all) continue;
-      const p = e.body.GetPosition(), q = e.body.GetRotation();
-      mesh.position.set(p.GetX(), p.GetY(), p.GetZ());
-      mesh.quaternion.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW());
-      if (e.scale) mesh.scale.set(e.scale[0], e.scale[1], e.scale[0]);
-    }
-  };
-  syncRigid(true);
-  // The last two ticks' position and xyzw rotation of every body that can move.
-  const moving = interp ? rigidMeshes.filter(({ e }) => e.motion !== 'static').map((r) => ({ ...r, p: new Float64Array(6), q: new Float64Array(8), qt: [0, 0, 0, 0], still: false })) : [];
-  const captureRigid = (snap) => {
-    for (const r of moving) {
-      const { e, mesh, p, q } = r;
-      if (!snap) { p.copyWithin(0, 3, 6); q.copyWithin(0, 4, 8); }
-      const bp = e.body.GetPosition(), bq = e.body.GetRotation();
-      p[3] = bp.GetX(); p[4] = bp.GetY(); p[5] = bp.GetZ();
-      q[4] = bq.GetX(); q[5] = bq.GetY(); q[6] = bq.GetZ(); q[7] = bq.GetW();
-      if (snap || Math.hypot(p[3] - p[0], p[4] - p[1], p[5] - p[2]) > TELEPORT) { p.copyWithin(0, 3, 6); q.copyWithin(0, 4, 8); }
-      if (e.scale) mesh.scale.set(e.scale[0], e.scale[1], e.scale[0]);
-      r.still = p[0] === p[3] && p[1] === p[4] && p[2] === p[5] && q[0] === q[4] && q[1] === q[5] && q[2] === q[6] && q[3] === q[7];
-      if (r.still) { mesh.position.set(p[3], p[4], p[5]); mesh.quaternion.set(q[4], q[5], q[6], q[7]); }
-    }
-  };
-  // Each frame: her and the toys a fraction t of the way from the previous tick's pose to the latest.
-  const drawBetween = (t) => {
-    for (const { mesh, p, q, qt, still } of moving) {
-      if (still || !mesh.visible) continue;
-      mesh.position.set(p[0] + (p[3] - p[0]) * t, p[1] + (p[4] - p[1]) * t, p[2] + (p[5] - p[2]) * t);
-      slerpQuat(qt, 0, q, 0, q, 4, t);
-      mesh.quaternion.set(qt[0], qt[1], qt[2], qt[3]);
-    }
-    for (let r = 0; r < mantle.roots.length; r++) {
-      const o = r * 3;
-      m4.makeTranslation(rootPrev[o] + (rootCur[o] - rootPrev[o]) * t, rootPrev[o + 1] + (rootCur[o + 1] - rootPrev[o + 1]) * t, rootPrev[o + 2] + (rootCur[o + 2] - rootPrev[o + 2]) * t);
-      rootMarkers.setMatrixAt(r, m4);
-    }
-    rootMarkers.instanceMatrix.needsUpdate = true;
-    bodyParts?.draw(t);
-    tank.suckerView.draw(t);
-  };
+  const { syncRigid, captureRigid, drawBetween } = rigidDraw({ rigidMeshes, interp, mantle, rootMarkers, m4, rootPrev, rootCur, bodyParts, tank });
 
-  // Headless runs skip drawing so the sim keeps real time; a screenshot asks for one frame.
-  const headless = params.get('render') === '0';
-  let wantFrame = !headless, afterFrame = null, drawnTick = -1, drawnActs = 0, capturedActs = 0, refreshedActs = 0, span = 1, reseed = false, movedSeen = mantle.moved;
-  const spanBlend = interp && params.get('spanblend') !== '0', actBlend = interp && params.get('actblend') !== '0';
-  tank.renderOnce = () => new Promise((resolve) => { wantFrame = true; afterFrame = resolve; });
-  let last = performance.now();
-  const preTick = (dt) => {
-    if (bench) bench.tick(dt);
-    else {
-      brain?.tick(dt);
-      attention.tick(dt);
-      pose.tick(dt, arms);
-      loco.tick(dt);
-      den?.tick(dt);
-      mantle.tick(dt);
-      snails?.tick(dt);
-    }
-    arms.tick(dt, phys.time);
-    bench?.after(dt);
-    sand?.tick(dt);
-    ctx.watch?.();
-    ctx.probe?.(dt);
-  };
-  function frame() {
-    const now = performance.now();
-    const dt = Math.min(0.1, (now - last) / 1000);
-    last = now;
-    // A rod reset leaves the rod unseeded until the tick that consumes it, so look before that tick runs.
-    if (actBlend && diag.state.acts !== capturedActs) reseed ||= !!arms.rods?.some((r) => r && !r.started);
-    if (!diag.state.paused) phys.step(dt, preTick);
-    if (!wantFrame) return;
-    if (headless) { wantFrame = false; }
-    // Her shapes only change on a physics tick, so a frame between two ticks would rebuild them identically; a drawing
-    // knob changed meanwhile shows on the next tick, at most 1/60 s later.
-    const ticked = phys.stepTotal !== drawnTick;
-    const reshaped = ticked || diag.state.paused || !!afterFrame;
-    if (reshaped && interp) {
-      // A teleport of her body snaps everything that is her; the toys each test for a jump.
-      // spanblend blends a frame that ran both its ticks across the pair; actblend snaps only a rod reset or an explicit body move.
-      const ticks = phys.stepTotal - drawnTick, paired = spanBlend && ticks === 2, acted = diag.state.acts !== capturedActs;
-      const jumped = actBlend ? (acted && reseed) || mantle.moved !== movedSeen : acted;
-      let snap = captureMode({ ticks: paired ? 1 : ticks, first: drawnTick < 0, paused: diag.state.paused, forced: !!afterFrame, acted: jumped }) === 'snap';
-      capturedActs = diag.state.acts; reseed = false; movedSeen = mantle.moved;
-      drawnTick = phys.stepTotal;
-      mantle.sync();
-      snap ||= maxShift(mantleDrawn, mantle.positions, mantle.shell.count) > TELEPORT;
-      if (!snap) { keepPrevious(mantleGeo); rootPrev.set(rootCur); }
-      mantleDrawn.set(mantle.positions);
-      mantleGeo.attributes.position.needsUpdate = true;
-      mantleGeo.computeVertexNormals();
-      if (bodyParts) { attention.aimEyes(bodyParts); bodyParts.update(); bodyParts.capture(snap); }
-      const mode = snap ? 'snap' : 'shift';
-      tank.suckerView.update(mode);
-      armView.update(mode);
-      for (let r = 0; r < mantle.roots.length; r++) { mantle.rootWorld(r, tmp3); rootCur.set(tmp3, r * 3); }
-      if (snap) { keepPrevious(mantleGeo); rootPrev.set(rootCur); }
-      captureRigid(snap);
-      span = !snap && paired ? 2 : 1;
-    } else if (reshaped) {
-      drawnTick = phys.stepTotal;
-      mantle.sync();
-      mantleGeo.attributes.position.needsUpdate = true;
-      mantleGeo.computeVertexNormals();
-      if (bodyParts) { attention.aimEyes(bodyParts); bodyParts.update(); }
-      tank.suckerView.update();
-      armView.update();
-      for (let r = 0; r < mantle.roots.length; r++) {
-        mantle.rootWorld(r, tmp3);
-        m4.makeTranslation(tmp3[0], tmp3[1], tmp3[2]);
-        rootMarkers.setMatrixAt(r, m4);
-      }
-      rootMarkers.instanceMatrix.needsUpdate = true;
-      syncRigid();
-    } else if (interp && !actBlend && diag.state.acts !== refreshedActs) {
-      // A panel action between ticks (the ghost shown, a rod reset) redraws the arms at once. Her body, eyes, and siphon
-      // wait for the tick, whose sim reads the siphon's pose, and that tick snaps everything through capturedActs.
-      armView.update('snap');
-      tank.suckerView.update('snap');
-    } else if (interp && diag.state.acts !== refreshedActs) {
-      armView.refreshShown();
-      tank.suckerView.refreshShown();
-    }
-    refreshedActs = diag.state.acts;
-    // Across a pair the previous state is two ticks back, so the drawn moment stays one tick behind the clock.
-    if (interp) { blend.value = (span - 1 + phys.alpha) / span; drawBetween(blend.value); }
-    sand?.update(dt);
-    cameraRig.update(dt);
-    waterVisuals.update(phys.time);
-    glass.update();
-    // The water's material patch is the only reader of the map, so it isn't drawn while the water is hidden. Only a tick
-    // or a panel action (Tip, a rod reset, a knob) can move her or a toy, so other frames, paused ones too, keep the map.
-    if (waterVisuals.enabled && occupancy) { occupancy.capture(phys.time, ticked || !!afterFrame || diag.state.acts !== drawnActs); drawnActs = diag.state.acts; }
-    wallOptics.withoutPanes(() => glass.withoutShine(() => waterVisuals.beforeRender(phys.time)));
-    wallOptics.render(phys.time);
-    if (afterFrame) { const f = afterFrame; afterFrame = null; f(); }
-    if (!headless) diag.frame(now);
-  }
-  // Click to send her: the floor, a rock, the panel, or the back or side glass; Alt-click the front glass, which plain
-  // clicks pass through (the camera sits beyond it). Shift crawls there at once.
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-  const clickable = rigidMeshes.filter(({ e }) => (e.tag === 'wall' && e.taste !== 'lid') || e.tag === 'panel' || e.tag === 'rock').map((r) => r.mesh);
-  if (sand) clickable.push(sand.mesh);
-  const inside = (p) => Math.abs(p.x) <= TANK.w / 2 + 0.005 && p.y >= -0.005 && p.y <= TANK.h + 0.005 && Math.abs(p.z) <= TANK.d / 2 + 0.005;
-  if (bench) bench.bindPointer(renderer.domElement, camera, mantleMesh);
-  renderer.domElement.addEventListener('click', (ev) => {
-    if (bench?.takeClick() || isRunning() || (!bench && !loco.knobs.enabled)) return;
-    const rect = renderer.domElement.getBoundingClientRect();
-    ndc.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
-    ray.setFromCamera(ndc, camera);
-    let hit = null;
-    if (ev.altKey) {
-      const o = ray.ray.origin, d = ray.ray.direction, t = Math.abs(d.z) > 1e-6 ? (TANK.d / 2 - o.z) / d.z : -1;
-      if (t > 0) hit = new THREE.Vector3(o.x + d.x * t, o.y + d.y * t, TANK.d / 2);
-      if (hit && !inside(hit)) hit = null;
-    } else {
-      wallOptics.bendRay(ray.ray);
-      hit = ray.intersectObjects(clickable, false).map((h) => h.point).find(inside) ?? null;
-    }
-    if (!hit) { say('no place to go there'); return; }
-    const p = [Math.max(-TANK.w / 2, Math.min(TANK.w / 2, hit.x)), Math.max(0, hit.y), Math.max(-TANK.d / 2, Math.min(TANK.d / 2, hit.z))];
-    if (bench) { bench.reachTo(p); say(`reaching to ${p.map((v) => v.toFixed(2)).join(', ')}`); return; }
-    say(clickDispatch(loco, p, { shift: ev.shiftKey }).msg);
-  });
+  const preTick = makePreTick({ bench, brain, attention, pose, loco, den, mantle, snails, arms, phys, sand, ctx });
+  const loop = tankFrame({ params, tank, phys, preTick, diag, arms, mantle, mantleDrawn, mantleGeo, rootPrev, rootCur, bodyParts, attention, armView, tmp3, m4, rootMarkers, interp, captureRigid, drawBetween, syncRigid, sand, cameraRig, waterVisuals, glass, occupancy, wallOptics });
+  const { frame } = loop;
+  bindClicks({ renderer, camera, rigidMeshes, sand, bench, mantleMesh, loco, wallOptics, say });
 
   say('');
   renderer.setAnimationLoop(frame);
 
-  document.addEventListener('visibilitychange', () => { if (document.hidden) renderer.setAnimationLoop(null); else { last = performance.now(); renderer.setAnimationLoop(frame); } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) renderer.setAnimationLoop(null); else { loop.last = performance.now(); renderer.setAnimationLoop(frame); } });
 }
 
 boot().catch((err) => { console.error('Tank: boot failed', err); say('boot failed: ' + err.message); });
