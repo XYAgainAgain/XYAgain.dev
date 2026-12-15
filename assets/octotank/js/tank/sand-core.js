@@ -3,9 +3,9 @@ import { createRng, deriveSeed } from '../../../pond/js/rng.js';
 export const SAND_KNOBS = {
   seed: 420, depth: 0.05, unevenness: 0.01, limit: 0.04, minimum: 0.01,
   tileSize: 0.35, relief: 0.45, strength: 1.5, healHalfLife: 60, slump: 1,
-  intentHalfLife: 86400,   // s: gravel moved on purpose (a den) heals this slowly once she leaves; scuffs keep healHalfLife
+  intentHalfLife: 86400,   // s; intentional digs (dens) heal at this rate
 };
-// m above the bed a contact's bottom may float and still count as touching it.
+// m above bed counted as touching
 export const TOUCH_GAP = 0.012;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smooth = (v) => v * v * (3 - 2 * v);
@@ -18,8 +18,7 @@ function noise(table, x, z) {
   return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
 }
 
-/* A body's load (N) shared over whichever of its points touch the bed, each by its own weight (its mass), into out;
-   the points off the bed press nothing. Returns how many touch. */
+// Shares load (N) across touching points by `weights` into `out`; returns touch count.
 export function shareLoad(load, weights, touching, out, count = weights.length) {
   let sum = 0, n = 0;
   for (let i = 0; i < count; i++) if (touching[i] && weights[i] > 0) { sum += weights[i]; n++; }
@@ -144,7 +143,6 @@ export class SandField {
 
   beginContacts() { this.occupied.fill(0); }
 
-  /* Whether a contact whose bottom is at height `bottom` over (x, z) rests on the bed, by the gate contact() uses. */
   touches(x, bottom, z) {
     return Number.isFinite(x + bottom + z) && Math.abs(x) <= this.width / 2 && Math.abs(z) <= this.depth / 2 && bottom <= this.sample(x, z) + TOUCH_GAP;
   }
@@ -159,8 +157,7 @@ export class SandField {
     const x0 = Math.max(0, Math.floor(cx - reach / this.dx)), x1 = Math.min(this.nx - 1, Math.ceil(cx + reach / this.dx));
     const z0 = Math.max(0, Math.floor(cz - reach / this.dz)), z1 = Math.min(this.nz - 1, Math.ceil(cz + reach / this.dz));
     const amount = Math.min(0.008, Math.max(0, speed - 0.01) * Math.sqrt(Math.max(0, force) / 0.05) * 0.04 * this.knobs.strength * dt);
-    // Squared distances in contact radii: 1.2² holds the footprint against healing, the divot cuts inside 1,
-    // and the ridge peaks at 1.7 out to the 2.4 reach.
+    // Normalized r²: ≤ 1.44 marks footprint, < 1 cuts divot, < 5.76 banks ridge (peaks at 1.7).
     for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) {
       const p = j * this.nx + i;
       if (this.region[p] !== region) continue;
@@ -173,8 +170,7 @@ export class SandField {
     if (amount > 0) this.wake(x0, x1, z0, z1);
   }
 
-  /* A bowl dug on purpose: cells within radius go `share` of the way to base − depth·(1 − s²)², the gravel banks on a rim
-     at 1–1.7 radii, and all of it is marked intent. Returns volumes { missing: still to dig, total: the whole bowl, moved }; share 0 only looks. */
+  // Returns { missing, total, moved } in m³; share 0 probes without digging.
   bowl(cx, cz, radius, depth, share = 1) {
     const out = { missing: 0, total: 0, moved: 0 };
     if (!Number.isFinite(cx + cz + radius + depth + share) || radius <= 0 || depth <= 0) return out;
@@ -196,7 +192,7 @@ export class SandField {
         if (take > 0) { h[p] -= take; out.moved += take; dug.push(p, take); this.intent[p] = 1; }
       } else if (s < 1.7) rim.push(p, (1 - Math.abs(s - 1.3) / 0.4) ** 2);
     }
-    // A rim cell can fill to the pile-up limit, so what it can't hold goes round again, and any left goes back in the bowl.
+    // Redistribute rim overflow up to pile limit; return remainder to bowl.
     let budget = out.moved;
     for (let pass = 0; pass < 3 && budget > 1e-12; pass++) {
       let weights = 0;
@@ -254,7 +250,7 @@ export class SandField {
       dense = covered >= cutoff;
     }
     if (dense) this.markPatches(visit, x0, x1, z0, z1);
-    // Rows stay global: a tile-major pass would change which Float32 writes each neighbor sees.
+    // Traverse in global row order so Float32 neighbor writes stay deterministic.
     const each = dense ? (fn) => { for (let j = z0; j <= z1; j++) for (let i = x0; i <= x1; i++) fn(j * this.nx + i, i, j); } : (fn) => {
       for (let j = z0; j <= z1; j++) for (let tx = Math.floor(x0 / size); tx <= Math.floor(x1 / size); tx++) {
         if (!visit[Math.floor(j / size) * columns + tx]) continue;
@@ -273,7 +269,7 @@ export class SandField {
       if (take > 0) { const old = h[p]; h[p] -= take; this.removed[p] = old - h[p]; this.budget[this.island[p]] += this.removed[p]; changed = true; }
     });
     this.excavated.set(this.budget);
-    // Only touching contact patches share gravel, so distant simultaneous digs cannot feed each other's ridges.
+    // Isolate gravel redistribution per touching contact island.
     for (let pass = 0; pass < 4; pass++) {
       this.weights.fill(0);
       pending((p) => { if (this.ridge[p] > 0 && !occupied[p] && !this.blocked[p] && h[p] < this.base[p] + k.limit - 1e-7) this.weights[this.island[p]] += this.ridge[p]; });
@@ -293,7 +289,7 @@ export class SandField {
     });
     this.pendingCount = 0;
     const keepAll = k.healHalfLife > 0 ? Math.exp(-Math.LN2 * dt / k.healHalfLife) : 1;
-    // A day's half-life moves a cell less per tick than Float32 can hold, so a den heals in steps a 144th of it apart.
+    // Batch intent healing so each change survives Float32 rounding.
     this.intentClock = k.intentHalfLife > 0 ? this.intentClock + dt : 0;
     const keepIntent = k.intentHalfLife > 0 && this.intentClock >= k.intentHalfLife / 144 ? Math.exp(-Math.LN2 * this.intentClock / k.intentHalfLife) : 1;
     if (keepIntent < 1) this.intentClock = 0;
@@ -323,7 +319,7 @@ export class SandField {
       else { live.x0 = Math.min(live.x0, i); live.x1 = Math.max(live.x1, i); live.z0 = Math.min(live.z0, j); live.z1 = Math.max(live.z1, j); }
     });
     this.active = live;
-    // Subthreshold remnants and intent still matter if a later wake spans them again.
+    // Keep patch live for exact subthreshold remnants or intent marks.
     for (let p = 0; p < visit.length; p++) if (visit[p]) {
       const x = (p % columns) * size, z = Math.floor(p / columns) * size;
       let remains = 0;

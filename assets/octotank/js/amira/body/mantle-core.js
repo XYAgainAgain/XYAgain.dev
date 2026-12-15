@@ -1,22 +1,19 @@
-/* Her body's shell, THREE-free: the spherified cube shrink-wrapped onto a smooth union of a mantle, a head with two
-   eye bulges, and a flattened arm crown, then relaxed so its triangles stay even. Faces wind counter-clockwise from
-   outside, which Jolt's pressure needs (an inverted shell gets no pressure and no error). */
+/* THREE-free body shell; CCW outward winding is required by Jolt pressure (silent failure if inverted). */
 
 export const SHELL_LEVELS = { 150: 6, 300: 8, 500: 10 };
 
-/* She faces +x and +y is up, so +z (toward the glass) is her right side. Lengths are full sizes in meters,
-   centers are offsets from the head's center. */
+/* +x forward, +y up, +z right (toward glass); lengths in m, centers relative to head. */
 export const SHAPE_KNOBS = {
   mantleLength: 0.15,
   mantleHeight: 0.084,
   mantleWidth: 0.092,
-  mantleTilt: 0.6,        // radians the mantle's long axis rises from straight back
-  mantleSet: 0.08,        // head center to mantle center along that axis
+  mantleTilt: 0.6,        // rad above −x
+  mantleSet: 0.08,
   headLength: 0.062,
   headHeight: 0.056,
   headWidth: 0.07,
-  neckBlend: 0.012,       // smooth-min radius between head and mantle; smaller pinches the neck in
-  eyeBulge: 0.0125,       // radius of each eye's bump
+  neckBlend: 0.012,
+  eyeBulge: 0.0125,
   eyeSpread: 0.03,
   eyeRise: 0.016,
   eyeForward: 0.006,
@@ -26,24 +23,24 @@ export const SHAPE_KNOBS = {
   crownDrop: 0.028,
   crownForward: 0.008,
   crownBlend: 0.032,
-  ringDrop: 0.35,         // the arm ring sits this fraction of the crown's half-height below its rim
-  siphonBack: 0.05,       // the funnel's base, on her underside this far behind the crown's center, on the midline
+  ringDrop: 0.35,         // fraction of crown half-height below rim
+  siphonBack: 0.05,
   siphonRise: 0,
-  wrapSet: 0.018,         // the wrap center, along the mantle axis and up from the head center
+  wrapSet: 0.018,
   wrapRise: 0,
   relax: 16,
   relaxStep: 0.5,
-  qualityMin: 0.45,       // worst triangle shape a relaxing move may leave (1 is equilateral)
-  creaseMax: 1.1,         // radians two neighboring faces may turn against each other before a relaxing move is refused
-  regionBlend: 0.008,     // meters of distance over which a vertex's region weight fades
+  qualityMin: 0.45,       // 0–1 min triangle quality (1 = equilateral)
+  creaseMax: 1.1,         // rad max dihedral angle
+  regionBlend: 0.008,
 };
 
 export const ARM_COUNT = 8;
 
-/* `shell.eyes` order: her right eye (+z, toward the glass) first, then her left, the one she favors. */
+/* `shell.eyes` indices: right (+z) = 0, left = 1. */
 export const EYE = { right: 0, left: 1 };
 
-// Each face: outward axis, then the two tangents in the order whose cross product points outward.
+// [outward, u, v] with u × v = outward
 const FACES = [
   [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
   [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
@@ -53,7 +50,6 @@ const FACES = [
   [[0, 0, -1], [0, 1, 0], [1, 0, 0]],
 ];
 
-/* Cube point to sphere point, the "spherified cube" mapping: far more even triangles than plain normalization. */
 function spherify(x, y, z) {
   const x2 = x * x, y2 = y * y, z2 = z * z;
   return [
@@ -63,7 +59,6 @@ function spherify(x, y, z) {
   ];
 }
 
-/* The sphere's topology: unit directions and outward-wound faces, 6(n−1)²+2 vertices. */
 export function sphereMesh(n) {
   if (!(Number.isInteger(n) && n >= 2)) throw new Error(`sphereMesh: n must be an integer >= 2, got ${n}`);
   const keyOf = (x, y, z) => `${Math.round(x * 1e6)},${Math.round(y * 1e6)},${Math.round(z * 1e6)}`;
@@ -92,7 +87,7 @@ export function sphereMesh(n) {
     for (let j = 0; j < n - 1; j++) {
       for (let i = 0; i < n - 1; i++) {
         const a = grid[j * n + i], b = grid[j * n + i + 1], c = grid[(j + 1) * n + i + 1], e = grid[(j + 1) * n + i];
-        // Alternate the quad diagonal so the mesh has no long bias lines across a face.
+        // Alternate quad diagonals to avoid directional bias.
         if ((i + j) & 1) faces.push(a, b, c, a, c, e);
         else faces.push(a, b, e, b, c, e);
       }
@@ -101,7 +96,7 @@ export function sphereMesh(n) {
   return { dirs: new Float64Array(dirs), faces: new Uint32Array(faces) };
 }
 
-/* Inigo Quilez's ellipsoid bound: the sign is exact, the distance close near the surface. */
+/* Ellipsoid distance bound with exact sign and approximate distance near the surface. */
 function sdEllipsoid(x, y, z, rx, ry, rz) {
   const k0 = Math.hypot(x / rx, y / ry, z / rz);
   const k1 = Math.hypot(x / (rx * rx), y / (ry * ry), z / (rz * rz));
@@ -114,7 +109,6 @@ function smin(a, b, k) {
   return Math.min(a, b) - h * h * k * 0.25;
 }
 
-/* The body as signed distance fields in head-centered coordinates. `parts` gives each region's own distance. */
 export function bodyField(knobs = {}) {
   const k = { ...SHAPE_KNOBS, ...knobs };
   const ux = -Math.cos(k.mantleTilt), uy = Math.sin(k.mantleTilt);
@@ -125,7 +119,6 @@ export function bodyField(knobs = {}) {
   const C = [k.crownForward, -k.crownDrop, 0];
   const eyes = [[k.eyeForward, k.eyeRise, k.eyeSpread], [k.eyeForward, k.eyeRise, -k.eyeSpread]];
   const mantle = (x, y, z) => {
-    // Into the mantle's frame: its long axis along u, its height along u rotated a quarter turn up.
     const dx = x - M[0], dy = y - M[1];
     return sdEllipsoid(dx * ux + dy * uy, -dx * uy + dy * ux, z - M[2], ma, mb, mc);
   };
@@ -136,13 +129,12 @@ export function bodyField(knobs = {}) {
   };
   const crown = (x, y, z) => sdEllipsoid(x - C[0], y - C[1], z - C[2], ca, cb, ca);
   const sdf = (x, y, z) => smin(smin(mantle(x, y, z), head(x, y, z), k.neckBlend), crown(x, y, z), k.crownBlend);
-  // A wrap center inside both the head and the mantle, so every ray out of it crosses the skin once.
+  // Inside both head and mantle so every ray crosses skin once.
   const wrap = [ux * k.wrapSet, uy * k.wrapSet + k.wrapRise, 0];
   const reach = k.mantleSet + ma + mb + k.crownWidth + k.headLength;
   return { knobs: k, sdf, parts: { mantle, head, crown }, M, C, eyes, wrap, reach, axis: [ux, uy, 0] };
 }
 
-/* Outermost skin crossing along o + t·d (unit d), and how many times the ray crossed it on the way out. */
 function rayHit(sdf, o, d, tMax, step = 0.002) {
   let crossings = 0, inside = sdf(o[0], o[1], o[2]) < 0, last = -1;
   for (let t = step; t <= tMax; t += step) {
@@ -184,7 +176,6 @@ function incidentFaces(faces, count) {
   return out;
 }
 
-/* For each face edge k, the face across it. */
 function acrossFaces(faces) {
   const byEdge = new Map(), out = new Int32Array(faces.length);
   for (let f = 0; f < faces.length; f += 3) {
@@ -209,7 +200,7 @@ function faceNormal(P, faces, f, out) {
   return l;
 }
 
-/* 1 for an equilateral triangle, 0 for a sliver. */
+/* 0–1 (1 = equilateral). */
 function faceQuality(P, faces, f, twiceArea) {
   const a = faces[f] * 3, b = faces[f + 1] * 3, c = faces[f + 2] * 3;
   const e = (i, j) => (P[i] - P[j]) ** 2 + (P[i + 1] - P[j + 1]) ** 2 + (P[i + 2] - P[j + 2]) ** 2;
@@ -217,8 +208,6 @@ function faceQuality(P, faces, f, twiceArea) {
   return sum > 0 ? (2 * Math.sqrt(3) * twiceArea) / sum : 0;
 }
 
-/* How the skin around vertex i is doing: the smallest cosine between any of its faces and the face across each
-   of their edges, its worst triangle, and whether every face still faces away from the wrap center. */
 const _n1 = [0, 0, 0], _n2 = [0, 0, 0];
 function foldAround(P, faces, across, around, w) {
   let minCos = 1, minQ = 1, star = true;
@@ -235,9 +224,7 @@ function foldAround(P, faces, across, around, w) {
   return { minCos, minQ, star };
 }
 
-/* Edge springs toward the mean edge length, sliding each vertex along the skin by re-hitting its wrap ray. A plain
-   Laplacian drains vertices off a sparse tip; springs pull them into it. Vertices with a goal walk toward it instead.
-   A move that turns a face toward the center, sharpens a crease, or makes a sliver is halved, then refused. */
+/* Mean-length edge springs along wrap rays; plain Laplacian drains sparse tips. */
 function relax(P, nbr, around, across, faces, goals, field, iters, step, creaseCos, qualityMin) {
   const { sdf, wrap, reach } = field;
   const count = P.length / 3, d = [0, 0, 0], old = [0, 0, 0];
@@ -279,7 +266,7 @@ function relax(P, nbr, around, across, faces, goals, field, iters, step, creaseC
         const t = rayHit(sdf, wrap, d, reach).t;
         P[i * 3] = wrap[0] + d[0] * t; P[i * 3 + 1] = wrap[1] + d[1] * t; P[i * 3 + 2] = wrap[2] + d[2] * t;
         const after = foldAround(P, faces, across, around[i], wrap);
-        // A goal may leave a crease or a sliver behind; its neighbors relax it away on the next passes.
+        // Goal vertices skip quality/crease guards; neighbors relax around them.
         moved = after.star && (goal || ((after.minCos >= creaseCos || after.minCos >= before.minCos)
           && (after.minQ >= qualityMin || after.minQ >= before.minQ)));
       }
@@ -298,8 +285,7 @@ function nearestFree(P, target, taken) {
   return best;
 }
 
-/* The body shell at n points per cube edge. Positions are local to the bounding box's center, which is the point
-   a posture steers; `dirs` are the unit wrap rays from `center`. */
+/* Positions centered on bounding box; `dirs` are unit wrap rays from `center`. */
 export function buildShell(n = 8, knobs = {}) {
   const field = bodyField(knobs);
   const k = field.knobs, { sdf, wrap, reach } = field;
@@ -319,12 +305,11 @@ export function buildShell(n = 8, knobs = {}) {
   const across = acrossFaces(faces);
   const creaseCos = Math.cos(k.creaseMax);
 
-  // The arm ring and the beak walk onto exact targets while the rest relaxes around them.
   const C = field.C, cb = k.crownHeight / 2;
   const ringY = C[1] - k.ringDrop * cb;
   const ringTargets = [];
   for (let r = 0; r < ARM_COUNT; r++) {
-    // Arms come in mirrored pairs, so none points dead ahead: r = 0 is front-right, r grows toward her right side.
+    // r = 0 is front-right, increasing clockwise from above (+x → +z).
     const az = (2 * Math.PI * (r + 0.5)) / ARM_COUNT;
     const o = [C[0], ringY, C[2]], d = [Math.cos(az), 0, Math.sin(az)];
     const t = rayHit(sdf, o, d, reach).t;
@@ -343,23 +328,19 @@ export function buildShell(n = 8, knobs = {}) {
   taken.add(beak); goals.set(beak, beakTarget);
   relax(P, nbr, around, across, faces, goals, field, k.relax, k.relaxStep, creaseCos, k.qualityMin);
 
-  // The eyes' outward poles and the siphon's spot on the near flank, as the vertices nearest them.
   const H = [0, 0, 0];
   const surfaceToward = (from, p) => {
     const d = [p[0] - from[0], p[1] - from[1], p[2] - from[2]];
     const l = Math.hypot(d[0], d[1], d[2]);
-    // Anatomy knobs that put an anchor on the head's center leave no direction; she faces +x, so aim there.
     if (l < 1e-9) { d[0] = 1; d[1] = 0; d[2] = 0; } else { d[0] /= l; d[1] /= l; d[2] /= l; }
     const t = rayHit(sdf, from, d, reach).t;
     return [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
   };
   const eyeAt = field.eyes.map((e) => surfaceToward(H, [e[0], e[1], e[2] * 1.5]));
   const eyes = eyeAt.map((p) => { const i = nearestFree(P, p, taken); taken.add(i); return i; });
-  // The funnel is ventral: it leaves the mantle opening under her head, behind the arm crown, on her midline.
   const siphonPoint = surfaceToward(H, [C[0] - k.siphonBack, C[1] + k.siphonRise, 0]);
   const siphon = nearestFree(P, siphonPoint, taken);
 
-  // Region weights: how much of each vertex is mantle, head (eyes included), and crown.
   const regions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
@@ -390,7 +371,6 @@ export function buildShell(n = 8, knobs = {}) {
   };
 }
 
-/* Six times the signed volume of a closed shell; positive means the winding faces outward. */
 export function signedVolume6(positions, faces) {
   let v = 0;
   for (let f = 0; f < faces.length; f += 3) {
@@ -403,7 +383,6 @@ export function signedVolume6(positions, faces) {
   return v;
 }
 
-/* Unique undirected edges as pairs [lo, hi], with how many faces use each. */
 export function edgeUse(faces) {
   const use = new Map();
   for (let f = 0; f < faces.length; f += 3) {
@@ -422,8 +401,7 @@ export function uniqueEdges(faces) {
   return out;
 }
 
-/* The skin one arm base grips: every vertex within `radius` meters of its root at rest, plus the root's ring of
-   neighbors so even the coarsest shell gives each arm a real patch. */
+/* Includes root neighbors so coarse shells always get a multi-vertex patch. */
 export function rootPatches(positions, roots, radius, neighbors) {
   const r2 = radius * radius;
   return Array.from(roots, (r) => {
@@ -436,7 +414,6 @@ export function rootPatches(positions, roots, radius, neighbors) {
   });
 }
 
-/* Edge strain stats for a live shell against its rest lengths: how far the solver is from its own settings. */
 export function edgeStrain(positions, rest, edges) {
   let max = 0, sum = 0;
   for (let e = 0; e < edges.length; e++) {
@@ -458,8 +435,7 @@ export function restLengths(positions, edges) {
   return out;
 }
 
-/* Lift weights for the buoyant dome: linear in rest position, zero net force over the vertex masses, and aimed so
-   their moment points straight up at rest, which makes her rest pose the upright equilibrium, not a pitched one. */
+/* Linear lift weights with zero net force and +y rest moment so upright is equilibrium. */
 export function domeWeights(positions, masses) {
   const n = positions.length / 3;
   const mass = masses ?? new Float32Array(n).fill(1);
@@ -472,7 +448,6 @@ export function domeWeights(positions, masses) {
     const d = [positions[i * 3] - m[0], positions[i * 3 + 1] - m[1], positions[i * 3 + 2] - m[2]];
     for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) C[a][b] += (mass[i] / total) * d[a] * d[b];
   }
-  // v = C⁻¹ŷ scaled so the lift's moment matches what plain height above the center of mass would give.
   const v = solve3(C, [0, C[1][1], 0]);
   const w = new Float32Array(n);
   for (let i = 0; i < n; i++) w[i] = (positions[i * 3] - m[0]) * v[0] + (positions[i * 3 + 1] - m[1]) * v[1] + (positions[i * 3 + 2] - m[2]) * v[2];
@@ -491,8 +466,7 @@ function solve3(A, b) {
   return inv.map((row) => row[0] * b[0] + row[1] * b[1] + row[2] * b[2]);
 }
 
-/* Her crown frame: c the ring's center, axes forward (toward the front pair), up (out of her back), and side (her
-   right), with the shell's extent along each axis measured from c. Roots run clockwise seen from above. */
+/* Crown frame: axes [forward, up, right] and extents from ring center (roots CW from above). */
 export function crownFrame(P, count, roots, o, F) {
   const m = roots.length;
   let cx = 0, cy = 0, cz = 0;
@@ -538,9 +512,7 @@ export function crownFrame(P, count, roots, o, F) {
 
 const newFrame = () => ({ ok: false, c: [0, 0, 0], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], lo: [0, 0, 0], hi: [0, 0, 0], mid: [0, 0, 0], half: [1, 1, 1] });
 
-/* Her authored body as a signed distance in world space, for points too deep in her for skin samples to reach: the
-   rest field, fitted per axis to the live shell's extents in her crown frame, so it turns, inflates, and squashes
-   with her. Exact at rest and close when deformed. */
+/* World-space body SDF scaled per crown axis to track live deformation. */
 export class BodyFieldFit {
   constructor(shell) {
     this.sdf = bodyField(shell.knobs).sdf;
@@ -560,7 +532,7 @@ export class BodyFieldFit {
     return this;
   }
 
-  /* Signed distance at a world point (negative inside); the point is kept for `normal`. */
+  /* Signed distance (negative inside); caches point for `normal()`. */
   distance(x, y, z) {
     if (!this.active) return Infinity;
     const L = this.live, R = this.rest, s = this.sig, q = this.q;
@@ -574,7 +546,7 @@ export class BodyFieldFit {
     return this.sdf(q[0], q[1], q[2]) * Math.min(s[0], s[1], s[2]);
   }
 
-  /* Outward unit normal at the last `distance` point: the field's gradient, stretched back through the fit. */
+  /* Writes the outward unit normal at the point cached by distance(). */
   normal(out) {
     const f = this.sdf, q = this.q, h = 1e-4, L = this.live, R = this.rest, s = this.sig;
     const a = f(q[0] + h, q[1] - h, q[2] - h), b = f(q[0] - h, q[1] - h, q[2] + h), c = f(q[0] - h, q[1] + h, q[2] - h), d = f(q[0] + h, q[1] + h, q[2] + h);
@@ -591,24 +563,23 @@ export class BodyFieldFit {
   }
 }
 
-/* Her breathing, shaped like the real thing: resting O. vulgaris take 17.7 ± 3.3 breaths a minute, and the inhale is
-   under a third of the cycle. Effort deepens breaths more than it speeds them, and arousal speeds them. */
+/* O. vulgaris baseline: 17.7 ± 3.3 breaths/min, inhale < 1/3 cycle. */
 export const BREATH_KNOBS = {
-  breathRate: 18,         // breaths a minute at rest
-  breathRateMax: 33,      // the hypoxic maximum measured, 33.3 ± 5.9 a minute; no state takes her past it
-  breathDepth: 0.035,     // share of her volume a resting breath moves, about 3–4%; 0 holds her breath
-  breathInhale: 0.3,      // the inhale's share of a cycle
-  breathShow: 1,          // readability: multiplies the depth so the breath reads from the glass; 1 is real size
-  effort: 0,              // 0–1, set by the brain later: work deepens breaths
-  arousal: 0,             // 0–1, set by the brain later: a startle or a new smell speeds them
-  effortDepth: 2.5,       // depth and rate at full effort; their product is the 3× ventilation measured after exercise
+  breathRate: 18,         // breaths/min
+  breathRateMax: 33,      // breaths/min (33.3 ± 5.9 hypoxic max)
+  breathDepth: 0.035,     // rest volume fraction (0 holds breath)
+  breathInhale: 0.3,      // cycle fraction
+  breathShow: 1,          // visual depth multiplier
+  effort: 0,              // 0–1 (brain-driven)
+  arousal: 0,             // 0–1 (brain-driven)
+  effortDepth: 2.5,       // 2.5 × 1.2 = 3× post-exercise ventilation
   effortRate: 1.2,
-  arousalRate: 1.85,      // full arousal lands at the measured maximum rate
-  breathFull: -0.6,       // along the mantle's axis (−1 its front end at the opening, +1 its tip), full weight up to here
-  breathStart: 0,         // and none from here back: the breath lives in the front half of the mantle
+  arousalRate: 1.85,      // lands at breathRateMax
+  breathFull: -0.6,       // mantle axis (−1 neck → +1 tip): full weight up to here
+  breathStart: 0,         // and none from here back
 };
 
-/* The rate (breaths a minute) and depth (share of her volume) her state asks for right now. */
+/* { rate (breaths/min), depth (volume fraction) } */
 export function breathPace(k, out = { rate: 0, depth: 0 }) {
   const e = clamp01(k.effort), a = clamp01(k.arousal);
   out.rate = Math.max(0, Math.min(k.breathRateMax, k.breathRate * (1 + (k.effortRate - 1) * e) * (1 + (k.arousalRate - 1) * a)));
@@ -616,18 +587,15 @@ export function breathPace(k, out = { rate: 0, depth: 0 }) {
   return out;
 }
 
-/* The inhale's share of a cycle, kept sane: a NaN here would reach every vertex's velocity. */
 export function inhaleShare(inhale) { return Number.isFinite(inhale) ? Math.min(0.9, Math.max(0.1, inhale)) : 0.3; }
 
-/* 0 drawn in, 1 breathed out, at phase u of a cycle that inhales over its first `inhale` share. */
+/* 0 inhaled → 1 exhaled at cycle phase u. */
 export function exhaleAt(u, inhale) {
   const a = inhaleShare(inhale);
   u -= Math.floor(u);
   return u < a ? 1 - smoothstep01(u / a) : smoothstep01((u - a) / (1 - a));
 }
 
-/* How much each vertex's own muscle works in a breath: the mantle's front half, strongest at its opening by the
-   neck, and nothing in the head, the crown, or the back of the mantle. */
 export function breathWeights(shell, knobs = {}) {
   const k = { ...BREATH_KNOBS, ...knobs };
   const f = bodyField(shell.knobs), [ux, uy] = f.axis, half = f.knobs.mantleLength / 2;
@@ -636,13 +604,13 @@ export function breathWeights(shell, knobs = {}) {
   for (let i = 0; i < shell.count; i++) {
     const x = shell.positions[i * 3] + shell.shift[0] - f.M[0], y = shell.positions[i * 3 + 1] + shell.shift[1] - f.M[1];
     const t = (x * ux + y * uy) / half;
-    // Region weights fade over a few millimeters, so the eyes and roots keep a trace of mantle; only real mantle breathes.
+    // Threshold region weight so head/root bleed doesn't breathe.
     out[i] = smoothstep01((shell.regions[i * 3] - 0.25) / 0.5) * smoothstep01((k.breathStart - t) / span);
   }
   return out;
 }
 
-/* Per-vertex outward area vectors (a third of each face's area along its normal), the skin a pressure pushes on. */
+/* Outward area vectors (1/3 face area per vertex). */
 export function vertexAreas(P, faces, out) {
   out.fill(0);
   for (let f = 0; f < faces.length; f += 3) {
@@ -657,7 +625,6 @@ export function vertexAreas(P, faces, out) {
   return out;
 }
 
-/* The rigid spin ω with I·ω = L for points P (masses m) about center c, solved by the inertia tensor's adjugate. */
 export function spinFor(P, m, n, cx, cy, cz, lx, ly, lz, out) {
   let xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
   for (let i = 0; i < n; i++) {
@@ -674,8 +641,7 @@ export function spinFor(P, m, n, cx, cy, cz, lx, ly, lz, out) {
   return out;
 }
 
-/* Make per-point accelerations A internal in place: 'force' takes out their net force, 'both' their net torque about
-   the center of mass as well, so a muscle field can deform her but never walk or spin her. */
+/* Removes net force ('force') or force + COM torque ('both') from A in place. */
 export function neutralizeAccel(A, P, m, n, mode, spin = [0, 0, 0]) {
   if (mode !== 'force' && mode !== 'both') return A;
   let fx = 0, fy = 0, fz = 0, M = 0, cx = 0, cy = 0, cz = 0;
@@ -701,9 +667,7 @@ export function neutralizeAccel(A, P, m, n, mode, spin = [0, 0, 0]) {
   return A;
 }
 
-/* A wrench (force F, torque T about root) as accelerations on `verts` into acc, taken as a rigid patch would take it:
-   the split with the least Σ m·|a|². A patch too near a line (inertia det ≤ flat × (trace/3)³) takes the force alone.
-   Returns 2 (both), 1 (force alone), or 0 with nothing written if any input is unusable (not finite, or no mass). */
+/* Writes least-squares rigid accelerations for wrench (F, T) about root; returns 2 (both), 1 (force only), or 0 (invalid). */
 export function spreadWrench(F, T, root, P, m, verts, acc, flat = 1e-3) {
   const nv = verts.length;
   if (!nv || !Number.isFinite(F[0] + F[1] + F[2] + T[0] + T[1] + T[2] + root[0] + root[1] + root[2])) return 0;
@@ -719,7 +683,6 @@ export function spreadWrench(F, T, root, P, m, verts, acc, flat = 1e-3) {
     const v = verts[k] * 3, w = m[verts[k]], ex = P[v] - cx, ey = P[v + 1] - cy, ez = P[v + 2] - cz;
     xx += w * ex * ex; yy += w * ey * ey; zz += w * ez * ez; xy += w * ex * ey; xz += w * ex * ez; yz += w * ey * ez;
   }
-  // The torque left once the force acts through the centroid, then the spin the patch's own inertia takes from it.
   const dx = cx - root[0], dy = cy - root[1], dz = cz - root[2];
   const tx = T[0] - (dy * F[2] - dz * F[1]), ty = T[1] - (dz * F[0] - dx * F[2]), tz = T[2] - (dx * F[1] - dy * F[0]);
   const a = yy + zz, b = -xy, c = -xz, d = xx + zz, e = -yz, f = xx + yy, tr = (a + d + f) / 3;
@@ -740,30 +703,28 @@ export function spreadWrench(F, T, root, P, m, verts, acc, flat = 1e-3) {
   return out;
 }
 
-/* Her eyes. Pupils are W-shaped, a cuttlefish trait kept as an Osminoki one: a W in bright light, round in the dark. */
 export const EYE_KNOBS = {
-  light: 0.6,             // 0 dark to 1 bright, until the tank has a lighting cycle
-  pupilHalf: 0.8,         // s to close or open halfway; the measured half-constriction is 0.5–1.3 s
-  pupilRound: 0.45,       // the dark pupil's radius, as a fraction of the eye's
-  pupilW: 0.62,           // the bright W's half-width, its rise, and its stroke, as fractions of the eye's radius
+  light: 0.6,             // 0 dark → 1 bright
+  pupilHalf: 0.8,         // s; 0.5–1.3 s measured
+  pupilRound: 0.45,       // fraction of eyeRadius
+  pupilW: 0.62,           // fractions of eyeRadius
   pupilWRise: 0.12,
   pupilWStroke: 0.07,
-  eyeTurn: 1.4,           // rad each eye turns from rest on its own: about 80° measured
-  eyeAhead: 0.15,         // rad each eye's resting aim turns forward from straight out to its side
-  levelLag: 0.35,         // s: the statocysts' catch-up once the error is past the dead band (gain and lag unmeasured)
-  levelDead: 0.06,        // rad of tilt the eyes let stand; tracking stops again under a third of it
-  levelGain: 0.9,         // share of a tilt the eyes take back
-  gazeTime: 0.06,         // s: how quickly an eye swings to a new aim
-  saccadeMin: 0.8,        // s between idle glances, at random in this range
+  eyeTurn: 1.4,           // rad (~80° measured)
+  eyeAhead: 0.15,         // rad forward from lateral
+  levelLag: 0.35,         // s (unmeasured)
+  levelDead: 0.06,        // rad; hysteresis stops at 1/3
+  levelGain: 0.9,         // tilt compensation share
+  gazeTime: 0.06,         // s
+  saccadeMin: 0.8,        // s
   saccadeMax: 3.2,
-  saccadeCone: 0.45,      // rad an idle glance strays from the eye's rest aim
-  favor: 0.6,             // rad: how much farther she will turn her left eye than her right before switching
-  noticeOpen: 0.5,        // how much wider her pupils open on a new thing the brain looks at; 0 for none
-  noticeFade: 2,          // s for that notice to fall to 1/e
+  saccadeCone: 0.45,      // rad
+  favor: 0.6,             // rad left-eye bias
+  noticeOpen: 0.5,        // pupil dilation on brain attention
+  noticeFade: 2,          // s (1/e decay)
 };
 
-/* The pupil as a band across the eye: column j's top and bottom points (x, y in eye radii), from a W at open 0 to
-   a disk at open 1. A disk is a band whose half-height is a semicircle, so one mesh morphs between them. */
+/* Pupil strip columns [x, top, x, bottom] in eye radii; open 0 = W, 1 = disk. */
 export function pupilBand(open, columns, k = EYE_KNOBS, out = new Float32Array((columns + 1) * 4)) {
   const o = clamp01(open);
   for (let j = 0; j <= columns; j++) {
@@ -777,8 +738,6 @@ export function pupilBand(open, columns, k = EYE_KNOBS, out = new Float32Array((
   return out;
 }
 
-/* The statocysts' sense of up, in her body frame: it holds still inside the dead band and, past it, catches up with
-   a lag until it is within a third of the band, so tilting one way and back leaves it on the side it came from. */
 export function levelStep(st, up, dt, k = EYE_KNOBS) {
   const e = st.est, dot = e[0] * up[0] + e[1] * up[1] + e[2] * up[2];
   const angle = Math.acos(Math.max(-1, Math.min(1, dot)));
@@ -793,14 +752,12 @@ export function levelStep(st, up, dt, k = EYE_KNOBS) {
   return st;
 }
 
-/* `want` pulled back inside a cone of `max` radians around `rest` (both unit). */
 export function clampCone(rest, want, max, out = [0, 0, 0]) {
   const dot = rest[0] * want[0] + rest[1] * want[1] + rest[2] * want[2];
   if (dot >= Math.cos(max)) { out[0] = want[0]; out[1] = want[1]; out[2] = want[2]; return out; }
   let px = want[0] - rest[0] * dot, py = want[1] - rest[1] * dot, pz = want[2] - rest[2] * dot;
   let l = Math.hypot(px, py, pz);
   if (l < 1e-9) {
-    // Straight behind the eye: any side will do, so take the one nearest her up.
     px = -rest[0] * rest[1]; py = 1 - rest[1] * rest[1]; pz = -rest[2] * rest[1];
     l = Math.hypot(px, py, pz);
     if (l < 1e-9) { px = 1; py = 0; pz = 0; l = 1; }

@@ -4,8 +4,7 @@ import { CONTACT_KNOBS, assistNeed, gapAhead, strokeWork, mantlePaid } from './c
 import { TRAVEL_KNOBS } from './loco-travel-core.js';
 import { PLANTED } from './loco-recruit.js';
 
-/* Whether the crawl may pulse this tick: the shortfall a squeeze may cover (m/s), 0 for none, or null when it mustn't (off, held, righting,
-   perching, threading a slot, another's breath hold, out of breath, calm and mantle-first, or steep with no haul). Sets the course and target speed. */
+/* Returns m/s shortfall, 0, or null if gated; sets assist.dir and assist.vT. */
 export function _assistNeed() {
   const k = this.knobs, E = this.pulseEngine, m = this.mantle, d = this.desire, as = this.assist;
   if (!E || !d || !(k.assist > 0) || !k.hybrid || !k.pulse || this.hold || !this._live || this.flipped || this.perching || this.arms.lead || this.modes.get('squeeze')?.active) return null;
@@ -15,16 +14,14 @@ export function _assistNeed() {
   const pull = this.modes.get('pull'), steep = !!pull?.pullOn, D = steep ? this.d3 : this.dFlat, dir = as.dir;
   dir[0] = D[0]; dir[1] = D[1]; dir[2] = D[2];
   if (calm) {
-    // Calm spells never jet mantle-first: a squeeze pushes her along her mantle axis that way.
     const ax = k.assistCalm > 0 ? m.mantleAxis(as.axis) : null;
     if (!ax || ax[0] * dir[0] + ax[1] * dir[1] + ax[2] * dir[2] >= k.assistMantle) return null;
   }
   const S = this.swimMode, cap = S ? (calm ? S.knobs.speedCalm : S.speedAt(tr.energy.value)) : swimSpeed(d.urgency, k);
   as.vT = Math.min(lerp(k.speedCalm, k.speedHurried, d.urgency), cap);
-  // On a steep travel her pulls carry her and the climb holds her between them (a hang pins its stations): a squeeze joins a haul
-  // and stops the tick it ends, mid-squeeze or not.
+  // Steep climbs squeeze only while hauling.
   if (steep && !(k.assistHaul && this._hauling(pull))) { as.why = null; return null; }
-  // A gap is a floor crawl's: a steep course reaches open water whenever it rises toward a wall.
+  // Gap check applies to floor crawls only.
   const dist = this.arms.sdf?.distance, gap = !steep && !!dist && gapAhead(this.c, dir, dist, k.assistAhead, (this.contact?.knobs ?? CONTACT_KNOBS).snap, as.n3);
   const need = assistNeed(this.stall.ema, as.vT, this.phase, gap, steep, k);
   as.why = !(need > 0) ? null : this.phase >= 1 ? 'stall' : gap ? 'gap' : 'climb';
@@ -36,14 +33,12 @@ export function _hauling(pull) {
   return false;
 }
 
-/* The mantle covers what the arms don't: after assistWait of shortfall, a spell of squeezes along her travel, each sized as it
-   begins; the spell ends once a squeeze plans nothing, at once when it mustn't run. Her heading and dome are the crawl's. */
 export function _assistTick(dt) {
   const as = this.assist, E = this.pulseEngine;
   if (!E || !(this.knobs.assist > 0)) return this._assistEnd('off');
   const need = this._assistNeed(), tipped = as.read && as.moved !== this.mantle.moved;
   this._massVel(dt);
-  // A Tip is no motion of hers: a spell under way ends with it.
+  // Teleport/tip cancels active spell.
   if (tipped) this._assistEnd('moved');
   if (!as.on) {
     as.wait = need > 0 ? as.wait + dt : 0;
@@ -67,7 +62,6 @@ export function _assistTick(dt) {
     m.addAccel(A, { neutral: false });
     S.pushT += dt;
   }
-  // Breath pays for the mantle's share of the meters she makes along her travel, at the swim's price; the planted strokes pay the rest.
   const on = as.on8, f = 1 - Math.exp(-dt);
   for (let i = 0; i < this.n; i++) on[i] = this.role[i] === PLANTED ? 1 : 0;
   as.sqE += (a - as.sqE) * f; as.armE += ((m.armForces ? strokeWork(m.armForces, on, dir, m.knobs.mass) : 0) - as.armE) * f;
@@ -76,8 +70,7 @@ export function _assistTick(dt) {
   if (!(need > 0) && !(E.clock.dv > 0)) this._assistEnd('done');
 }
 
-/* Her mass centroid's velocity into assist.v, as the jet reads hers: her crown swings with every stroke. A tick she didn't live
-   through (a hold, a rigid spell) or a Tip starts it over. */
+/* Centroid velocity into assist.v; resets across holds, rigid spells, or tips. */
 export function _massVel(dt) {
   const as = this.assist, m = this.mantle, P = m.positions, w = m.vertexMass, o = m.origin, c = as.c;
   let M = 0, x = 0, y = 0, z = 0;

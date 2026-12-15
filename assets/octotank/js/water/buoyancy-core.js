@@ -1,18 +1,17 @@
-/* Seawater for the toys, free of THREE and Jolt: the coefficients Jolt's ApplyBuoyancyImpulse is handed, plus materials,
-   terminal speeds, and the density tint. SI; shapes as in physics.js's addRigid (capsules and cylinders lie along local y). */
+// SI units; capsule and cylinder axes lie along local y (matches physics.js).
 
-// Seawater at salinity 35 and about 20 °C.
+// Seawater, 35 PSU at 20 °C (kg/m³, Pa·s).
 export const SEAWATER = { rho: 1025, mu: 1.08e-3 };
 export const G = 9.81;
 
 export const WATER_KNOBS = {
-  surfaceY: 0.95,    // m; the lid is at 1.0, and the trim and overflow box want a few centimeters of air under it
-  floaters: 3,       // toys that float, swapped in for sinkers
-  linearDrag: 1,     // multiplies every drag coefficient, for trying the feel
+  surfaceY: 0.95,    // m; leaves headroom under 1.0 m lid
+  floaters: 3,
+  linearDrag: 1,
   angularDrag: 1,
-  rolling: 0.02,     // rolling resistance on the floor: Jolt has none, and water alone lets a cylinder roll for minutes
+  rolling: 0.02,     // floor rolling resistance (Jolt has none)
   floorY: 0,
-  tint: true,        // color toys by density
+  tint: true,
 };
 
 export const MATERIALS = {
@@ -31,8 +30,7 @@ export const MATERIALS = {
 
 const SINKERS = [['abs', 0.5], ['nylon', 0.15], ['pmma', 0.15], ['pc', 0.1], ['pvc', 0.1]];
 
-/* One material per toy: a sixth heavy (stone and shell by turns), a sixth near-neutral, `floaters` floating, the rest
-   slow-sinking plastics, shuffled across the toys. `rng` is a stream of its own, so placements never shift. */
+// Pass a dedicated `rng` stream so material picks don't shift toy placements.
 export function assignMaterials(rng, count, { floaters = 0 } = {}) {
   const heavy = count >= 2 ? Math.round(count / 6) || 1 : 0;
   const neutral = count >= 3 ? Math.round(count / 6) || 1 : 0;
@@ -60,7 +58,6 @@ export function volume(kind, size) {
   return Math.PI * r * r * 2 * h + (kind === 'capsule' ? (4 / 3) * Math.PI * r ** 3 : 0);
 }
 
-/* The local bounding box's full size, as Jolt's GetLocalBounds sees it. */
 export function boundsSize(kind, size) {
   if (kind === 'box') return [2 * size[0], 2 * size[1], 2 * size[2]];
   if (kind === 'sphere') return [2 * size[0], 2 * size[0], 2 * size[0]];
@@ -68,16 +65,15 @@ export function boundsSize(kind, size) {
   return [2 * r, 2 * h + (kind === 'capsule' ? 2 * r : 0), 2 * r];
 }
 
-/* The area Jolt's buoyancy call multiplies its drag by: each bounding face weighted by the flow along its normal. */
+// Bounding-box projected area as Jolt's ApplyBuoyancyImpulse computes it.
 export function joltArea(kind, size, ux, uy, uz) {
   const [sx, sy, sz] = boundsSize(kind, size);
   return Math.abs(ux) * sy * sz + Math.abs(uy) * sz * sx + Math.abs(uz) * sx * sy;
 }
 
-// Newton-regime drag coefficients for blunt shapes; a sphere follows White's curve instead.
 export const CD = { cube: 1.05, cylinderAxial: 0.85, cylinderCross: 0.68 };
 
-/* White's sphere fit, good from creeping flow to Re 2×10⁵. */
+// White's sphere Cd fit (Re ≤ 2×10⁵).
 export function sphereCd(re) {
   const r = Math.max(re, 1e-9);
   return 24 / r + 6 / (1 + Math.sqrt(r)) + 0.4;
@@ -85,10 +81,9 @@ export function sphereCd(re) {
 
 export const equivRadius = (V) => Math.cbrt((3 * V) / (4 * Math.PI));
 
-/* Cd·A against a flow along local unit (ux, uy, uz): the true projected area, split into the parts that face the flow
-   end-on and broadside, each with its own Cd (crossflow independence). */
+// Unit flow (ux, uy, uz); uses crossflow independence.
 export function dragCdA(kind, size, ux, uy, uz, re) {
-  // Blunt bodies keep their cited value at speed and gain a Stokes-like term so a creeping toy still stops.
+  // Add Stokes term so creeping blunt toys settle.
   const visc = 24 / Math.max(re, 1e-9);
   if (kind === 'sphere') return sphereCd(re) * Math.PI * size[0] ** 2;
   if (kind === 'box') {
@@ -100,20 +95,20 @@ export function dragCdA(kind, size, ux, uy, uz, re) {
   return ends * Math.PI * r * r * (kind === 'capsule' ? 1 : Math.abs(uy)) + (CD.cylinderCross + visc) * 4 * r * h * side;
 }
 
-/* The linear drag coefficient to hand Jolt so its ½ρ·C·A_jolt·v² comes out as the true ½ρ·Cd·A·v². */
+// Scales Cd·A by 1/A_jolt for Jolt's ApplyBuoyancyImpulse.
 export function joltLinearDrag(kind, size, V, ux, uy, uz, speed, w = SEAWATER) {
   const re = (w.rho * speed * 2 * equivRadius(V)) / w.mu;
   const a = joltArea(kind, size, ux, uy, uz);
   return a > 0 ? dragCdA(kind, size, ux, uy, uz, re) / a : 0;
 }
 
-/* Torque coefficient K = 2T/(ρR⁵ω²) for a sphere spinning in still fluid (Dennis et al. fit, Stokes below it). */
+// Spin torque coeff K = 2T/(ρR⁵ω²): Stokes floor + Dennis et al. fit.
 export function spinK(reR) {
   const r = Math.max(reR, 1e-9);
   return Math.max((16 * Math.PI) / r, 6.45 / Math.sqrt(r) + 32.1 / r);
 }
 
-/* Strip-theory paddle moments ∫|n|³dA per local axis: the faces a spin swings broadside through the water. */
+// Strip-theory paddle moments ∫|n|³dA per local axis.
 export function paddleMoments(kind, size) {
   if (kind === 'sphere') return [0, 0, 0];
   if (kind === 'box') {
@@ -124,20 +119,19 @@ export function paddleMoments(kind, size) {
   return [r * len ** 4, 0, r * len ** 4];
 }
 
-/* Torque (N·m) resisting a spin of local (wx, wy, wz): skin friction on the volume-equivalent sphere plus paddle drag. */
+// N·m resisting local spin (wx, wy, wz).
 export function spinTorque(kind, size, V, wx, wy, wz, w = SEAWATER) {
   const om = Math.hypot(wx, wy, wz);
   if (!(om > 0)) return 0;
   const R = equivRadius(V), reR = (w.rho * om * R * R) / w.mu;
   const skin = 0.5 * spinK(reR) * w.rho * R ** 5 * om * om;
   const [kx, ky, kz] = paddleMoments(kind, size);
-  // Along the spin axis, so the power drawn matches the per-axis torques' sum.
   const cd = kind === 'box' ? CD.cube : CD.cylinderCross;
   const paddle = (0.5 * w.rho * cd * (Math.abs(wx) ** 3 * kx + Math.abs(wy) ** 3 * ky + Math.abs(wz) ** 3 * kz)) / om;
   return skin + paddle;
 }
 
-/* Jolt's angular drag is linear: ΔL = C·l²·m·ω·dt with l the mean bounding side. This C gives the torque above. */
+// Angular coeff C for Jolt's ΔL = C·l²·m·ω·dt (l = mean bounding side).
 export function joltAngularDrag(kind, size, V, mass, wx, wy, wz, w = SEAWATER) {
   const om = Math.hypot(wx, wy, wz);
   if (!(om > 0) || !(mass > 0)) return 0;
@@ -145,9 +139,7 @@ export function joltAngularDrag(kind, size, V, mass, wx, wy, wz, w = SEAWATER) {
   return spinTorque(kind, size, V, wx, wy, wz, w) / (l * l * mass * om);
 }
 
-/* Half the toy's height in the world: how far its lowest point sits under its center. */
 export function worldHalfHeight(kind, size, qx, qy, qz, qw) {
-  // The world-y components of the body's local axes, the rotation matrix's middle row.
   const rx = 2 * (qx * qy + qw * qz), ry = 1 - 2 * (qx * qx + qz * qz), rz = 2 * (qy * qz - qw * qx);
   if (kind === 'sphere') return size[0];
   if (kind === 'box') return size[0] * Math.abs(rx) + size[1] * Math.abs(ry) + size[2] * Math.abs(rz);
@@ -155,20 +147,20 @@ export function worldHalfHeight(kind, size, qx, qy, qz, qw) {
   return h * Math.abs(ry) + (kind === 'capsule' ? r : r * Math.sqrt(Math.max(0, 1 - ry * ry)));
 }
 
-/* The extra angular coefficient for Jolt that resists a roll on the floor with c·N·lever, N the toy's weight in water. */
+// Extra Jolt angular drag for floor rolling torque c·weight·lever, using weight in water.
 export function joltRollingDrag(kind, size, mass, omega, weight, lever, c) {
   if (!(omega > 0) || !(mass > 0) || !(weight > 0) || !(c > 0)) return 0;
   const [sx, sy, sz] = boundsSize(kind, size), l = (sx + sy + sz) / 3;
   return (c * weight * lever) / (l * l * mass * omega);
 }
 
-/* Jolt reads fluid density as buoyancy × mass / volume; this is the factor that makes it seawater. */
+// Jolt buoyancy ratio (ρ_fluid / ρ_body).
 export const buoyancyFactor = (rho, w = SEAWATER) => w.rho / rho;
 
-/* Net downward force in water, N; negative floats. */
+// N downward; negative floats.
 export const weightInWater = (rho, V, w = SEAWATER) => (rho - w.rho) * V * G;
 
-/* Steady sinking (or rising, negative) speed along local fall direction u, by bisection on weight = drag. */
+// m/s terminal speed along local u (negative rises).
 export function terminalVelocity(kind, size, rho, u = [0, 1, 0], w = SEAWATER) {
   const V = volume(kind, size), F = Math.abs(weightInWater(rho, V, w));
   if (F === 0) return 0;
@@ -179,22 +171,20 @@ export function terminalVelocity(kind, size, rho, u = [0, 1, 0], w = SEAWATER) {
   return Math.sign(rho - w.rho) * (lo + hi) / 2;
 }
 
-/* How far a toy's center sits under the surface as a share of its size: 1 under, 0 clear above. */
+// 0–1 submerged fraction.
 export function submergedShare(y, surfaceY, halfHeight) {
   return Math.max(0, Math.min(1, 0.5 + (surfaceY - y) / (2 * halfHeight)));
 }
 
-/* World-y offset from the center of mass to the middle of the wet part, on the same slab model; zero once it's under. */
+// m; world-y offset from center of mass to center of buoyancy (0 when fully submerged).
 export function wetOffset(y, surfaceY, halfHeight) {
   return (Math.max(-halfHeight, Math.min(halfHeight, surfaceY - y)) - halfHeight) / 2;
 }
 
-// viridis reversed so lightness falls as density climbs, cut before its near-black purples so the densest toys still
-// show against the dark tank; perceptually uniform and readable with any color vision.
+// Reversed viridis, truncated before dark purple so dense toys stay visible.
 export const RAMP = [0xfde725, 0xaddc30, 0x5ec962, 0x28ae80, 0x21918c, 0x2c728e, 0x3b528b];
 
-/* Ramp position for a density: floaters palest, neutral a quarter in, stone near the dark end; the square roots spread
-   the crowd of plastics just past neutral. */
+// Maps density to 0–1 ramp (neutral at 0.25; sqrt spreads plastics).
 export function densityT(rho, w = SEAWATER) {
   const s = (rho - w.rho) / rho;
   const t = s >= 0 ? 0.25 + 0.75 * Math.sqrt(s / 0.65) : 0.25 - 0.25 * Math.sqrt(-s / 0.15);
@@ -209,15 +199,13 @@ export function rampHex(t) {
   return out;
 }
 
-/* WCAG relative luminance of a hex color, for checking the ramp only ever darkens. */
 export function luminance(hex) {
   const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
   return 0.2126 * lin((hex >> 16) & 255) + 0.7152 * lin((hex >> 8) & 255) + 0.0722 * lin(hex & 255);
 }
 
-/* A quaternion's inverse applied to a vector: world into the body's frame. */
+// World → body-local via conjugate quaternion.
 export function toLocal(qx, qy, qz, qw, vx, vy, vz, out) {
-  // v' = v + 2w(−q × v) + 2(−q) × (−q × v), with −q the conjugate's vector part.
   const cx = -qy * vz + qz * vy, cy = -qz * vx + qx * vz, cz = -qx * vy + qy * vx;
   out[0] = vx + 2 * (qw * cx + (-qy * cz + qz * cy));
   out[1] = vy + 2 * (qw * cy + (-qz * cx + qx * cz));

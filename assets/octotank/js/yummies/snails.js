@@ -9,7 +9,6 @@ import { SNAIL_MODEL } from '../../models/snails/snail-model.js';
 
 export { SNAIL_KNOBS };
 
-/* `?snaillook=old` keeps the first procedural lump for A/B looks. */
 function urlLook() {
   return typeof location !== 'undefined' && new URLSearchParams(location.search).get('snaillook') === 'old' ? 'old' : 'model';
 }
@@ -31,7 +30,7 @@ function decode(part, scale) {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(new THREE.BufferAttribute(new Uint16Array(b64(part.index)), 1));
-  // Exported normals ignore UV seams; recomputing them here would crease every seam.
+  // Keep exported normals; recomputing creases UV seams.
   const nq = new Int8Array(b64(part.nrm)), nrm = new Float32Array(nq.length);
   for (let i = 0; i < nq.length; i++) nrm[i] = nq[i] / 127;
   geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
@@ -46,13 +45,12 @@ function buildModel(move) {
   if (move) body.geo.setAttribute('snailMove', new THREE.BufferAttribute(snailMoveWeights(body.pos), 4));
   const sq = new Uint8Array(b64(M.body.sole)), sole = new Float32Array(sq.length);
   for (let i = 0; i < sq.length; i++) sole[i] = sq[i] / 255;
-  // Anything well above the sole keeps its shape.
   const bend = [];
   for (let i = 0; i < sole.length; i++) if (sole[i] > 0.004) bend.push(i);
   return { shellGeo: shell.geo, geo: body.geo, base: body.pos, sole, bend: Int32Array.from(bend) };
 }
 
-/* Bright above, dark below: the tank has no environment map, and the wet film needs something to reflect. */
+// Procedural env map for the wet-film clearcoat.
 function wetEnvironment() {
   const face = (top, bottom) => {
     const c = document.createElement('canvas');
@@ -71,7 +69,7 @@ function wetEnvironment() {
   return env;
 }
 
-/* Opposite sides ripple half a wave apart; the head sweep carries the stalks. Per-snail values come from the body mesh's userData. */
+// Per-snail uniforms read from body mesh userData (snailA/B/C).
 function motionNode() {
   const { Fn, attribute, userData, positionLocal, vec3, float, sin, cos, sign, abs, length } = TSL;
   return Fn(() => {
@@ -106,7 +104,7 @@ function modelMaterials(move) {
     map: load(n, true), normalMap: shellNormal, roughnessMap: shellOrm, aoMap: shellOrm, roughness: 0.9, metalness: 0,
     envMap, envMapIntensity: 0.35,
   }));
-  // The clear coat is the wet film; transmission would cost a render pass.
+  // Clearcoat fakes wet film without a transmission pass.
   const body = T.body.map((n) => new THREE.MeshPhysicalMaterial({
     map: load(n, true), normalMap: bodyNormal, roughnessMap: bodyOrm, aoMap: bodyOrm, roughness: 1, metalness: 0,
     clearcoat: 1, clearcoatRoughness: 0.07, ior: 1.6, specularIntensity: 1, envMap, envMapIntensity: 0.8,
@@ -118,11 +116,10 @@ function modelMaterials(move) {
   return { shell, body, shared: [shellNormal, shellOrm, bodyNormal, bodyOrm, envMap].filter(Boolean) };
 }
 
-// Footprint grid in model units, sampled for the rock under the snail; vertices read it bilinearly.
+// Rock-conforming footprint grid in model units.
 const GX0 = -0.42, GXS = 0.21, GNX = 5, GZ0 = -0.82, GZS = 0.25, GNZ = 8;
 const BEND_LIMIT = 0.35;
 
-/* Coiled low-poly turbospiral in unit snail diameter (+Y off surface, +Z crawl heading). */
 function buildShellGeometry() {
   const steps = 24, sides = 8, turns = 2.25 * Math.PI * 2, tilt = -0.26;
   const ct = Math.cos(tilt), st = Math.sin(tilt);
@@ -184,7 +181,6 @@ function buildShellGeometry() {
   return geo;
 }
 
-/* Flattened oval creeping sole flush with y = 0 plus two short front tentacles along +Z. */
 function buildFootGeometry() {
   const segs = 12, pos = [0, 0.14, 0.05], idx = [];
   const rings = [[0.45, 0.12], [0.82, 0.06], [1.0, 0.008]];
@@ -231,7 +227,6 @@ export class Snails {
     this.look = look;
     this.move = move && look !== 'old';
     this.moveKnobs = { ...SNAIL_MOVE_KNOBS };
-    // Body (or foot) and shell meshes of every live snail.
     this.trackables = [];
     this._touched = new Set();
     this._her = [0, 0, 0];
@@ -239,7 +234,7 @@ export class Snails {
     this._n3 = [0, 1, 0];
     this._lift = new Float32Array(GNX * GNZ);
 
-    // Jolt's MotionProperties stores a finite density-derived inverse mass even on kinematic bodies (and asserts in debug).
+    // Guard kinematic inverseMass: Jolt stores density-derived values and asserts in debug.
     if (phys && !phys._kinematicInvGuard) {
       const raw = phys.inverseMass.bind(phys);
       phys.inverseMass = (e) => (e?.motion === 'dynamic' ? raw(e) : 0);
@@ -314,7 +309,7 @@ export class Snails {
 
     if (this.group && this.model) {
       const M = this.model, geo = new THREE.BufferGeometry();
-      // Every attribute is a copy: disposing an eaten snail's geometry frees GPU buffers a shared attribute would lose.
+      // Clone attributes per snail so disposing an eaten snail doesn't free shared buffers.
       geo.setAttribute('position', new THREE.BufferAttribute(M.base.slice(), 3).setUsage(THREE.DynamicDrawUsage));
       geo.setAttribute('uv', M.geo.getAttribute('uv').clone());
       geo.setAttribute('normal', M.geo.getAttribute('normal').clone());
@@ -401,7 +396,6 @@ export class Snails {
     }
   }
 
-  /* Bends the body onto the rock under its footprint; glass and a carried snail stay flat. */
   _bend(s) {
     const mesh = s.mesh, st = mesh?.userData.bent;
     if (!st) return;
@@ -415,7 +409,6 @@ export class Snails {
       && n[0] * st.n[0] + n[1] * st.n[1] + n[2] * st.n[2] > 0.9998
       && d[0] * st.dir[0] + d[1] * st.dir[1] + d[2] * st.dir[2] > 0.9998) return;
     for (let i = 0; i < 3; i++) { st.p[i] = p[i]; st.n[i] = n[i]; st.dir[i] = d[i]; }
-    // snailQuat's basis: +Y the normal, +Z the heading, +X their cross product.
     let fx = d[0], fy = d[1], fz = d[2];
     const dn = fx * n[0] + fy * n[1] + fz * n[2];
     fx -= dn * n[0]; fy -= dn * n[1]; fz -= dn * n[2];
@@ -446,7 +439,7 @@ export class Snails {
     st.flat = false;
   }
 
-  /* Two kinematic bodies produce zero constraint lambda in Jolt, so an uneaten snail clinging to its surface lets the arm go once pulled past clingBreak. */
+  // Kinematic–kinematic constraints report zero lambda; break grip by pull distance.
   _checkGrips() {
     const A = this.arms;
     if (!A) return;
@@ -477,7 +470,6 @@ export class Snails {
     return this.core.eat(id, (removed) => this._detach(removed));
   }
 
-  /* Arm a's grip has the snail off its surface: it rides the grip until eaten or put back where it was. */
   pluck(id, a) {
     const s = this.core.get(id);
     if (!s?.entry || s.plucked || !this.arms) return false;
@@ -545,7 +537,7 @@ export class Snails {
     return set;
   }
 
-  /* Pace comes from how far the snail really moved this tick, so a blocked crawl or a carried snail stops rippling. */
+  // Foot ripple follows actual crawl displacement and stops when blocked or carried.
   _animate(s, dt) {
     const m = s.mesh?.userData.move;
     if (!m) return;

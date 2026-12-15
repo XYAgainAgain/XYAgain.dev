@@ -4,9 +4,6 @@ import { SWIM_ARM_KNOBS } from '../amira/arms/arm-plant-core.js';
 
 const r3 = (v) => +(+v).toFixed(3);
 
-/* The jet check: from the floor, a full-urgency jet. The mantle leads, six or more arm tips trail 0.2 m behind the
-   crown at some point while she thrusts or coasts, it stops by its debt or short of a wall, a second jet soon after is refused, and she lands and plants within
-   10 s. Variant 'wall' jets straight into the back glass at 1 m/s with no stop, for the stability bar alone. */
 export const makeJetScenario = (longestCourse) => async function jetScenario(ctx, { dir = null, urgency = 1, variant = null, settle = 1 } = {}) {
   const { loco, arms: A, mantle: m } = ctx, jet = loco.jetMode;
   if (!jet) return { passed: false, failed: 'no jet installed' };
@@ -25,7 +22,6 @@ export const makeJetScenario = (longestCourse) => async function jetScenario(ctx
       const a = jet.axis;
       if ((a[0] * v[0] + a[1] * v[1] + a[2] * v[2]) / sp > 0.8) w.lead++;
     }
-    // Arm tips behind the crown along the travel by 0.2 m or more.
     const c = m.ring().c;
     let behind = 0;
     const backs = [];
@@ -64,8 +60,7 @@ export const makeJetScenario = (longestCourse) => async function jetScenario(ctx
   }
 };
 
-/* J: up into the water column off the front glass, or at the last clicked point, all the way into whatever is there.
-   A key, not a scenario: a scenario's teardown would stand her down mid-flight and lock out the next press. */
+/* Use a control so scenario teardown cannot interrupt flight. */
 export function jetPress(jet) {
   const to = jet.lastClick;
   const r = jet.start({ ...(to ? { to } : { dir: [0, 1, -0.15] }), urgency: 1, reason: 'key', stopAtWalls: 'touch' });
@@ -76,29 +71,71 @@ export function jetPress(jet) {
 const jetLabel = (jet) => (jet.phase === 'thrust' ? 'Jet: thrusting' : jet.debt.ready ? 'Jet' : jet.debt.debt > jet.k.jetReady ? 'Jet: winded' : 'Jet: resting');
 
 export function installJetDiag(jet, jetScenario) {
-  const loc = section('loco'), k = jet.k;
-  loc.add({ key: 'j', name: 'Jet', label: () => jetLabel(jet), run: () => jetPress(jet) });
-  // Octopus pulse timing is unmeasured, so every dial here is design.
-  loc.add({ name: 'Visible lift', label: () => (k.pulseLift ? 'Swim lift: squeezes and arm strokes carry her weight' : 'Swim lift: one steady unseen push'), run: () => { k.pulseLift = !k.pulseLift; } });
-  loc.add({ name: 'Pulse', label: () => `Jets and swims: ${k.pulse ? 'pulse and glide' : 'one constant push'}${jet.phase !== 'off' && jet.pulseAsk !== !!k.pulse ? ' from the next launch' : ''}`, run: () => { k.pulse = !k.pulse; } });
+  const k = jet.k, loc = section('jet'), arms = section('swim-arms'), parked = section('parked');
+  section('poke').add({ key: 'j', name: 'Jet', label: () => jetLabel(jet), run: () => jetPress(jet) });
+  loc.add({
+    name: 'Visible lift',
+    switch: 'pulselift',
+    on: () => !!k.pulseLift,
+    label: () => `Visible lift: ${k.pulseLift ? 'on' : 'off'}`,
+    hint: 'Mantle squeezes and arm strokes carry her weight. Off uses a steady upward push.',
+    run: () => { k.pulseLift = !k.pulseLift; },
+  });
+  loc.add({
+    name: 'Pulse',
+    switch: 'pulse',
+    on: () => !!k.pulse,
+    label: () => `Pulse: ${k.pulse ? 'on' : 'off'}`,
+    hint: 'Switches jets and swims between pulse and glide or a steady push. The next launch uses the new setting.',
+    run: () => { k.pulse = !k.pulse; },
+  });
   loc.add({ type: 'range', name: 'Pulse rate', values: [0.6, 0.9, 1.2, 1.5, 2], get: () => k.pulseHz, set: (v) => { k.pulseHz = v; }, label: () => `Pulse ${k.pulseHz} Hz at least (no source)` });
   loc.add({ type: 'range', name: 'Squeeze share', values: [0.25, 0.35, 0.5], get: () => k.pulseShare, set: (v) => { k.pulseShare = v; }, label: () => `Squeeze ${Math.round(k.pulseShare * 100)}% of a pulse (no source)` });
   loc.add({ type: 'range', name: 'Squeeze show', values: [1, 2, 3], get: () => k.pulseShow, set: (v) => { k.pulseShow = v; }, label: () => `Squeeze drawn ${k.pulseShow}× its real depth` });
   loc.add({ type: 'range', name: 'Refill swell', values: [0, 0.5, 1], get: () => k.pulseSwell, set: (v) => { k.pulseSwell = v; }, label: () => `Refill swell ${k.pulseSwell} (no source)` });
-  loc.add({ name: 'Swim arms', label: () => (k.swimArms ? 'Swim arms: in her wake' : 'Swim arms: trail and tuck'), run: () => { k.swimArms = !k.swimArms; } });
   loc.add({ type: 'range', name: 'Jet arm bundle', values: [0, 0.25, 0.5, 0.75, 1], get: () => k.bundle, set: (v) => { k.bundle = v; }, label: () => `Jet arms: ${k.bundle === 0 ? 'tight bundle' : k.bundle === 1 ? 'spread wide' : `bundle ${k.bundle}`}` });
-  loc.add({ type: 'range', name: 'Wake lag', values: [1, 2, 5, 8], get: () => k.wakeLag, set: (v) => { k.wakeLag = v; }, label: () => `Arms follow ${k.wakeLag} s of her path (design)` });
-  loc.add({ type: 'range', name: 'Arm variety', values: [0, 0.5, 1, 1.5], get: () => k.armVary, set: (v) => { k.armVary = v; }, label: () => (k.armVary ? `Trailing arms vary: ${k.armVary} (design)` : 'Trailing arms all alike') });
-  loc.add({ type: 'range', name: 'Trunk bow', values: [0, 0.08, 0.16, 0.24], get: () => (k.proxVary > 0 ? k.varyBow : 0), set: (v) => { k.varyBow = v; if (v > 0 && !(k.proxVary > 0)) k.proxVary = 1; }, label: () => (k.varyBow && k.proxVary > 0 ? `Trailing arms bow apart near the body: ${k.varyBow} (design)` : 'Trailing arms straight near the body') });
-  loc.add({ type: 'range', name: 'Launch tuck', values: [0, 0.15, 0.3, 0.45], get: () => k.swimEase, set: (v) => { k.swimEase = v; }, label: () => (k.swimEase ? `Arms open out of a tuck over ${Math.round(k.swimEase * 100)} cm of path (design)` : 'Arms take the swim pose at launch') });
-  loc.add({ type: 'range', name: 'Arm undulation', values: [0, 0.01, 0.02, 0.04], get: () => k.undulate, set: (v) => { k.undulate = v; }, label: () => `Swim arm wave ${Math.round(k.undulate * 100)} cm (a candidate)` });
-  loc.add({ name: 'Arm pump', label: () => (k.armPump ? 'Arms pump with the pulse' : 'Arms hold through the pulse'), run: () => { k.armPump = !k.armPump; } });
-  loc.add({ type: 'range', name: 'Arm pump size', values: [0.25, 0.5, 0.75, 1], get: () => k.pumpAmp, set: (v) => { k.pumpAmp = v; }, label: () => `Arm pump size ${k.pumpAmp} (design)` });
-  loc.add({ name: 'Arm pump stroke', label: () => (k.pumpBend || k.pumpStagger || k.pumpTouch ? 'Arm pump: curled, staggered, quiet on rock' : 'Arm pump: base swing only'), run: () => { const on = !(k.pumpBend || k.pumpStagger || k.pumpTouch); k.pumpBend = on ? SWIM_ARM_KNOBS.pumpBend : 0; k.pumpStagger = on ? SWIM_ARM_KNOBS.pumpStagger : 0; k.pumpTip = on ? SWIM_ARM_KNOBS.pumpTip : k.armTip; k.pumpTouch = on ? SWIM_ARM_KNOBS.pumpTouch : 0; } });
-  loc.add({ type: 'range', name: 'Arm pump curl', values: [0, 0.5, 1, 1.5], get: () => k.pumpBend, set: (v) => { k.pumpBend = v; }, label: () => (k.pumpBend ? `Arm pump curls down the arm ${k.pumpBend}× the base's swing (design)` : 'Arm pump swings the base only') });
-  loc.add({ type: 'range', name: 'Arm pump lag', values: [-0.1, 0, 0.1, 0.2], get: () => k.pumpLag, set: (v) => { k.pumpLag = v; }, label: () => `Arm pump ${k.pumpLag < 0 ? 'leads' : 'trails'} the mantle by ${Math.abs(k.pumpLag)} of a pulse` });
-  loc.add({ type: 'range', name: 'Jet assist', values: [0, 1, 2], get: () => k.assist, set: (v) => { k.assist = v; }, label: () => `Jet assist: ${['off', 'gaps and stalls', 'gaps, stalls, and climbs'][k.assist] ?? k.assist}` });
-  loc.add({ name: 'Assist when calm', label: () => (k.assistCalm ? 'Assist when calm: never mantle-first' : 'Assist when calm: off'), run: () => { k.assistCalm = k.assistCalm ? 0 : 1; } });
-  loc.add({ type: 'range', name: 'Arm pump close', values: [0.29, 0.33, 0.36, 0.4], get: () => k.pumpClose, set: (v) => { k.pumpClose = v; }, label: () => `Arms close over ${k.pumpClose} of a pulse (Kazakidi et al. 2015 at 0.4)` });
+  arms.add({
+    name: 'Swim arms',
+    switch: 'swimarms',
+    on: () => !!k.swimArms,
+    label: () => `Swim arms: ${k.swimArms ? 'on' : 'off'}`,
+    hint: 'Makes her swim arms follow her wake. Off makes them trail and tuck.',
+    run: () => { k.swimArms = !k.swimArms; },
+  });
+  arms.add({ type: 'range', name: 'Wake lag', values: [1, 2, 5, 8], get: () => k.wakeLag, set: (v) => { k.wakeLag = v; }, label: () => `Arms follow ${k.wakeLag} s of her path (design)` });
+  arms.add({ type: 'range', name: 'Arm variety', values: [0, 0.5, 1, 1.5], get: () => k.armVary, set: (v) => { k.armVary = v; }, label: () => (k.armVary ? `Trailing arms vary: ${k.armVary} (design)` : 'Trailing arms all alike') });
+  arms.add({ type: 'range', name: 'Trunk bow', values: [0, 0.08, 0.16, 0.24], get: () => (k.proxVary > 0 ? k.varyBow : 0), set: (v) => { k.varyBow = v; if (v > 0 && !(k.proxVary > 0)) k.proxVary = 1; }, label: () => (k.varyBow && k.proxVary > 0 ? `Trailing arms bow apart near the body: ${k.varyBow} (design)` : 'Trailing arms straight near the body') });
+  arms.add({ type: 'range', name: 'Launch tuck', values: [0, 0.15, 0.3, 0.45], get: () => k.swimEase, set: (v) => { k.swimEase = v; }, label: () => (k.swimEase ? `Arms open out of a tuck over ${Math.round(k.swimEase * 100)} cm of path (design)` : 'Arms take the swim pose at launch') });
+  arms.add({ type: 'range', name: 'Arm undulation', values: [0, 0.01, 0.02, 0.04], get: () => k.undulate, set: (v) => { k.undulate = v; }, label: () => `Swim arm wave ${Math.round(k.undulate * 100)} cm (a candidate)` });
+  arms.add({
+    name: 'Arm pump',
+    switch: 'armpump',
+    on: () => !!k.armPump,
+    label: () => `Arm pump: ${k.armPump ? 'on' : 'off'}`,
+    hint: 'Pumps her arms with the pulse. Off holds her arms through the pulse.',
+    run: () => { k.armPump = !k.armPump; },
+  });
+  arms.add({ type: 'range', name: 'Arm pump size', values: [0.25, 0.5, 0.75, 1], get: () => k.pumpAmp, set: (v) => { k.pumpAmp = v; }, label: () => `Arm pump size ${k.pumpAmp} (design)` });
+  arms.add({
+    name: 'Arm pump stroke',
+    switch: 'pumpcurl',
+    on: () => !!(k.pumpBend || k.pumpStagger || k.pumpTouch),
+    label: () => `Arm pump stroke: ${k.pumpBend || k.pumpStagger || k.pumpTouch ? 'on' : 'off'}`,
+    hint: 'Curls and staggers her arm strokes, and quiets them on rock. Off uses only the base swing.',
+    run: () => { const on = !(k.pumpBend || k.pumpStagger || k.pumpTouch); k.pumpBend = on ? SWIM_ARM_KNOBS.pumpBend : 0; k.pumpStagger = on ? SWIM_ARM_KNOBS.pumpStagger : 0; k.pumpTip = on ? SWIM_ARM_KNOBS.pumpTip : k.armTip; k.pumpTouch = on ? SWIM_ARM_KNOBS.pumpTouch : 0; },
+  });
+  arms.add({ type: 'range', name: 'Arm pump curl', values: [0, 0.5, 1, 1.5], get: () => k.pumpBend, set: (v) => { k.pumpBend = v; }, label: () => (k.pumpBend ? `Arm pump curls down the arm ${k.pumpBend}× the base's swing (design)` : 'Arm pump swings the base only') });
+  arms.add({ type: 'range', name: 'Arm pump lag', values: [-0.1, 0, 0.1, 0.2], get: () => k.pumpLag, set: (v) => { k.pumpLag = v; }, label: () => `Arm pump ${k.pumpLag < 0 ? 'leads' : 'trails'} the mantle by ${Math.abs(k.pumpLag)} of a pulse` });
+  arms.add({ type: 'range', name: 'Arm pump close', values: [0.29, 0.33, 0.36, 0.4], get: () => k.pumpClose, set: (v) => { k.pumpClose = v; }, label: () => `Arms close over ${k.pumpClose} of a pulse (Kazakidi et al. 2015 at 0.4)` });
+  parked.add({ type: 'range', name: 'Jet assist', values: [0, 1, 2], get: () => k.assist, set: (v) => { k.assist = v; }, label: () => `Jet assist: ${['off', 'gaps and stalls', 'gaps, stalls, and climbs'][k.assist] ?? k.assist}` });
+  parked.add({
+    name: 'Assist when calm',
+    row: 'sw-parked',
+    on: () => !!k.assistCalm,
+    rowLabel: 'Jet assist never leads with the mantle when calm',
+    label: () => `Assist when calm: ${k.assistCalm ? 'on' : 'off'}`,
+    hint: 'Keeps jet assist from leading with the mantle while she is calm.',
+    run: () => { k.assistCalm = k.assistCalm ? 0 : 1; },
+  });
   register('jetCheck', { label: 'Jet check', run: jetScenario });
 }

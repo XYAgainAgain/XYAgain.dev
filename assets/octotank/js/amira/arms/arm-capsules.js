@@ -1,7 +1,7 @@
 import { LAYERS } from '../../config.js';
 import { RodArm } from './arm-rod.js';
 
-/* Arms methods, called through forwarders in arms.js: each runs with the Arms as this. */
+/* Methods bound to Arms via forwarders in arms.js. */
 
 export function _build() {
   this.chains = [];
@@ -11,7 +11,7 @@ export function _build() {
       const r = capsuleRadius(arm, s, 1);
       const e = this.phys.addRigid('capsule', [arm.len0[s] / 2, r], [0, -1, 0], { motion: 'kinematic', layer: LAYERS.ARMS, friction: 0.8 });
       e.tag = 'arm';
-      // The render mesh is built once from `size`; `scale` is how far the live capsule has grown from it.
+      // Scale ratio from initial render mesh `size` as stretch changes.
       e.scale = [1, 1];
       e.bin = this._bin(1);
       e.gen = arm.restGen;
@@ -23,8 +23,7 @@ export function _build() {
 
 export function _bin(lam) { return Math.round((lam - this.knobs.stretchMin) / this.knobs.capsuleStep); }
 
-/* A capsule sized for segment s of slot a's body at stretch bin b, made once and kept (Jolt capsules can't scale
-   unevenly); a rod's thicker drawn radius keys apart from an authored arm's. */
+/* Cached Jolt capsule for (a, s, bin, restGen, isRod); Jolt capsules cannot scale non-uniformly. */
 export function _shape(a, s, b, arm) {
   const key = (((a * 64 + s) * 64 + b) * 1024 + (arm.restGen & 1023)) * 2 + (arm instanceof RodArm ? 1 : 0);
   let sh = this.shapes.get(key);
@@ -49,8 +48,7 @@ export function _place(dt, teleport) {
       if (l > 1e-9) { dx /= l; dy /= l; dz /= l; } else { dx = 0; dy = 1; dz = 0; }
       const cx = (X[s * 3] + X[s * 3 + 3]) / 2, cy = (X[s * 3 + 1] + X[s * 3 + 4]) / 2, cz = (X[s * 3 + 2] + X[s * 3 + 5]) / 2;
       if (!Number.isFinite(cx + cy + cz)) continue;
-      // A new size only once the stretch has moved well past the current bin, so a segment never flickers between two.
-      // A rod's segment can be squeezed or pulled past what a program asks for; its capsule stops at a sane size.
+      // Hysteresis avoids bin flicker; clamp rod stretch to [0.5, 2.5].
       const lam = Math.max(0.5, Math.min(2.5, arm.lam[s])), b = this._bin(lam);
       if (seg.gen !== arm.restGen || (b !== seg.bin && Math.abs(lam - (this.knobs.stretchMin + seg.bin * step)) > 0.6 * step)) {
         const rl = this.knobs.stretchMin + b * step;
@@ -66,7 +64,7 @@ export function _place(dt, teleport) {
   }
 }
 
-/* The frame of arm segment j at fraction f along it: point m, direction e1, sucker side squared off it e2, and e3. */
+/* Segment j frame at fraction f: writes { m, e1, e2 (sucker side), e3 } to out. */
 function segFrame(arm, j, f, out) {
   const X = arm.X, p = j * 3, SK = arm.SK, { m, e1, e2, e3 } = out;
   let dx = X[p + 3] - X[p], dy = X[p + 4] - X[p + 1], dz = X[p + 5] - X[p + 2];
@@ -90,18 +88,16 @@ function segFrame(arm, j, f, out) {
   return out;
 }
 
-/* Segment s's capsule radius at stretch lam, thinning as it lengthens; a rod's drawn radii thin first and then meet its
-   cap, as its live collision radius does. */
+/* Radius at stretch lam (√lam volume thinning; rods clamp to arm.cap). */
 function capsuleRadius(arm, s, lam) {
   const q = Math.sqrt(lam), D = arm.drawRad0;
   return D ? (Math.min(D[s] / q, arm.cap) + Math.min(D[s + 1] / q, arm.cap)) / 2 : (arm.rad0[s] + arm.rad0[s + 1]) / 2 / q;
 }
 
-/* Quaternion rotating +Y onto the unit vector d, written into out[o..o+3]. */
+/* Quaternion rotating +Y onto unit d, written to out[o..o+3]. */
 export function quatFromY(dx, dy, dz, out, o = 3) {
-  // cross(Y, d) = (dz, 0, -dx); w = 1 + dot(Y, d)
   let x = dz, y = 0, z = -dx, w = 1 + dy;
-  if (w < 1e-6) { x = 1; y = 0; z = 0; w = 0; }   // d is -Y: a half turn about X
+  if (w < 1e-6) { x = 1; y = 0; z = 0; w = 0; }
   const l = Math.hypot(x, y, z, w);
   out[o] = x / l; out[o + 1] = y / l; out[o + 2] = z / l; out[o + 3] = w / l;
   return out;

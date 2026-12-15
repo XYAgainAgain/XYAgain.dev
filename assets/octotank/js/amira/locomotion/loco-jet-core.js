@@ -1,82 +1,77 @@
-/* Jets, the swim, and the few-arm gaits without THREE or Jolt: the oxygen debt, the thrust law, the steering field, the
-   dome's share while she thrusts, being adrift, and the two-arm overlap. loco-jet.js and loco-few.js run them on her
-   live body; every number is a knob on tank.knobs.loco. Newtons here are sim forces on the 0.89 kg soft body. */
 
 export const JET_KNOBS = {
-  jetUrgency: 0.85,       // a startle this urgent jets; a gentler one crawls away
-  vJetMin: 0.45,          // m/s at jetUrgency: the measured mean jet, 45.3 cm/s (A. aculeatus, Huffard 2006)
-  vJetMax: 1.0,           // m/s at urgency 1: 70.1 cm/s measured in A. aculeatus, 100 cm/s in O. vulgaris (Wells 1990)
-  jetKv: 6,               // 1/s the thrust closes a speed error at, over what holds the speed against drag
-  jetMaxN: 5.3,           // N: 6 m/s² of headroom on her drawn 0.89 kg, about 0.2 s to 1 m/s
-  jetMeters: 3,           // m of jetting that spends the whole oxygen debt ("more than a few meters is impossible")
-  jetRecover: 30,         // s the debt takes to clear from full; recovery after a jet is unmeasured
-  jetReady: 0.5,          // debt above which no new jet starts
-  jetRest: 3,             // s after a jet before the next may start, however short it was: the heart restarts
-  jetMaxT: 6,             // s one jet may thrust
-  jetHz: 1.5,             // mantle pulses per second and their depth; both unmeasured in Octopus
+  jetUrgency: 0.85,
+  vJetMin: 0.45,          // m/s (45.3 cm/s mean in A. aculeatus, Huffard 2006)
+  vJetMax: 1.0,           // m/s (70.1 cm/s in A. aculeatus, Huffard 2006, and 100 cm/s in O. vulgaris, Wells 1990)
+  jetKv: 6,               // 1/s
+  jetMaxN: 5.3,           // N. About 6 m/s² at 0.89 kg
+  jetMeters: 3,           // m per full oxygen debt
+  jetRecover: 30,         // s. Recovery after a jet is unmeasured
+  jetReady: 0.5,          // Fraction of full oxygen debt
+  jetRest: 3,             // s before another jet may start
+  jetMaxT: 6,             // s
+  jetHz: 1.5,             // Hz. Pulse rate and depth are unmeasured in octopus
   jetDepth: 0.06,
-  jetSpread: 0.35,        // rad the trailing arms open from the travel's axis
-  trailStiff: 1,          // the trailing arms' base and tip stiffness, as shares of stiffBehind: a short tank's jet
-  trailTip: 0.1,          // lasts well under a second, so the arms must swing back fast
-  jetStop: 0.15,          // m from a surface ahead, plus jetCoast of her drag coast, where thrust ends
+  jetSpread: 0.35,        // rad
+  trailStiff: 1,          // Fraction of stiffBehind
+  trailTip: 0.1,
+  jetStop: 0.15,          // m of clearance in addition to jetCoast × coast distance
   jetCoast: 0.5,
-  jetTouch: 0.01,         // m from a surface where a jet meant to reach it ('touch') stops thrusting: she arrives at speed
-  jetAlign0: 0.3,         // cos of the thrust's angle off the course where thrust starts, and where it is full
+  jetTouch: 0.01,         // m at 'touch' cutoff
+  jetAlign0: 0.3,         // cos at thrust onset; jetAlign1 at full thrust
   jetAlign1: 0.8,
-  alignK: 30,             // 1/s² and 1/s: the steering spring on that angle, and its damper on the axis's swing
+  alignK: 30,             // 1/s²; alignD is 1/s
   alignD: 8,
-  jetDome: 0.2,           // share of the righting dome left on while she thrusts, so steering can lay her mantle level
-  spreadDown: 0.5,        // rad below level the parachute's arms aim as she sinks after a jet
-  spreadSpeed: 0.2,       // m/s under which a coasting jet's trailing arms open into the parachute
-  landGap: 0.1,           // m from the crown to the floor that counts as landed, below landSpeed m/s
+  jetDome: 0.2,           // Fraction of righting retained so the mantle can steer level
+  spreadDown: 0.5,        // rad below level
+  spreadSpeed: 0.2,       // m/s
+  landGap: 0.1,           // m from crown to floor, when under landSpeed (m/s)
   landSpeed: 0.12,
-  landMax: 10,            // s a glide may last before she is called landed wherever she is
-  adriftR: 0.2,           // m clear of everything, with no anchor, for adriftT s: adrift
+  landMax: 10,            // s
+  adriftR: 0.2,           // m clear of everything, with no anchor, for adriftT s
   adriftT: 1.5,
-  swimMin: 0.05,          // m/s at urgency 0 and 1: the measured swim, 10.8 mean and 20.2 max cm/s (Huffard 2006)
+  swimMin: 0.05,          // m/s (10.8 cm/s mean and 20.2 cm/s max, Huffard 2006)
   swimMax: 0.2,
-  swimDist: 0.6,          // m: adrift and calm, a target this close is swum to head-first
-  swimDebt: 0.3,          // of the jet's oxygen cost per meter, for the gentler head-first swim
+  swimDist: 0.6,          // m
+  swimDebt: 0.3,          // Fraction of jet debt/m
   swimDepth: 0.03,
 };
 
-/* The pulse and glide. Octopus pulse timing and drag are unmeasured; squid give the structure, the numbers are design. */
+/* Squid inform the pulse and glide model. Octopus timing and drag are unmeasured. */
 export const PULSE_KNOBS = {
-  pulse: true,            // squeezes with coasts between them; false keeps one constant push
-  pulseHz: 1.2,           // squeezes a second at least, no source (dial 0.6–2)
-  pulseShare: 0.35,       // the squeeze's share of a cycle, no source
-  pulseSwell: 1,          // how far the refill swells her past rest, as a share of the squeeze's swing, no source
-  pulseStroke: 0.08,      // the most one squeeze ejects, of her drawn volume: a third of her as cavity, a quarter of it out
-  funnelR: 0.0045,        // m, the funnel mouth's radius; mirrors siphonTip in body-parts.js
-  pulseStart: 1.4,        // breathStart and breathFull while she pulses: the squeeze reaches the mantle's tip
+  pulse: true,
+  pulseHz: 1.2,           // Hz, the minimum rate; 0.6–2 on the dial
+  pulseShare: 0.35,       // Fraction of the cycle
+  pulseSwell: 1,          // Fraction of squeeze travel beyond rest
+  pulseStroke: 0.08,      // Fraction of body volume (one-quarter of a one-third cavity)
+  funnelR: 0.0045,        // m. Mirrors siphonTip in body-parts.js
+  pulseStart: 1.4,        // Pulse equivalents of breathStart and breathFull
   pulseFull: 0.6,
-  pulseShow: 1,           // readability: multiplies how deep the squeeze looks, as breathShow does; 1 is real size
-  pulseAccelMax: 6,       // m/s² one squeeze may push: jetMaxN over her drawn 0.89 kg
-  pulseExtraMax: 0.5,     // m/s² of drag beyond the law a squeeze may make up, read off the coast before it
-  cdJet: 0.4,             // drag coefficients mantle-first with the arms trailing, and head-first
+  pulseShow: 1,           // Visual scale. 1 is real size
+  pulseAccelMax: 6,       // m/s²: jetMaxN over 0.89 kg
+  pulseExtraMax: 0.5,     // m/s². Correction from the preceding coast
+  cdJet: 0.4,             // Mantle-first drag coefficient; cdSwim is head-first
   cdSwim: 0.6,
-  entrainAlong: 0.2,      // water she carries moving along her length, of her mass; broadside it is the mantle's addedMass
-  dragLin: 0.05,          // 1/s of skin friction under the quadratic drag, so a slow body settles
+  entrainAlong: 0.2,      // Fraction of body mass. Broadside uses the mantle's addedMass
+  dragLin: 0.05,          // 1/s
   rho: 1025,              // kg/m³, seawater
-  pulseLift: true,        // false: one steady push with no source holds a swim up
-  webShare: 0.3,          // of each cycle's lift, the closing web's with every arm stroking full size (design)
-  liftHoldV: 0.05,        // m/s back toward her route's height, at most (design)
+  pulseLift: true,
+  webShare: 0.3,          // Fraction of cycle lift at full arm stroke
+  liftHoldV: 0.05,        // m/s
 };
 
 export const FEW_KNOBS = {
-  fewHaste: 2,            // how much sooner a free arm restarts when only one or two are left
-  fewOverlap: 0.15,       // s the other arm must have been planted before a walking arm lets go
-  dabTime: 0.6,           // s a dabbing arm holds its touch
-  dabTilt: 0.25,          // rad of tilt that calls a dab
-  dabSeek: 1.2,           // s a dab has to find the floor
-  hopMinT: 0.2,           // s a lone arm's push must last to count as a hop
+  fewHaste: 2,
+  fewOverlap: 0.15,       // s
+  dabTime: 0.6,           // s
+  dabTilt: 0.25,          // rad
+  dabSeek: 1.2,           // s
+  hopMinT: 0.2,           // s
 };
 
 export function clamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
 export function smoothstep(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 
-/* The oxygen debt: meters jetted fill it at 1/jetMeters each, and at 1 the jet must end; out of a jet it drains at
-   1/jetRecover per second. A new jet waits until the debt is under jetReady and jetRest has passed. */
 export class OxygenDebt {
   constructor(k = JET_KNOBS) { this.k = k; this.debt = 0; this.restT = Infinity; this.jetting = false; }
   get ready() { return !this.jetting && this.debt <= this.k.jetReady && this.restT >= this.k.jetRest; }
@@ -86,12 +81,11 @@ export class OxygenDebt {
     this.jetting = true;
     return true;
   }
-  /* Meters moved while thrusting, at `cost` of a jet's price per meter; returns whether the debt is spent. */
+  /* `cost` scales debt per meter relative to a jet. */
   add(meters, cost = 1) {
     if (Number.isFinite(meters) && meters > 0) this.debt = Math.min(1, this.debt + (meters * cost) / this.k.jetMeters);
     return this.spent;
   }
-  /* Returns whether the debt is spent. */
   owe(x) {
     if (Number.isFinite(x) && x > 0) this.debt = Math.min(1, this.debt + x);
     return this.spent;
@@ -104,7 +98,6 @@ export class OxygenDebt {
   }
 }
 
-/* The speed a jet of this urgency holds: the measured mean at jetUrgency, the top at 1. */
 export function jetSpeed(urgency, k = JET_KNOBS) {
   const u = clamp((urgency - k.jetUrgency) / Math.max(1e-6, 1 - k.jetUrgency), 0, 1);
   return k.vJetMin + (k.vJetMax - k.vJetMin) * u;
@@ -112,17 +105,14 @@ export function jetSpeed(urgency, k = JET_KNOBS) {
 
 export function swimSpeed(urgency, k = JET_KNOBS) { return k.swimMin + (k.swimMax - k.swimMin) * clamp(urgency, 0, 1); }
 
-/* Thrust in newtons on mass M (kg) to hold speed vJet along the thrust against linear drag (1/s), with vAlong her
-   speed along it now: drag's share held outright, the error closed at jetKv, never past jetMaxN, never backward. */
+/* Returns N. M is in kg and drag is in 1/s. */
 export function jetThrust(M, drag, vJet, vAlong, k = JET_KNOBS) {
   const F = M * k.jetKv * (vJet - (Number.isFinite(vAlong) ? vAlong : 0)) + M * drag * vJet;
   return Number.isFinite(F) ? clamp(F, 0, k.jetMaxN) : 0;
 }
 
-/* The swim's thrust as an acceleration (m/s², mass-free) along unit course d at velocity v: jetThrust's hold on vWant
-   along d (never backward) and `side` (1/s) of damping on her drift off it, both times `gate`, plus `sink` (her net weight
-   per kg) held up at `lift`, and `pull` (m/s², or null) times gate; capped at aMax. Written into out. `level` keeps only
-   the steer's level part off courseNormal(d). */
+/* Returns m/s². `d` is unit length, `side` is 1/s, and `sink` is net weight/kg.
+`pull` is m/s² or null. `level` keeps only the steer's level part off courseNormal(d). */
 export function swimThrust(d, v, vWant, drag, sink, { kv, side, aMax }, gate = 1, lift = 1, out = [0, 0, 0], pull = null, level = false) {
   const along = v[0] * d[0] + v[1] * d[1] + v[2] * d[2], fwd = Math.max(0, kv * (vWant - along) + drag * vWant) * gate, sg = side * gate;
   out[0] = d[0] * fwd - sg * (v[0] - along * d[0]);
@@ -141,7 +131,7 @@ export function swimThrust(d, v, vWant, drag, sink, { kv, side, aMax }, gate = 1
 
 const _n = [0, 0, 0];
 
-/* The unit normal to course d in its vertical plane, pointing up; zero for a vertical course. */
+/* Upward unit normal in the course's vertical plane, or zero for a vertical course. */
 export function courseNormal(d, out = [0, 0, 0]) {
   const x = -d[1] * d[0], y = 1 - d[1] * d[1], z = -d[1] * d[2], l = Math.hypot(x, y, z);
   if (!(l > 1e-4)) { out[0] = 0; out[1] = 0; out[2] = 0; return out; }
@@ -149,22 +139,20 @@ export function courseNormal(d, out = [0, 0, 0]) {
   return out;
 }
 
-/* Water's drag on her body as a deceleration (m/s²) at speed v: quadratic on area A (m²) at drag coefficient Cd, over
-   her mass with the water she carries (Meff, kg), plus the dragLin floor. */
+/* Returns m/s². A is in m² and Meff includes entrained water in kg. */
 export function waterDrag(v, Cd, A, Meff, k = PULSE_KNOBS) {
   const s = Math.max(0, v);
   const a = (0.5 * k.rho * Cd * A * s * s) / Math.max(1e-6, Meff) + k.dragLin * s;
   return Number.isFinite(a) ? a : 0;
 }
 
-/* The water she carries, as a share of her mass, moving along unit dir with unit long axis a: `along` end-on, `side` broadside. */
+/* `along` and `side` are fractions of body mass for end-on and broadside travel. */
 export function entrained(a, dir, along, side) {
   const c = a[0] * dir[0] + a[1] * dir[1] + a[2] * dir[2];
   return along + (side - along) * clamp(1 - c * c, 0, 1);
 }
 
-/* A closed shell's outline area (m²) seen along unit d: half the sum of its faces' areas projected on d. Exact for a
-   convex shell; a fold that hides itself counts twice. */
+/* m². Exact for a convex shell, as hidden folds can count twice. */
 export function frontalArea(P, faces, d) {
   let s = 0;
   for (let f = 0; f < faces.length; f += 3) {
@@ -175,49 +163,43 @@ export function frontalArea(P, faces, d) {
   return s / 4;
 }
 
-/* The share (1/s) of her velocity Jolt's linear damping c takes each step of dt, given back so it nets out: Jolt scales
-   a soft body's particle velocities by 1 − c·dt per step. */
+/* Undo Jolt's per-step soft-body velocity factor, 1 − c × dt. */
 export function dampBack(c, dt) { return c > 0 && dt > 0 && c * dt < 1 ? c / (1 - c * dt) : 0; }
 
-/* The Δv (m/s) a squeeze starting at speed v adds so a cycle of `period` s averages vWant under drag(v) (m/s²): the coast
-   splits around vWant, the window's loss at its mean speed is added back, and the peak it aims for stays under vMax. */
+/* Returns Δv in m/s. Centers the coast around `vWant` and adds drag during the squeeze. */
 export function pulseImpulse(v, vWant, drag, period, share, vMax = Infinity) {
   const c = clamp(share, 0.05, 0.95), top = Math.min(vWant + ((1 - c) * Math.max(0, drag(vWant)) * period) / 2, vMax);
   const dv = top - v + c * period * Math.max(0, drag((Math.max(0, v) + top) / 2));
   return Number.isFinite(dv) ? Math.max(0, dv) : 0;
 }
 
-/* Squeezes a second: the dial's rate, or faster when one stroke (pulseStroke of her volume vol, m³) can't eject what a
-   cycle needs against a drag force F (N); a squeeze's impulse is ρV²/(A·t) through the funnel's mouth A over time t. */
+/* Squeeze impulse is ρV²/(A × t). Raise frequency when the stroke volume caps V. */
 export function pulseRate(F, vol, k = PULSE_KNOBS) {
   const A = Math.PI * k.funnelR * k.funnelR, flux = Math.sqrt(Math.max(0, F) * A * clamp(k.pulseShare, 0.05, 0.95) / k.rho), Vmax = k.pulseStroke * vol;
   const hz = Math.max(k.pulseHz, Vmax > 0 ? flux / Vmax : 0);
   return Number.isFinite(hz) ? clamp(hz, 0.1, 10) : k.pulseHz;
 }
 
-/* How deep a squeeze of impulse J (N·s) over `period` s looks, as the breath depth that swings her volume vol (m³) by
-   the water it ejects, capped at pulseStroke. */
+/* J in N·s, period in s, and vol in m³. */
 export function strokeDepth(J, period, vol, k = PULSE_KNOBS) {
   const A = Math.PI * k.funnelR * k.funnelR, t = clamp(k.pulseShare, 0.05, 0.95) * period, V = Math.sqrt(Math.max(0, J) * A * t / k.rho);
   const d = Math.min(V, k.pulseStroke * vol) / Math.max(1e-9, vol * (0.5 + 0.5 * clamp(k.pulseSwell, 0, 1)));
   return Number.isFinite(d) ? d : 0;
 }
 
-/* The mantle's opening at pulse phase p, any real (it wraps): 1 full as the squeeze starts, 0 squeezed out as it ends. */
+/* Phase wraps. Opening is 1 at squeeze start and 0 at squeeze end. */
 export function refillOpen(p, share) {
   const c = clamp(share, 0.05, 0.95), q = p - Math.floor(p);
   return q < c ? (1 + Math.cos((Math.PI * q) / c)) / 2 : (1 - Math.cos((Math.PI * (q - c)) / (1 - c))) / 2;
 }
 
-/* What the arm pump has to command for one arm to swing as asked: per pulse, its swing against the command at the pulse's frequency
-   gives its gain and lag, and the command takes the inverse (its gain up to pumpGainMax, its lead up to pumpLeadMax). */
+/* Invert the measured transfer at the pulse frequency to compensate for arm lag. */
 export class PumpTune {
   constructor() { this.reset(); }
   reset() { this.gain = 1; this.lead = 0; this.H = null; this.drop(); }
-  /* Forgets the pulse in progress, which a thrust that ends or a tuning switched off leaves partial. */
   drop() { this.q = -1; this._clear(); }
   _clear() { this.cr = this.ci = this.cs = this.yr = this.yi = this.ys = this.er = this.ei = 0; this.n = 0; }
-  /* q: the pulse count, phase its clock, c the command (rad), y the arm's swing (rad); a pulse is learned once it ends. */
+  /* `q` is the pulse count. Command `c` and measured swing `y` are in rad. */
   sample(q, phase, c, y, k) {
     if (q !== this.q) { if (this.n >= 20) this._learn(k); this._clear(); this.q = q; }
     if (!Number.isFinite(y) || !Number.isFinite(c)) return;
@@ -228,12 +210,11 @@ export class PumpTune {
     const n = this.n, mc = this.cs / n, my = this.ys / n;
     const cr = this.cr - mc * this.er, ci = this.ci - mc * this.ei, yr = this.yr - my * this.er, yi = this.yi - my * this.ei, cm = cr * cr + ci * ci;
     if (!(cm > 1e-8)) return;
-    // Least squares over the pulses so far, each older one weighted down by pumpLearn: a quiet pulse moves it little.
+    // Weighted least squares gives quiet pulses less influence.
     const a = clamp(k.pumpLearn, 0, 1), H = (this.H ??= [0, 0, 0]);
     H[0] = H[0] * (1 - a) + yr * cr + yi * ci; H[1] = H[1] * (1 - a) + yi * cr - yr * ci; H[2] = H[2] * (1 - a) + cm;
     this.apply(H[0] / H[2], H[1] / H[2], k);
   }
-  /* Gain and lead from a transfer (re, im) of command to swing. */
   apply(re, im, k) {
     const m = Math.hypot(re, im), lag = -Math.atan2(im, re) / (2 * Math.PI);
     this.gain = m > 0 ? clamp(1 / m, 1, k.pumpGainMax) : k.pumpGainMax;
@@ -241,13 +222,11 @@ export class PumpTune {
   }
 }
 
-/* One clock for the squeeze she shows and the push she gets: phase [0, pulseShare) squeezes, the rest refills. tick(dt,
-   plan) asks plan(clock) for each squeeze's Δv as it begins and returns the m/s due this tick, spread as a half sine. */
+/* Phase [0, pulseShare) squeezes and the rest refills. */
 export class PulseClock {
   constructor(k = PULSE_KNOBS) { this.k = k; this.reset(); }
 
-  /* Mid-refill at her rest volume, so the mantle doesn't jump and her first squeeze follows a swell; with `now`, at the
-     end of a refill, so the first tick squeezes (an escape jet expels what she holds). */
+  /* Start at rest volume, or at the end of refill for an immediate escape squeeze. */
   reset(now = false) {
     const c = clamp(this.k.pulseShare, 0.05, 0.95), e0 = this._e0();
     this.phase = now ? 1 - 1e-9 : c + (1 - c) * (Math.acos(clamp(1 - 1 / (1 - e0), -1, 1)) / Math.PI);
@@ -258,22 +237,19 @@ export class PulseClock {
 
   _e0() { return 0.5 - 0.5 * clamp(this.k.pulseSwell, 0, 1); }
 
-  // The half sine's share of a squeeze between phases a and b.
   _win(a, b) {
     const c = clamp(this.k.pulseShare, 0.05, 0.95);
     a = clamp(a, 0, c); b = clamp(b, 0, c);
     return (Math.cos((Math.PI * a) / c) - Math.cos((Math.PI * b) / c)) / 2;
   }
 
-  // A half sine over [0, pumpClose): the web pushes as fast as the arms close.
   _winArm(a, b) {
     const c = clamp(this.k.pumpClose ?? 0.4, 0.05, 0.95);
     a = clamp(a, 0, c); b = clamp(b, 0, c);
     return (Math.cos((Math.PI * a) / c) - Math.cos((Math.PI * b) / c)) / 2;
   }
 
-  /* Returns the forward m/s due. A plan may also set dvY, the squeeze's lift, due in outY. Each stroke starts with the arms'
-     close on screen, pumpLag behind the squeeze, and planW(clock) sizes its lift then, due in outW. */
+  /* Returns forward Δv (m/s), writes squeeze lift to outY, and writes delayed arm lift to outW. */
   tick(dt, plan, planW = null) {
     if (!(dt > 0)) return 0;
     const p0 = this.phase;
@@ -285,7 +261,7 @@ export class PulseClock {
       const hz = this.hz, dv = plan ? plan(this) : 0;
       this.dv = Number.isFinite(dv) ? Math.max(0, dv) : 0;
       if (!(this.dvY >= 0)) this.dvY = 0;
-      // The tick's time past the rollover runs at the new squeeze's rate.
+      // Run time after rollover at the new squeeze rate.
       p1 = Math.min(this.hz === hz ? p1 - 1 : ((p1 - 1) / hz) * this.hz, 0.999);
       const w1 = this._win(0, p1);
       out += this.dv * w1; y += this.dvY * w1;
@@ -309,34 +285,32 @@ export class PulseClock {
 
   get squeezing() { return this.phase < clamp(this.k.pulseShare, 0.05, 0.95); }
 
-  /* While the arms' close carries a stroke's planned lift. */
   get stroking() {
     const a = this.phase - (this.k.pumpLag ?? 0);
     return this.dvW > 0 && a - Math.floor(a) < clamp(this.k.pumpClose ?? 0.4, 0.05, 0.95);
   }
 
-  /* The breathing muscles' phase (0 drawn in, 1 squeezed out): out over the squeeze, back in past rest on the refill. */
+  /* 0 fully drawn in, 1 fully squeezed out. */
   get exhale() {
     const c = clamp(this.k.pulseShare, 0.05, 0.95), e0 = this._e0(), p = this.phase;
     if (p < c) return e0 + (1 - e0) * (1 - Math.cos((Math.PI * p) / c)) / 2;
     return 1 - (1 - e0) * (1 - Math.cos((Math.PI * (p - c)) / (1 - c))) / 2;
   }
 
-  /* Water leaving through the funnel, 0–1: fastest mid-squeeze, none on the refill. */
+  /* Funnel outflow fraction, 0–1. */
   get outflow() {
     const c = clamp(this.k.pulseShare, 0.05, 0.95);
     return this.phase < c ? Math.sin((Math.PI * this.phase) / c) : 0;
   }
 }
 
-/* The angular acceleration (rad/s²) turning unit axis a toward unit course d: a spring on the angle between them,
-   less a damper on w, the axis's own swing rate (its spin about itself is left alone). Written into out. */
+/* Returns rad/s². Damping leaves spin about the unit axis alone. */
 export function steerAlpha(a, d, w, k, out) {
   let x = a[1] * d[2] - a[2] * d[1], y = a[2] * d[0] - a[0] * d[2], z = a[0] * d[1] - a[1] * d[0];
   const s = Math.hypot(x, y, z), c = a[0] * d[0] + a[1] * d[1] + a[2] * d[2], th = Math.atan2(s, c);
   if (s > 1e-9) { x /= s; y /= s; z /= s; }
   else if (c < 0) {
-    // Facing straight away: turn about any axis across the thrust.
+    // Choose a perpendicular turn axis when opposite vectors give a zero cross product.
     x = Math.abs(a[1]) < 0.9 ? -a[2] : 0; y = Math.abs(a[1]) < 0.9 ? 0 : a[2]; z = Math.abs(a[1]) < 0.9 ? a[0] : -a[1];
     const l = Math.hypot(x, y, z) || 1;
     x /= l; y /= l; z /= l;
@@ -348,8 +322,7 @@ export function steerAlpha(a, d, w, k, out) {
   return out;
 }
 
-/* steerAlpha's turn split into a yaw about world up and a pitch about the level axis across a's bearing, so a turn
-   between two courses pitched alike stays level instead of tipping over the top. A vertical a falls back to steerAlpha. */
+/* Separate yaw from pitch so equal pitches stay level through a turn. */
 export function yawPitchAlpha(a, d, w, k, out) {
   const fa = Math.hypot(a[0], a[2]), fd = Math.hypot(d[0], d[2]);
   if (!(fa > 1e-6) || !(fd > 1e-6)) return steerAlpha(a, d, w, k, out);
@@ -363,8 +336,7 @@ export function yawPitchAlpha(a, d, w, k, out) {
   return out;
 }
 
-/* Per-vertex accelerations α × (p − c) about her mass centroid c: a rigid turn's, so their net force is zero by
-   construction and their torque is her own inertia times α. Positions P (count × 3), masses m; written into out. */
+/* Use the mass centroid so the steering acceleration applies zero net force. */
 export function steerAccel(P, m, n, alpha, out) {
   let M = 0, cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < n; i++) { const w = m[i]; M += w; cx += w * P[i * 3]; cy += w * P[i * 3 + 1]; cz += w * P[i * 3 + 2]; }
@@ -378,7 +350,7 @@ export function steerAccel(P, m, n, alpha, out) {
   return out;
 }
 
-/* Takes (1 − keep) of the righting dome's lift back out, added into acc's y; the dome nets to no force already. */
+/* Mutates vertical acceleration. The righting dome has zero net force. */
 export function domeCancel(dome, righting, keep, acc) {
   const g = -(1 - clamp(keep, 0, 1)) * righting;
   if (!g) return acc;
@@ -386,17 +358,14 @@ export function domeCancel(dome, righting, keep, acc) {
   return acc;
 }
 
-/* The adrift clock: no anchor and nothing within adriftR of her crown, for adriftT seconds. */
 export function adrift(st, dist, anchors, dt, k = JET_KNOBS) {
   st.t = anchors === 0 && Number.isFinite(dist) && dist > k.adriftR ? st.t + dt : 0;
   return st.t >= k.adriftT;
 }
 
-/* How far thrust may run before she must coast: jetStop plus jetCoast of the distance her drag coasts her from speed v. */
 export function stopDistance(v, drag, k = JET_KNOBS) { return k.jetStop + k.jetCoast * Math.max(0, v) / Math.max(1e-3, drag); }
 
-/* The first hit along a ray from p in unit direction d within range, by sphere tracing distance(x, y, z, nrm); Infinity
-   if none. A hit is the surface within `skin`. */
+/* Traces along unit `d`. Returns hit distance or Infinity for no hit. */
 export function rayHit(distance, p, d, range, skin = 0.004, nrm = [0, 0, 0]) {
   let s = 0;
   for (let it = 0; it < 64 && s <= range; it++) {
@@ -410,8 +379,7 @@ export function rayHit(distance, p, d, range, skin = 0.004, nrm = [0, 0, 0]) {
 
 const VOLUNTARY = new Set(['full', 'blocked', 'help', 'long']);
 
-/* Walking on two arms, one waits to let go until the other has held its plant fewOverlap seconds, so a foot is always
-   down and each arm's duty stays over half. A lost anchor still lets go. */
+/* Delay voluntary release until the partner has planted for fewOverlap seconds. */
 export function overlapHolds(why, partnerPlantedT, k = FEW_KNOBS) {
   return VOLUNTARY.has(why) && !(partnerPlantedT >= k.fewOverlap);
 }

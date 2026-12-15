@@ -1,32 +1,30 @@
 import { CLIMB_KNOBS } from './loco-climb-core.js';
 import { LOCO_KNOBS } from './locomotion-core.js';
 
-/* Contact without THREE or Jolt: along a 3D course, which arms have a spot to pull on ahead or push on behind, snapped
-   onto the nearest surface. loco-contact.js runs it on her body. */
+/* THREE-free contact spots along a 3D course; driven by loco-contact.js. */
 
 export const CONTACT_KNOBS = {
   on: true,
-  helpCos: 0.5,                     // a spot's line from its root lies within 60° of the course, ahead or behind (design)
-  pullReach: CLIMB_KNOBS.reachAhead, // m from the root a pull reaches (the climb's reach, design)
-  pushReach: 0.25,                  // m from the root a push reaches (design)
-  snap: 0.12,                       // m a spot may move onto the surface (design)
-  surfTol: 0.001,                   // m off the surface a snapped spot may still read
-  pullMix: 0.5,                     // a pull's line: bearing × pullMix + course; a push's: bearing − course × pushMix (design)
+  helpCos: 0.5,                     // min cosine to the course for pulls or its reverse for pushes
+  pullReach: CLIMB_KNOBS.reachAhead, // m
+  pushReach: 0.25,                  // m
+  snap: 0.12,                       // m
+  surfTol: 0.001,                   // m
+  pullMix: 0.5,                     // pull line: bearing × pullMix + course; push line: bearing − course × pushMix
   pushMix: 0.6,
-  reachSlack: 0.02,                 // m past its reach a snapped spot may lie
-  bearCos: -1,                      // the least cosine between a spot's line and the arm's outward bearing; 0 refuses spots across her body
-  clear: true,                      // the line from root to spot must not pass through a surface; the first one it meets is the spot
-  lift: 0.005,                      // m off the surface the line ends, on the axis of an arm lying there (loco-contact.js sets her arm's radius)
-  clearTol: 0.005,                  // m the line may dip into a surface
-  clearStep: 0.01,                  // m, the line march's smallest step
-  hitMin: 0.5,                      // share of the reach a surface met on the line must lie out to stand for the spot (design)
-  jump: 0.05,                       // m a spot may move in a tick and keep its age
+  reachSlack: 0.02,                 // m
+  bearCos: -1,                      // min cos to arm bearing
+  clear: true,
+  lift: 0.005,                      // m off surface; loco-contact.js sets arm radius
+  clearTol: 0.005,                  // m
+  clearStep: 0.01,                  // m
+  hitMin: 0.5,                      // min fraction of the reach for a surface met on the line to stand as the spot
+  jump: 0.05,                       // m
 };
 
 export const NONE = 0, PULL = 1, PUSH = 2;
 
-/* Arm root `root` with outward bearing `out`: a pull spot ahead along unit `course` or a push spot behind, the one its
-   bearing faces tried first, written to spot.p with its outward normal in spot.n; null when neither helps. */
+/* Writes pull/push spot { p, n, kind } for unit course, or returns null. */
 export function armSpot(root, out, course, distance, k = CONTACT_KNOBS, spot = { p: [0, 0, 0], n: [0, 0, 0], kind: NONE }) {
   spot.kind = NONE;
   const first = out[0] * course[0] + out[1] * course[1] + out[2] * course[2] >= 0 ? PULL : PUSH;
@@ -53,8 +51,6 @@ export function armSpot(root, out, course, distance, k = CONTACT_KNOBS, spot = {
   return null;
 }
 
-/* Newton steps onto the nearest surface, at most `max` m in all; the last reading, taken where p ends, must lie within
-   tol of it (overlapping solids can leave p buried), and its normal is n. */
 function snapOn(p, distance, n, max, tol = CONTACT_KNOBS.surfTol) {
   let moved = 0;
   for (let it = 0; it <= 4; it++) {
@@ -69,11 +65,10 @@ function snapOn(p, distance, n, max, tol = CONTACT_KNOBS.surfTol) {
 
 const _q = [0, 0, 0], _hit = { t: 0, p: [0, 0, 0] };
 
-// Keep `qx * t / len` as written, not t times 1/len: hit.p below and the page hashes round it this way.
+// Keep qx * t / len (not t * (1 / len)) so rounding matches hit.p and page hashes.
 function lineAt(distance, root, qx, qy, qz, len, t) { return distance(root[0] + qx * t / len, root[1] + qy * t / len, root[2] + qz * t / len, _q); }
 
-/* Sphere-traced from root to spot p lifted along its normal n: false where the line dips over clearTol into a surface or
-   the lifted end, an arm's axis there, lies in one; where it first met one goes to hit (t, m from the root, and p). */
+/* False if ray dips > clearTol or lifted end lies in surface; writes first hit { t, p }. */
 export function clearLine(root, p, n, distance, k = CONTACT_KNOBS, hit = _hit) {
   const qx = p[0] + n[0] * k.lift - root[0], qy = p[1] + n[1] * k.lift - root[1], qz = p[2] + n[2] * k.lift - root[2];
   const len = Math.hypot(qx, qy, qz);
@@ -83,7 +78,7 @@ export function clearLine(root, p, n, distance, k = CONTACT_KNOBS, hit = _hit) {
   for (let it = 0; it < 64; it++) {
     const d = lineAt(distance, root, qx, qy, qz, len, t);
     if (!(d >= (t >= len ? 0 : -k.clearTol))) {
-      // Bisected from the last sample fully outside, so a dip within clearTol before it can't put the hit inside.
+      // Bisect from last outside sample so prior dips don't pull hit inside.
       let a = out, b = t;
       for (let j = 0; j < 12 && b > 0; j++) { const m = (a + b) / 2; if (lineAt(distance, root, qx, qy, qz, len, m) >= 0) a = m; else b = m; }
       hit.t = a;
@@ -97,7 +92,6 @@ export function clearLine(root, p, n, distance, k = CONTACT_KNOBS, hit = _hit) {
   return true;
 }
 
-/* Every arm's spot along her course, kept between ticks: kind, point, outward normal, and how long it has stood (s). */
 export class ContactReading {
   constructor(n, knobs = {}) {
     this.n = n;
@@ -107,7 +101,7 @@ export class ContactReading {
     this.normal = new Float64Array(n * 3);
     this.age = new Float64Array(n);
     this.course = [0, 0, 0];
-    this.has = false;   // a course this tick
+    this.has = false;
     this.pull = 0; this.push = 0; this.wall = 0; this.share = 0;
     this._s = { p: [0, 0, 0], n: [0, 0, 0], kind: NONE };
     this._r = [0, 0, 0]; this._b = [0, 0, 0];
@@ -118,7 +112,7 @@ export class ContactReading {
     this.has = false; this.pull = 0; this.push = 0; this.wall = 0; this.share = 0;
   }
 
-  /* One tick along unit `course` (null: none). root(a, p, b) writes arm a's root to p and its outward bearing to b. */
+  /* course must be unit or null; root(a, p, b) writes root pos p and bearing b. */
   read(dt, root, course, distance) {
     if (!course || !distance) return this.clear();
     const k = this.knobs, K = this.kind, S = this.spot, N = this.normal, s = this._s, r = this._r, b = this._b;
@@ -141,7 +135,7 @@ export class ContactReading {
   }
 }
 
-/* The planted arms' push along unit `course` per unit mass (m/s²): the sum of forces[a·3..] (N) over the arms `on` marks. */
+/* m/s² along unit course from forces (N). */
 export function strokeWork(forces, on, course, mass) {
   let f = 0;
   for (let a = 0; a < on.length; a++) if (on[a]) f += forces[a * 3] * course[0] + forces[a * 3 + 1] * course[1] + forces[a * 3 + 2] * course[2];
@@ -149,45 +143,41 @@ export function strokeWork(forces, on, course, mass) {
   return Number.isFinite(w) ? w : 0;
 }
 
-/* The share of her weight the swim's lift still bears: none once the holds bear `safety` × her in-water weight (N). */
+/* 0–1 swim lift share remaining; holdN and weightN in N. */
 export function liftShare(holdN, weightN, safety) {
   const s = holdN / Math.max(1e-6, safety * weightN);
   return Number.isFinite(s) ? Math.min(1, Math.max(0, 1 - s)) : 1;
 }
 
-/* The mantle's share of the work along her course, from the squeezes' and the arms' smoothed pushes (m/s²); all of it with neither. */
+/* 0–1 mantle share of push (m/s²); 1 when both are 0. */
 export function mantlePaid(squeeze, arms) {
   const s = Math.max(0, squeeze), a = Math.max(0, arms);
   return s + a > 1e-9 ? s / (s + a) : 1;
 }
 
-/* A planted stroke's engagement, 0–1: rising over one peel from its plant (t s ago) and falling over the last peel before the
-   soonest release it can see coming, tLeft s away, so its push neither starts nor stops in one tick. */
+/* 0–1; ramps over peel (s) after plant and before release. */
 export function strokeEase(t, tLeft, peel) {
   if (!(peel > 0)) return 1;
   return Math.min(t > 0 ? Math.min(1, t / peel) : 0, tLeft > 0 ? Math.min(1, tLeft / peel) : 0);
 }
 
-/* The crawl's jet assist. Every number is design; assist and assistCalm are taste calls. */
 export const ASSIST_KNOBS = {
-  assist: 0,              // ?assist=1: 0 off, 1 gaps and stalls, 2 also climbs whose pulls run slow
-  assistCalm: 1,          // in a calm spell: 0 none, 1 never mantle-first, never past the calm swim speed
-  assistSlow: 0.6,        // a climb runs slow under this share of the pace
-  assistMantle: 0.5,      // cos with her mantle axis past which a calm push is mantle-first
-  assistWait: 0.3,        // s a shortfall must stand before a spell of squeezes starts
-  assistHaul: true,       // on a steep travel, a squeeze only while a pull hauls her; false, never on one
-  assistAhead: CLIMB_KNOBS.reachAhead,   // m ahead along her crawl a surface must lie within snap of, or it is a gap
+  assist: 0,              // 0 off, 1 gaps/stalls, 2 + slow climbs
+  assistCalm: 1,          // in calm spell: 0 off, 1 no mantle-first, cap at calm swim speed
+  assistSlow: 0.6,
+  assistMantle: 0.5,      // min cos with mantle axis treated as mantle-first
+  assistWait: 0.3,        // s
+  assistHaul: true,
+  assistAhead: CLIMB_KNOBS.reachAhead,   // m
 };
 
-/* Whether nothing lies within snap (m) of the point `ahead` m from c along unit dir: a drop or open water where her arms would
-   reach next. distance(x, y, z, n) is the world's; n is scratch. */
+/* True when no surface lies within snap (m) at c + dir × ahead (m). */
 export function gapAhead(c, dir, distance, ahead, snap, n = [0, 0, 0]) {
   const s = distance(c[0] + dir[0] * ahead, c[1] + dir[1] * ahead, c[2] + dir[2] * ahead, n);
   return Number.isFinite(s) ? s > snap : true;
 }
 
-/* The shortfall (m/s) under pace vWant a crawl's squeeze may cover at her speed `along` on the travel, else 0: stalled (phase 1 or
-   more), with no spot ahead (gapAhead), or, with assist 2, on a steep travel under assistSlow of the pace. */
+/* m/s shortfall covered by assist squeeze, or 0. */
 export function assistNeed(along, vWant, phase, gapAhead, steep, k = ASSIST_KNOBS) {
   if (!(k.assist > 0) || !(vWant > 0)) return 0;
   const v = Number.isFinite(along) ? along : 0, short = vWant - Math.max(0, v);

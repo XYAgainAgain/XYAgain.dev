@@ -3,10 +3,6 @@ import { denCenter } from './brain-host-core.js';
 import { extent } from '../locomotion/loco-carry-core.js';
 import { TANK } from '../../config.js';
 
-/* Each function runs with the BrainAct as this. */
-
-// Rest and shelter: in her den, the host's curl and the den's dig take over.
-
 export function _rest(job, dt) {
   const k = this.knobs, H = this.host;
   if (job.phase === 'go' || job.phase === 'bed') {
@@ -17,7 +13,7 @@ export function _rest(job, dt) {
     return;
   }
   if (!job.snug && this.den?.state === 'snug') { job.snug = true; this.stats.rests++; this._note(job, 'snug', null); }
-  // In her den but over rock, where no bowl can be dug: once to the nearest open sand in it, then she gives up.
+  // Fall back once to nearest open sand if den has no diggable bowl.
   const D = this.den;
   if (D && !job.snug && D.state !== 'settle' && D.state !== 'snug' && this._in(job) > k.settleWait) {
     job.spot = job.bed ? null : this._bedSpot();
@@ -30,7 +26,6 @@ export function _rest(job, dt) {
   if (job.kind === 'shelter' && this._in(job) >= k.shelterFor) this._report(job, { done: 'success' }, 'sheltered');
 }
 
-/* The open floor nearest her den's center, within its reach, or null. */
 export function _bedSpot() {
   const c = this._denPoint(), r = this.host.knobs.denReach;
   for (let i = 1; i <= 4; i++) {
@@ -46,8 +41,6 @@ export function _denPoint() {
   const H = this.host, c = denCenter(H.site, this.den?.dens, H.knobs.denReach);
   return [c[0], 0, c[1]];
 }
-
-// Patrol
 
 export function _patrol(job) {
   const k = this.knobs;
@@ -77,8 +70,6 @@ export function _patrol(job) {
   }
 }
 
-// Zoomies: legs to far spots she hasn't stood in lately, each a swim or a hop; the brain ends the spell.
-
 export function _zoom(job) {
   const k = this.knobs;
   switch (job.phase) {
@@ -92,7 +83,7 @@ export function _zoom(job) {
     case 'leg': {
       const s = this._travel(job, job.spot);
       if (s === 'going' || s === 'wait') return;
-      // Out of breath she lands where she is and waits for it, not a miss.
+      // A breath stop waits for recovery without counting as a missed leg.
       if (s === 'unreachable' && /breath|winded|heart/.test(this.loco.goLast?.reason ?? '') && this.jet) {
         this.stats.zoomBreaths++;
         const D = this.jet.debt;
@@ -117,8 +108,6 @@ export function _zoomMiss(job, why) {
   if (++job.misses < this.knobs.zoomMisses) { job.retryAt = this.time + this.knobs.retryWait; return this._phase(job, 'pick'); }
   return this._report(job, { done: job.leg ? 'success' : 'failed' }, why);
 }
-
-// Aimless
 
 export function _aimless(job, dt) {
   const k = this.knobs;
@@ -173,7 +162,6 @@ export function _aimless(job, dt) {
   }
 }
 
-/* Self-play: one free arm's tip goes to its neighbor's middle; only the time they touch counts as thumb-wrestling. */
 export function _thumb(job, dt) {
   const A = this.arms;
   if (!job.sent) {
@@ -206,7 +194,6 @@ export function _mid(b, out) {
   return out;
 }
 
-/* Whether a toy lies within r of point p, flat, past its own half-size. */
 export function _nearToy(p, r) {
   for (const id of this.host.toyAt.keys()) {
     const e = this._entryOf(id), q = e && this._pointOf(e, this._tq ??= [0, 0, 0]);

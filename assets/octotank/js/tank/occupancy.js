@@ -4,11 +4,9 @@ import { TANK } from '../config.js';
 import { section } from '../diag/panel.js';
 import { OCCUPANCY_KNOBS, CONTACT_SHAPE, ROOF_MARGIN, occupancySize, bakeRoofs } from './occupancy-core.js';
 
-// A dedicated render layer, so the capture draws only her and the toys.
 export const OCCUPANCY_LAYER = 5;
 
-/* Contact shadows: her and the toys drawn from below into a small map of their lowest surface over the floor (R coverage,
-   G height × coverage, so filtering at an edge still averages heights), read back by receivers as contactAt(world). */
+// R = coverage, G = height × coverage so linear filtering averages heights.
 export class Occupancy {
   constructor(renderer, scene, knobs = {}, { rock = null } = {}) {
     Object.assign(this, { renderer, scene });
@@ -24,11 +22,11 @@ export class Occupancy {
     camera.layers.set(OCCUPANCY_LAYER);
     camera.coordinateSystem = renderer.coordinateSystem;
     camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-    // Texture space from world space the way wall-optics.js maps its pane, which samples right on both backends.
+    // World → texture matrix matching wall-optics.js for WebGPU/WebGL2 parity.
     this.matrix = uniform(new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, -0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
       .multiply(camera.projectionMatrix).multiply(camera.matrixWorldInverse));
 
-    // Her mantle is double-sided, so the override is too; nearest from below wins the depth test.
+    // DoubleSide matches her mantle; nearest from below wins depth.
     this.material = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide, fog: false });
     this.material.colorNode = vec3(1, positionWorld.y, 0);
 
@@ -43,7 +41,6 @@ export class Occupancy {
       return select(gap.greaterThanEqual(0), above.mul(above), smoothstep(u.sunkLo, u.sunkHi, gap));
     };
     const coordOf = (world) => this.matrix.mul(vec4(world.xyz, 1)).xy;
-    // The rock field's columns, nearest-filtered: RGBA the lowest four overhang undersides, ROOF_NONE when unused.
     if (rock) {
       const baked = bakeRoofs(rock), half = THREE.DataUtils.toHalfFloat, data = Uint16Array.from(baked.roofs, (v) => half(v));
       this.roofTexture = new THREE.DataTexture(data, baked.nx, baked.nz, THREE.RGBAFormat, THREE.HalfFloatType);
@@ -52,8 +49,6 @@ export class Occupancy {
       const scale = vec2(1 / (baked.h * baked.nx), 1 / (baked.h * baked.nz)), offset = vec2((0.5 - baked.x0 / baked.h) / baked.nx, (0.5 - baked.z0 / baked.h) / baked.nz);
       this.roofAt = (xz) => texture(this.roofTexture).sample(xz.mul(scale).add(offset)).level(float(0));
     }
-    // Each tap's coverage times its falloff; G / R is guarded, since an uncovered texel has R = 0. An overhang in the
-    // tap's column between the receiver and the tap's caster zeroes the tap.
     const occlusion = (xz, y, s = tap(coordOf(vec3(xz.x, y, xz.y)))) => {
       const height = s.g.div(s.r.max(1e-4)), shade = s.r.clamp(0, 1).mul(falloff(height.sub(y)));
       if (!this.roofAt) return shade;
@@ -61,10 +56,9 @@ export class Occupancy {
       return select(u.roofs.greaterThan(0.5).and(under(roof.x).or(under(roof.y)).or(under(roof.z)).or(under(roof.w))), float(0), shade);
     };
 
-    /* 1 where nothing of hers is near above, toward 1 − strength in full contact. */
     this.contactAt = Fn(([world]) => {
       const result = float(1).toVar();
-      // A uniform branch, so switched off the receivers skip every tap instead of zeroing them.
+      // Uniform branch skips texture taps when disabled.
       If(u.on.greaterThan(0.5), () => {
         const xz = world.xz.toVar(), y = world.y.toVar(), center = tap(coordOf(world)).toVar();
         const cover = center.r.clamp(0, 1);
@@ -79,15 +73,14 @@ export class Occupancy {
       });
       return result;
     });
-    /* Plain vertical coverage, 0–1, for a receiver that wants her footprint without the gap. */
+    // 0–1 vertical coverage without height falloff.
     this.coverAt = Fn(([world]) => tap(coordOf(world)).r.clamp(0, 1).mul(u.on));
-    /* The share of a contact factor that reaches the direct light too (contactDirect). */
     this.directOf = (contact) => mix(float(1), contact, u.direct);
     this.sync();
     this.installControls();
   }
 
-  /* Puts a mesh in the capture and keeps its own materials from receiving: a caster could only ever shadow itself. */
+  // Adds mesh to capture layer and sets noContact so casters don't self-shadow.
   registerCaster(mesh) {
     if (!mesh) return mesh;
     mesh.layers.enable(OCCUPANCY_LAYER);
@@ -113,16 +106,15 @@ export class Occupancy {
     if (this.target.width !== size.width || this.target.height !== size.height) { this.target.setSize(size.width, size.height); this.last = -Infinity; }
   }
 
-  /* Draws the map; call once per drawn frame before any capture that renders the receivers. `moved` false (nothing of
-     hers or the toys' changed since the last capture) keeps the map that is already there. */
+  // Call once per drawn frame before receiver renders; `moved=false` reuses the map.
   capture(time, moved = true) {
     this.sync();
     const k = this.knobs;
     if (!k.enabled) return false;
-    // A move the rate limit holds back stays owed, so the map can't freeze on a pose she has since left.
+    // Latch moved across rate-limited frames so poses don't freeze.
     this.pending ||= moved;
     if (!this.pending && Number.isFinite(this.last)) return false;
-    // Held only while the wall clock is inside the period too: sim time freezes while paused, and a paused edit has to land.
+    // Check wall clock too so paused edits land.
     const wall = performance.now() / 1000, period = 1 / k.hz;
     if (k.hz > 0 && Number.isFinite(this.last) && time >= this.last && time - this.last + 1e-8 < period && wall - this.wall < period) return false;
     const r = this.renderer, scene = this.scene, s = this.saved;
@@ -156,7 +148,7 @@ export class Occupancy {
       ].map(([name, key, values, format]) => ({ type: 'range', name, values, get: () => k[key], label: () => `${name}: ${format(k[key])}`, set: set(key) })),
       ...(this.roofAt ? [{ name: 'Contact under rock', label: () => `Contact under rock: ${k.rockRoofs ? 'blocked' : 'reaches through'}`, run: () => { k.rockRoofs = !k.rockRoofs; this.sync(); } }] : []),
     ];
-    for (const action of this.actions) section('Contact').add(action);
+    for (const action of this.actions) section('shadows').add(action);
   }
 
   dispose() {

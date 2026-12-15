@@ -1,12 +1,10 @@
-/* Moves p out along the nearest surface's normal until it lies r clear of every solid in `sdf` (distance(x, y, z, n)).
-   False leaves p as it came: a bad point or radius, no normal, or a corner PASSES can't clear. n is scratch. */
-const PASSES = 4, EPS = 1e-6;   // m, so a push landing exactly on r reads as clear
-const STEP = 0.002, WALK = 64;  // m and steps: the walk back out of a solid toward `from`
+/* Pushes p r clear of sdf (n is scratch); returns false without mutating p on failure. */
+const PASSES = 4, EPS = 1e-6;   // m tolerance for pushes that land at r
+const STEP = 0.002, WALK = 64;  // m, steps
 
 const fin = (v) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
 
-/* `from` (the reach's origin, or null): a point inside a solid whose nearest face looks away from it leaves the way the
-   reach came in, so a thin wall is never crossed. */
+/* An interior point exits toward `from` if the nearest face points away from it, preserving the entry side of thin walls. */
 export function clearOf(sdf, p, r, n, from = null) {
   if (!fin(p) || !(r > 0) || !Number.isFinite(r)) return false;
   const x0 = p[0], y0 = p[1], z0 = p[2];

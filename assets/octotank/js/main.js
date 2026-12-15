@@ -1,4 +1,4 @@
-// The bare side-effect imports below fix module load order; don't prune them as unused.
+// Side-effect imports fix module load order; don't prune.
 import * as THREE from 'three/webgpu';
 import { FIXED_DT } from './config.js';
 import { seedFromUrl } from '../../pond/js/rng.js';
@@ -37,12 +37,14 @@ import { tankFrame } from './tank/frame.js';
 import { Snails } from './yummies/snails.js';
 import { bodyOptions, mantleOptions } from './amira/body/body-options.js';
 import { physicsOptions, armOptions } from './amira/arms/arm-options.js';
-import { namePerches } from './amira/locomotion/swim-options.js';
 import { playFixControl } from './amira/brain/brain-options.js';
 import { wantSnails } from './tank/world-options.js';
 import { joltDebug, wantWebGL, legacyPaneOn, sandLook, sandTexture, snailMove, waterView, legibleEyes, showStatus } from './diag/view-options.js';
-import { buildAmira, buildBrain, applySwitches } from './amira/build.js';
-import { makePreTick, feedCurrents } from './tank/simulation.js';
+import { buildAmira, startBrain } from './amira/build.js';
+// Namespace imports let pages without switch tables link.
+import * as amiraBuild from './amira/build.js';
+import * as benchBuild from './diag/bench-build.js';
+import { makePreTick, buildCurrents, createCommands } from './tank/simulation.js';
 
 /* Amira's tank: Jolt from the import map, her soft body and arms (amira/), the rockwork, the toys, and the panel.
    Flags: ?world=divider (the slotted test wall and two boulders; the bench always has it)  ?rock=single (the rockwork as one mesh body)  ?verts=150|300|500  ?drive=force|pin|free  ?seed=  ?gl=1  ?joltdebug=1  ?gap=  ?toys=  ?iters=  ?pa=
@@ -50,7 +52,7 @@ import { makePreTick, feedCurrents } from './tank/simulation.js';
    ?bench=arm (her set aside, one arm on a mount: diag/bench.js)  ?rod=0 (the bench arm authored, no rod)  ?twin=1 (the bench's twin check; with ?toys=0)
    ?rods=none (her authored arms; all eight are rods by default)  ?rods=3,4 (only those arms rods)  ?rodmode=shadow (the rods run beside her
    authored arms, touching nothing)  ?couple=0 (each rod steps alone on a root dragged to her, nothing fed back; by default
-   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)  ?brain=0 (no brain: the stand-in picks her looks, her den digs whenever her arms rest, and nothing sets her breath)  ?act=0 (her brain thinks and looks, but wander picks her trips and nothing turns her goals into work)  ?keep=0 (no favorites or collecting: handling teaches opinions by the older outcome rules, and she never carries a favorite home)  ?legible=0 (no play beats or frustration, no careful or eye-held inspections, no snack, grumpy, or pupil marks, no resting breath, no fresh-page fun, the snail retry on its old minute, no zoomies or feeling wrap, and her brain on the wall clock)  ?zoom=0 (no zoomies, and swims cost her no energy)  ?feel=0 (inspect and play lift on a fingertip grip, with no feeling wrap)
+   her rods and body share one solve)  ?loads=0 (her rods without their loads: no toy pushes, grip loads, or seals; loads on with the shared solve off stay in the rods)  ?den=0 (no settling in)  ?brain=0 (no brain: the stand-in picks her looks, her den digs whenever her arms rest, and nothing sets her breath)  ?act=0 (her brain thinks and looks, but wander picks her trips and nothing turns her goals into work)  ?keep=0 (no favorites or collecting: handling teaches opinions by the older outcome rules, and she never carries a favorite home)  ?legible=0 (no play beats or frustration, no careful or eye-held inspections, no snack, grumpy, or pupil marks, no resting breath, no fresh-page fun, the snail retry on its old minute, and no zoomies or feeling wrap)  ?zoom=0 (no zoomies, and swims cost her no energy)  ?feel=0 (inspect and play lift on a fingertip grip, with no feeling wrap)
    ?playfix=0 (a touch leaves where she remembers a thing alone, an arm that failed blocked is sent again on the same goal, and reach points may lie inside sand, rock, or glass)
    ?grabby=0 (seals as they were: no beat, no stretch and pop; the bench keeps them as they were unless ?grabby=1)  ?peel=0 (seals let go in one tick, not over a peel)  ?latch=0 (no wide berth after two stings)  ?firm=0 (stations' feet flicker like exploring ones)
    ?recruit=0 (no recruiter: each idle arm starts its strokes on its own hazard, every arm explores as it would at rest)
@@ -126,12 +128,6 @@ async function createRenderer(forceWebGL) {
 
 const say = (msg) => { if (status) status.textContent = msg; };
 
-const PAGE_SWITCHES = ['keeptask', 'blocked', 'glide', 'grabby', 'grace', 'peel', 'sealbirth', 'latch', 'firm', 'recruit', 'shiver', 'handramp', 'leaveramp',
-  'twitch', 'slide', 'stance', 'gripbrace', 'restride', 'restbrace', 'stanceyield', 'rest', 'restleave', 'travel', 'hop', 'tunnel', 'rightfix',
-  'swim', namePerches, showStatus, 'fastroute', 'pulse', 'swimarms', 'armpump', 'pulselift', 'holdstation', 'hover', 'armvary', 'pumpcurl', 'proxvary',
-  'swimease', 'smallfix', 'land', 'tightpace', 'gesture', 'restcalm', 'restdrape', 'hybrid', 'swimtouch', 'assist', 'onetrip', 'pushoff', 'pushden',
-  'perch', 'perchleave', 'wrapfix', 'perchfoot', 'perchclose', 'gatherride', 'climbspan', 'climbhold', 'climbrelease', 'calm'];
-
 async function boot() {
   const seed = seedFromUrl();
   const { level, drive } = bodyOptions(params);
@@ -159,8 +155,6 @@ async function boot() {
   const legacyPane = legacyPaneOn(params);
   if (sand) sandLook(sand, params, legacyPane);
   const armKnobs = armOptions(params);
-  // The bench sets her aside: a mount holds one arm (a rod unless ?rod=0), and nothing of her body, posture, attention,
-  // or locomotion is built.
   let mantle, arms, pose = null, attention = null, loco = null, carry = null, jet = null, bench = null, den = null;
   if (benchOn) {
     ({ mantle, arms, bench } = buildBench({ params, phys, armKnobs, seed, toys, rocks, twin }));
@@ -168,12 +162,8 @@ async function boot() {
     ({ mantle, arms, pose, attention, loco, carry, jet, den } = buildAmira({ phys, W, params, seed, level, drive, mantleKnobs, armKnobs }));
   }
   const switched = { mantle, arms, loco, carry, W, say };
-  applySwitches(switched, params, PAGE_SWITCHES);
-  // Her brain leads her looks, her den, and her breath, on sim time from the wall clock at load; ?brain=0 turns it off.
-  const brain = !bench ? buildBrain({ arms, attention, pose, mantle, loco, den, jet, W }, { seed, params, real: true }) : null;
-  switched.brain = brain;
-  applySwitches(switched, params, ['go', 'playfix']);
-  if (brain) section('brain').add(playFixControl(switched));
+  const brain = startBrain(switched, { attention, pose, den, jet }, { seed, params, epoch: Date.now(), bench, view: [showStatus] });
+  if (brain) section('brain-controls').add(playFixControl(switched));
   const snailsOn = !bench && wantSnails(params);
 
   const { scene, camera, lights, occupancy } = createScene({ renderer, params, legacyPane, W });
@@ -185,8 +175,10 @@ async function boot() {
   water.onTint = (on) => { for (const r of rigidMeshes) if (r.tint) r.mesh.material = on ? r.tint : mats.toy; materialsSwapped?.(); };
   water.setTint(water.knobs.tint);
   const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed, move: snailMove(params) }) : null;
-  const ctx = { phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
+  const ctx = { seed, phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
   ctx.brain = brain;
+  ctx.commands = createCommands(ctx, seed);
+  ctx.flow = buildCurrents(ctx, seed);
   if (brain && snails) brain.attachSnails(snails);
   const tank = debugTank({ ctx, scene, camera, renderer, bodyParts });
   legibleEyes(bodyParts, params);
@@ -201,29 +193,35 @@ async function boot() {
     tank.sand = sand; tank.knobs.sand = sand.knobs;
     registerWeight(sand.contacts, sand.field, mantle, arms);
   }
-  addEventListener('resize', () => {
+  function resize() {
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.setSize(innerWidth, innerHeight);
     cameraRig.fit();
-  });
+  }
+  addEventListener('resize', resize);
+  resize();
   window.tank = tank;
   const waterVisuals = new WaterVisuals({ renderer, scene, camera, ctx, jet, seed, enabled: waterView(params), occupancy });
   tank.waterVisuals = waterVisuals;
   materialsSwapped = () => waterVisuals.surface.markDirty();
-  feedCurrents({ arms, currents: waterVisuals.currents, phys, water });
   tank.knobs.waterVisuals = waterVisuals.knobs;
   const glass = tank.glass = new TankGlass(scene);
   tank.knobs.glass = glass.knobs;
   const wallOptics = tank.wallOptics = new WallOptics(renderer, scene, camera, glass, waterVisuals);
   tank.knobs.wallOptics = wallOptics.knobs; cameraRig.optics = wallOptics;
-  const diag = createPanel({ el: document.getElementById('panel'), readout: hud, controls: document.getElementById('controls'), ctx, tank, toys, seed, say });
+  const diag = createPanel({
+    el: document.getElementById('panel'), readout: hud, controls: document.getElementById('controls'), ctx, tank, toys, seed, say,
+    params, switched, switchInfo: amiraBuild.SWITCH_INFO ?? {}, benchSwitchInfo: benchBuild.BENCH_SWITCH_INFO ?? {},
+  });
+  // Not tank.panel: ctx.panel is the divider wall.
+  tank.devPanel = { show: diag.show, keys: diag.keys };
 
   const { syncRigid, captureRigid, drawBetween } = rigidDraw({ rigidMeshes, interp, mantle, rootMarkers, m4, rootPrev, rootCur, bodyParts, tank });
 
-  const preTick = makePreTick({ bench, brain, attention, pose, loco, den, mantle, snails, arms, phys, sand, ctx });
-  const loop = tankFrame({ params, tank, phys, preTick, diag, arms, mantle, mantleDrawn, mantleGeo, rootPrev, rootCur, bodyParts, attention, armView, tmp3, m4, rootMarkers, interp, captureRigid, drawBetween, syncRigid, sand, cameraRig, waterVisuals, glass, occupancy, wallOptics });
+  const preTick = makePreTick({ bodyParts, bench, brain, attention, pose, loco, den, mantle, snails, arms, phys, sand, ctx });
+  const loop = tankFrame({ params, tank, phys, preTick, diag, arms, mantle, mantleDrawn, mantleGeo, rootPrev, rootCur, bodyParts, armView, tmp3, m4, rootMarkers, interp, captureRigid, drawBetween, syncRigid, sand, cameraRig, waterVisuals, glass, occupancy, wallOptics });
   const { frame } = loop;
-  bindClicks({ renderer, camera, rigidMeshes, sand, bench, mantleMesh, loco, wallOptics, say });
+  bindClicks({ commands: ctx.commands, renderer, camera, rigidMeshes, sand, bench, mantleMesh, loco, wallOptics, say });
 
   say('');
   renderer.setAnimationLoop(frame);

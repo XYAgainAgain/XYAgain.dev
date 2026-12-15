@@ -1,6 +1,6 @@
 import { fabrik, lateProfile, len3, minJerk, normalize3 } from './arm-chain-core.js';
 
-/* The exported functions run with the Arm as `this`; arm-core.js forwards its methods here. */
+/* Exports run with the Arm as this. */
 
 function smoothstep(a, b, x) {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -13,7 +13,7 @@ function slerp3(a, b, t, out) {
   if (th < 1e-6) { out[0] = b[0]; out[1] = b[1]; out[2] = b[2]; return out; }
   let s = Math.sin(th);
   if (s < 1e-6) {
-    // Opposite: turn through any perpendicular.
+    // Opposite directions have no unique turn axis.
     const px = Math.abs(a[1]) < 0.9 ? -a[2] : 0, py = Math.abs(a[1]) < 0.9 ? 0 : a[2], pz = Math.abs(a[1]) < 0.9 ? a[0] : -a[1];
     const pl = len3(px, py, pz) || 1, ct = Math.cos(th * t), st = Math.sin(th * t);
     out[0] = a[0] * ct + px / pl * st; out[1] = a[1] * ct + py / pl * st; out[2] = a[2] * ct + pz / pl * st;
@@ -29,7 +29,7 @@ function unitBetween(X, i, j, out) {
   return normalize3(out);
 }
 
-/* Bends that turn the base from the root's outward direction toward world direction w, added into out. */
+/* Adds bends to out for a world-space direction. */
 export function _aim(wx, wy, wz, weight, out) {
   const k = this.knobs, F = this.frame, S = this.n - 1;
   const c = Math.max(-1, Math.min(1, wx * F.d[0] + wy * F.d[1] + wz * F.d[2]));
@@ -49,8 +49,6 @@ export function _aim(wx, wy, wz, weight, out) {
   }
 }
 
-/* Where along the arm the target lands and how much the base lengthens to put it there: the contact point stays in
-   the middle third with the preferred stretch, slides off it only when lengthening can't make up the distance. */
 export function _solveContact(g, D) {
   const k = this.knobs, Lr = this._length, S = this.n - 1;
   const eAt = (c) => {
@@ -72,7 +70,6 @@ export function _solveContact(g, D) {
   let c = g.tip ? Lr : Math.max(k.contactMin, Math.min(k.contactMax, D / (Lr * Math.max(0.5, k.reachStretch)))) * Lr;
   let r = eAt(c);
   if (Math.abs(r.f) > 1e-4 && !g.tip) {
-    // Bisect along the arm: farther out when even full lengthening falls short, closer in when it overshoots.
     let lo = r.f < 0 ? c : 0.1 * Lr, hi = r.f < 0 ? Lr : c;
     for (let it = 0; it < 18; it++) {
       const m = (lo + hi) / 2, rm = eAt(m);
@@ -86,7 +83,6 @@ export function _solveContact(g, D) {
 
 export function _reachTargets(T, K, dt) {
   const k = this.knobs, F = this.frame, S = this.n - 1, g = this.goal, Lr = this._length;
-  // A rod arm's reach may aim off its target by how far its rod hangs off this chain (Arms._aimRod).
   const dir = this._t, tg = g.aim ?? g.target;
   dir[0] = tg[0] - F.p[0]; dir[1] = tg[1] - F.p[1]; dir[2] = tg[2] - F.p[2];
   const D = len3(dir[0], dir[1], dir[2]);
@@ -98,7 +94,7 @@ export function _reachTargets(T, K, dt) {
   this._solveContact(g, D);
   const cArc = g.cArc, e = g.e;
   this.contact = cArc / Lr;
-  // The bend sits where the live arc behind it has covered p of the distance, so its speed is the profile's.
+  // Use live arc length so the bend speed follows the reach profile.
   let beta = 0, want = D * p;
   for (let j = 0; j < S; j++) {
     const a = this.arc0[j], l = this.len0[j], mid = a + l / 2;
@@ -114,30 +110,26 @@ export function _reachTargets(T, K, dt) {
   }
   const width = Math.max(0.02, k.reachWidth) * Lr;
   const amp = g.amplitude * (1 - smoothstep(0.85, 1, u));
-  // The base stiffens over the reach's opening, so a retarget accelerates the arm instead of snapping it.
+  // Ramp stiffness so a retarget can accelerate without snapping.
   const ramp = hold ? 1 : smoothstep(0, k.stiffenTime / g.duration, u);
   const aim = this.gripB;
   aim.fill(0);
   if (D > 1e-6) this._aim(dir[0], dir[1], dir[2], 1, aim);
   for (let j = 0; j < S; j++) {
-    // m is 1 behind the bend (straight, aimed, stiff) and 0 past it, where the arm trails and straightens.
     const a = this.arc0[j];
     const m = j === 0 ? 1 : Math.max(0, Math.min(1, (beta - a) / width + 0.5));
     T[j * 2] = m * aim[j * 2]; T[j * 2 + 1] = m * aim[j * 2 + 1];
-    // In muscle mode the bend is a contraction centered on the segments around β, so the girth sets its size; the
-    // root turn, which no arm muscle makes, keeps the authored bend.
+    // Keep the authored root turn because the muscle map does not drive it.
     if (k.muscle) { const z = (a + this.len0[j] / 2 - beta) / width; this.actBump[j] = k.reachAct * amp / Math.max(1e-6, k.reachAmplitude) * Math.exp(-z * z); }
     if (!k.muscle || j === 0) { const z = (a - beta) / width, bump = amp * Math.exp(-z * z); T[j * 2] += F.cu * bump; T[j * 2 + 1] += F.cv * bump; }
     K[j] = k.stiffDrag + (k.stiffBehind - k.stiffDrag) * m * ramp;
     const mn = Math.max(0, Math.min(1, (beta - this.arc0[j + 1]) / width + 0.5));
     this.dragGoal[j] = 1 - mn;
   }
-  // FABRIK places the contact point: the point nearest the contact arc, the tip for a tip grip.
   let ci = this.n - 1;
   if (!g.tip) { ci = 2; for (let i = 2; i < this.n; i++) if (Math.abs(this.arc0[i] - cArc) < Math.abs(this.arc0[ci] - cArc)) ci = i; }
   this.gripAt = ci;
-  // Past the contact point the trailing arm bends off a crowded side (never toward its suckers), in each joint's own frame
-  // as last posed; no joint there poses the grip point or moves the bend. A pinned contact is locomotion's foot, left alone.
+  // Only steer joints past the grip. Leave pinned locomotion feet alone.
   if (k.crowd && this.crowd.reach && !g.tip && !g.cFix && this.started) {
     const q = this.crowd.push, Dp = this.D, Sp = this.SKp, c0 = this.arc0[ci];
     for (let j = ci + 1; j < S; j++) {
@@ -153,12 +145,9 @@ export function _reachTargets(T, K, dt) {
   return smoothstep(k.gripFrom, 1, u);
 }
 
-/* Turn the sucker side where the arm meets a thing toward its center f: the signed roll still missing at contact point
-   ci, spread over the twist of the segments before it. */
 export function _aimSuckers(f, ci, dt) {
   const k = this.knobs, S = this.n - 1, X = this.X, D = this.D, SK = this.SK, Ta = this.twistAim;
   const sc = Math.max(1, Math.min(S - 1, ci - 1)), o = sc * 3;
-  // The arm as it lies: the solved segment and the sucker side carried onto it.
   let dx = X[o + 3] - X[o], dy = X[o + 4] - X[o + 1], dz = X[o + 5] - X[o + 2];
   const dl = len3(dx, dy, dz);
   if (!(dl > 1e-9)) return;
@@ -170,11 +159,10 @@ export function _aimSuckers(f, ci, dt) {
   const sd = sx * dx + sy * dy + sz * dz;
   sx -= sd * dx; sy -= sd * dy; sz -= sd * dz;
   if (!(len3(fx, fy, fz) > 1e-6 && len3(sx, sy, sz) > 1e-6) || !Number.isFinite(fx + sx)) return;
-  // A positive twist turns every later segment's sucker side right-handed about the arm.
+  // Positive twist rotates downstream sucker sides right-handed about the arm.
   const cx = sy * fz - sz * fy, cy = sz * fx - sx * fz, cz = sx * fy - sy * fx;
   const phi = Math.atan2(cx * dx + cy * dy + cz * dz, sx * fx + sy * fy + sz * fz);
-  // Aiming may reach nearer the base than idle torsion does (Kennedy saw some proximal torsion, Bennice none), so
-  // the roll is spread on a ramp from aimFrom, each segment's share capped and the rest passed to those with room.
+  // Aiming may twist nearer the base than idle torsion; the evidence on proximal torsion differs (Kennedy et al. 2020, Bennice et al. 2025).
   const Wt = this._aw ??= new Float64Array(S), A = this._ab ??= new Float64Array(S), tw = this.twist, cap = k.aimTwistMax;
   let left = phi;
   A.fill(0, 0, sc);
@@ -194,14 +182,12 @@ export function _aimSuckers(f, ci, dt) {
       left += want - room; A[j] = room;
     }
   }
-  // Aimed at the twist the arm has now plus what is missing, never at its own last aim, so the spring's lag can't wind it up.
+  // Add the correction to live twist so spring lag cannot accumulate it.
   const f2 = Math.min(1, dt / Math.max(1e-3, k.aimTau));
   for (let j = 0; j < sc; j++) Ta[j] += (tw[j] + A[j] - Ta[j]) * f2;
-  // Past the contact the twist has no say over it; a part aimed for an earlier contact lets its aim go.
   for (let j = sc; j < S; j++) Ta[j] -= Ta[j] * f2;
 }
 
-/* Point indices of the fetch's pseudo-joints and its grasp: the live arc from the base to the grasp in thirds. */
 export function fetchJoints(grasp) {
   const S = this.n - 1, out = this._fj ??= [0, 0, 0];
   let jg = 3;
@@ -220,8 +206,6 @@ export function fetchJoints(grasp) {
   return out;
 }
 
-/* Fetch: base to grasp stiffens into three about-equal links and swings the grasp to the mouth. The middle joint
-   does most of the turning, the base closes a little and opens again, the joint nearest the food turns late. */
 export function _fetchTargets(T, K) {
   const k = this.knobs, g = this.goal, S = this.n - 1, F = this.frame, X = this.X;
   const fj = this.fetchJoints(g.grasp), i1 = fj[0], i2 = fj[1], jg = fj[2];
@@ -231,11 +215,10 @@ export function _fetchTargets(T, K) {
   if (!g.d0) {
     if (!Number.isFinite(X[jg * 3 + 2])) this.poseFromBends(this.bend, X, null);
     g.d0 = [unitBetween(X, 0, i1, [0, 0, 0]), unitBetween(X, i1, i2, [0, 0, 0]), unitBetween(X, i2, jg, [0, 0, 0])];
-    // The suckers face into the fold, so the elbow bows to the arm's back; taken once, or the fold would chase itself.
+    // Capture the bow axis at fetch start so the fold cannot steer itself.
     g.bow = [-this.SK[i1 * 3], -this.SK[i1 * 3 + 1], -this.SK[i1 * 3 + 2]];
   }
   const [d10, d20, d30] = g.d0, M = g.aim ?? g.target, J = g.J;
-  // Where the links end: the base keeps its line, then a two-link solve from the first joint into the mouth.
   const Ex = F.p[0] + d10[0] * l1, Ey = F.p[1] + d10[1] * l1, Ez = F.p[2] + d10[2] * l1;
   let mx = M[0] - Ex, my = M[1] - Ey, mz = M[2] - Ez;
   const Dm = len3(mx, my, mz);
@@ -261,7 +244,6 @@ export function _fetchTargets(T, K) {
     normalize3(d3f, d2f[0], d2f[1], d2f[2]);
   } else { d2f[0] = d20[0]; d2f[1] = d20[1]; d2f[2] = d20[2]; d3f[0] = d30[0]; d3f[1] = d30[1]; d3f[2] = d30[2]; }
   const u = Math.min(1, g.t / g.duration);
-  // Base: closes toward the mouth and opens again. Middle: the whole way, on a bell-shaped speed. Distal: late.
   const d1 = this._c, toM = this._n;
   toM[0] = M[0] - F.p[0]; toM[1] = M[1] - F.p[1]; toM[2] = M[2] - F.p[2];
   normalize3(toM, d10[0], d10[1], d10[2]);
@@ -276,12 +258,11 @@ export function _fetchTargets(T, K) {
     G[j * 3 + 4] = G[j * 3 + 1] + d[1] * this.len[j];
     G[j * 3 + 5] = G[j * 3 + 2] + d[2] * this.len[j];
   }
-  // FABRIK rounds the two sharp corners within loosened cones and keeps the grasp where the links put it.
   const R = this.limRaise, cone = this._fcone ??= { cos: new Float64Array(this.n), sin: new Float64Array(this.n), rootLim: 0, root: F.d };
   R.fill(0);
   const th1 = Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2])));
   const th2 = Math.acos(Math.max(-1, Math.min(1, d2[0] * d3[0] + d2[1] * d3[1] + d2[2] * d3[2])));
-  // Each fold gets its own run of joints, never sharing one with the other fold.
+  // Keep the two fold ranges disjoint.
   const half = Math.max(0, Math.min(k.fetchSmear, Math.floor((i2 - i1 - 1) / 2)));
   for (let f = 0; f < 2; f++) {
     const pj = f ? i2 : i1, lo = Math.max(1, pj - half), hi = Math.min(jg - 1, pj + half);
@@ -289,7 +270,7 @@ export function _fetchTargets(T, K) {
     for (let j = lo; j <= hi; j++) R[j] = Math.max(R[j], need);
   }
   for (let j = 0; j < this.n; j++) { const l = Math.min(Math.PI, Math.max(this.limBase[j], R[j])); cone.cos[j] = Math.cos(l); cone.sin[j] = Math.sin(l); }
-  // It starts where the first fold does, so the proximal link keeps exactly the base's scheduled line.
+  // Start the solve at the first fold to preserve the base's scheduled line.
   const r0 = Math.max(1, i1 - half), sub = this._fsub ??= {};
   if (sub.r0 !== r0) {
     sub.r0 = r0; sub.G = G.subarray(r0 * 3); sub.len = this.len.subarray(r0);
@@ -299,7 +280,6 @@ export function _fetchTargets(T, K) {
   const gx = G[jg * 3], gy = G[jg * 3 + 1], gz = G[jg * 3 + 2];
   fabrik(sub.G, sub.len, jg - r0 + 1, gx, gy, gz, k.fabrikIters + 1, sub.cone);
   this.bendsFromPoints(G, T, jg);
-  // Past the grasp the arm goes slack: nothing but its own give eases it straight while it trails in the water.
   for (let j = 0; j < S; j++) {
     if (j < jg) { K[j] = k.stiffFetch; continue; }
     T[j * 2] = 0; T[j * 2 + 1] = 0;

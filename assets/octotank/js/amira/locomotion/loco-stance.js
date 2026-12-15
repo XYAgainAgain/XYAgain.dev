@@ -6,8 +6,7 @@ import { IDLE, PLANTED, RECOVER, STATION, COOL } from './loco-recruit.js';
 
 const ANCHOR = 1, FEEL = 2;
 
-/* Her stillness and the rest brace's parts, each tick restBrace is on: a brace starting makes the braceFeelers free arms nearest her
-   heading feelers and every other braceable arm an anchor until it ends. True while she is still enough for an anchor to hold. */
+/* Each tick restBrace is on: a starting brace makes the braceFeelers free arms nearest her heading feelers and every other braceable arm an anchor. True while she is still enough for an anchor to hold. */
 export function _braceRoles(on, dt) {
   const k = this.knobs, m = this.mantle, w = m.rigidState(this._braceRigid ??= newRigid()).w, f = 1 - Math.exp(-dt / Math.max(1e-3, k.braceTau));
   this._stillV += (Math.hypot(this.v[0], this.v[1], this.v[2]) - this._stillV) * f;
@@ -30,7 +29,7 @@ export function _braceRoles(on, dt) {
     for (let i = 0; i < Math.min(Math.round(k.braceFeelers), rank.length); i++) R[rank[i]] = FEEL;
   }
   this._braceT = this.time;
-  // Last tick's solve: an anchor joined two-way with its hold on bore her, so a stance after it has weight to take over.
+  // Last tick's solve: a two-way anchor with its hold on bore her, so a stance after it has weight to take over.
   for (let a = 0; a < this.n && !this._braceBore; a++) this._braceBore = R[a] === ANCHOR && !!A.joined?.[a] && !A.oneWay?.[a] && A.rods?.[a]?.braceW > 0;
   return this._stillV < k.braceSpeed && this._stillW < k.braceSpin;
 }
@@ -40,18 +39,17 @@ export function _canBrace() {
   return false;
 }
 
-/* Arm a's part in the rest brace this tick: its role while it is free of every program, else 0. An anchor holds its shape
-   once she is still and keeps holding it while it stays free; working, it lets go, and starts over when it is free again. */
+/* Arm a's role in the brace while free of every program, else 0. An anchor holds its shape once she is still, until it works. */
 export function _braceArm(a, role, still) {
   const A = this.arms, H = this.braceHeld, R = this.braceRole[a], grip = !!A.episodes?.[a]?.h;
-  // A grip alone makes the role BUSY, so an anchor holding something with no program sending it is still free here.
+  // A grip alone makes the role BUSY; an anchor with no program is still free.
   const part = !A.arms[a].goal && (grip ? R === ANCHOR && this.knobs.braceGrips : role === IDLE || role === COOL) ? R : 0;
   if (part !== ANCHOR) H[a] = 0;
   else if (still) H[a] = 1;
   return part;
 }
 
-/* The stance's points sink together by her bases' mean lift, never rise: what her arms bore passes to what is under her. */
+/* Sinks by the bases' mean lift, never rises: what her arms bore passes to what is under her. */
 export function _yieldStance(dt) {
   const P = this.stanceP;
   let e = 0;
@@ -67,8 +65,7 @@ export function _stanceGains() {
   this.mantle.stance = s;
 }
 
-/* Her heading as a couple on her whole body with a foot down: through one foot's spring the same push is a sideways shove
-   as well as a turn, and with almost no grip on the floor that shove is what slides her. */
+/* A couple on her whole body: one foot's spring would shove sideways as well as turn, sliding her on a low-grip floor. */
 export function _turnOnFeet(eYaw) {
   const m = this.mantle, n = m.shell.count, a = this._alpha ??= [0, 0, 0], R = this._feetAcc ??= new Float32Array(n * 3);
   a[1] = -feetTurn(eYaw, this.pose.yawRate, -m.rigidState().w[1], this.knobs);
@@ -76,17 +73,16 @@ export function _turnOnFeet(eYaw) {
   m.addAccel(R, { neutral: 'force' });
 }
 
-/* Whether a stroke that just let go still eases its spring off her: dropped at once, each let-go steps her body by the arm's whole cap.
-   Righting wants her free of every hold, and an arm another program or a grip has taken is no longer hers to pull with. */
+/* Dropped at once, each let-go steps her body by the arm's whole cap; righting wants her free of every hold, and an arm another program or a grip took is no longer hers to pull with. */
 export function _fading(a) {
   const k = this.knobs, g = this.arms.arms[a].goal;
   return this.role[a] === RECOVER && k.strokeFade > 0 && this.roleT[a] < k.strokeFade && this._fadeCap[a] > 0 && !this.flipped
     && (!g || g.loco === this) && !this.arms.episodes?.[a]?.h;
 }
 
-/* The righting takes her on a tick the gait pinned every base for the perch hold: kept holds get their springs back, the rest go free. */
+/* Righting takes her on a tick the gait pinned every base for the perch hold: kept holds get their springs back, the rest go free. */
 export function unpinPerch() {
-  // The gait's test for the hold, so with ?stance=0 nothing was pinned and nothing changes.
+  // The gait's test for the hold; with ?stance=0 nothing was pinned.
   if (!(this.perching && this.perchHold && this.knobs.stanceFrame && this.mantle.armFrame)) return;
   const m = this.mantle, k = this.knobs;
   this.perchHold = false;

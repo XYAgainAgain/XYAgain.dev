@@ -1,15 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { Fn, attribute, mix, uniform, renderGroup, positionLocal, normalLocal, positionGeometry, normalGeometry, mat4, vec4, instancedBufferAttribute } from 'three/tsl';
-import { slerpQuat, TELEPORT } from './render-interp-core.js';
+import { maxShift, slerpQuat, TELEPORT } from './render-interp-core.js';
 
-/* GPU-side blends between the last two physics ticks: geometry written once a tick keeps the previous tick's copy beside
-   it, and every frame moves only `blend`. */
-
-// 0 draws the previous tick, 1 the latest. In the render group it uploads once a pass, not once per object.
+// 0–1 (prev → latest); renderGroup uploads once per pass.
 export const blend = uniform(1).setGroup(renderGroup);
 
-/* Every attribute here changes only on a tick, so all four are static: three re-uploads a DynamicDrawUsage attribute on
-   every pass of every frame (r185), needsUpdate or not. */
+// Use StaticDrawUsage: Three r185 re-uploads DynamicDrawUsage every pass.
 export function interpGeometry(geo) {
   for (const [name, prev] of [['position', 'prevPosition'], ['normal', 'prevNormal']]) {
     const src = geo.attributes[name].setUsage(THREE.StaticDrawUsage);
@@ -18,7 +14,7 @@ export function interpGeometry(geo) {
   return geo;
 }
 
-/* Instancing and skinning assign normalLocal inside position setup the same way (r185). */
+// Three r185 assigns normalLocal inside positionNode.
 export function interpMaterial(mat) {
   mat.positionNode = Fn(() => {
     normalLocal.assign(mix(attribute('prevNormal', 'vec3'), normalLocal, blend));
@@ -27,14 +23,24 @@ export function interpMaterial(mat) {
   return mat;
 }
 
-/* Before a tick's write: its latest state becomes the previous one; after a snap: both are the latest. */
 export function keepPrevious(geo) {
   const g = geo.attributes;
   g.prevPosition.array.set(g.position.array); g.prevPosition.needsUpdate = true;
   g.prevNormal.array.set(g.normal.array); g.prevNormal.needsUpdate = true;
 }
 
-/* A vertex in mesh space where it is drawn this frame; meshes without a blend give their latest tick's. */
+export function captureShell(mantle, geo, rootPrev, rootCur, tmp3, snap) {
+  const drawn = geo.attributes.position;
+  snap ||= maxShift(drawn.array, mantle.positions, mantle.shell.count) > TELEPORT;
+  if (!snap) { keepPrevious(geo); rootPrev.set(rootCur); }
+  drawn.array.set(mantle.positions);
+  drawn.needsUpdate = true;
+  geo.computeVertexNormals();
+  for (let r = 0; r < mantle.roots.length; r++) { mantle.rootWorld(r, tmp3); rootCur.set(tmp3, r * 3); }
+  if (snap) { keepPrevious(geo); rootPrev.set(rootCur); }
+  return snap;
+}
+
 export function drawnVertex(mesh, index, out) {
   mesh.getVertexPosition(index, out);
   const prev = mesh.geometry.attributes.prevPosition, b = mesh.userData.blend;
@@ -43,7 +49,7 @@ export function drawnVertex(mesh, index, out) {
   return out.set(x + (out.x - x) * t, y + (out.y - y) * t, z + (out.z - z) * t);
 }
 
-/* Runs fn while the mesh's position attribute holds the drawn shape, so a raycast hits what is on screen. */
+// The drawn position array is borrowed only for the synchronous raycast callback.
 export function withDrawnShape(mesh, fn) {
   const pos = mesh.geometry.attributes.position, prev = mesh.geometry.attributes.prevPosition, b = mesh.userData.blend;
   if (!prev || !b) return fn();
@@ -53,8 +59,7 @@ export function withDrawnShape(mesh, fn) {
   try { return fn(); } finally { pos.array = latest; }
 }
 
-/* Three applies instanceMatrix before positionNode (r185): positionLocal is the latest tick's, so the previous one is
-   rebuilt from the raw geometry. */
+// Three r185 applies instanceMatrix before positionNode; rebuild prev from raw geometry.
 export class InstancePrevious {
   constructor(mesh) {
     this.mesh = mesh;
@@ -85,7 +90,7 @@ export function rigidDraw({ rigidMeshes, interp, mantle, rootMarkers, m4, rootPr
     }
   };
   syncRigid(true);
-  // The last two ticks' position and xyzw rotation of every body that can move.
+  // Packed [prev, cur] xyz and xyzw per moving body.
   const moving = interp ? rigidMeshes.filter(({ e }) => e.motion !== 'static').map((r) => ({ ...r, p: new Float64Array(6), q: new Float64Array(8), qt: [0, 0, 0, 0], still: false })) : [];
   const captureRigid = (snap) => {
     for (const r of moving) {
@@ -100,7 +105,6 @@ export function rigidDraw({ rigidMeshes, interp, mantle, rootMarkers, m4, rootPr
       if (r.still) { mesh.position.set(p[3], p[4], p[5]); mesh.quaternion.set(q[4], q[5], q[6], q[7]); }
     }
   };
-  // Each frame: her and the toys a fraction t of the way from the previous tick's pose to the latest.
   const drawBetween = (t) => {
     for (const { mesh, p, q, qt, still } of moving) {
       if (still || !mesh.visible) continue;

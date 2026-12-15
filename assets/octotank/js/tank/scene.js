@@ -11,7 +11,6 @@ import { blend, interpGeometry, interpMaterial } from './render-interp.js';
 import { contactOn, interpOn, armGirth, capsulesShown } from '../diag/view-options.js';
 
 export function createScene({ renderer, params, legacyPane, W }) {
-  // A long lens keeps the exhibit readable from the front while preserving its depth.
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x06080d);
   const camera = new THREE.PerspectiveCamera(22, innerWidth / innerHeight, 0.05, 20);
@@ -49,17 +48,15 @@ export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose,
     else if (e.kind === 'capsule') geo = new THREE.CapsuleGeometry(e.size[1], e.size[0] * 2, 4, 10);
     else geo = new THREE.CylinderGeometry(e.size[1], e.size[1], e.size[0] * 2, 16);
     const mesh = new THREE.Mesh(geo, e.taste === 'floor' ? mats.floor : mats[e.tag] ?? mats.toy);
-    // Rays on the rock come from the field: a mesh raycast would test every triangle.
     if (W.rockwork && e === W.rockwork.entry) mesh.raycast = rockRaycast(W.rockwork.field, geo.attributes.position.array);
     scene.add(mesh);
     const tint = e.water ? new THREE.MeshStandardMaterial({ color: e.water.tint, roughness: 0.4, metalness: 0.1 }) : null;
     rigidMeshes.push({ e, mesh, tint });
   }
-  // Blended draws are a drawn-frame matter, so a headless page keeps the tick's pose.
   const interp = interpOn(params);
   const mantleGeo = new THREE.BufferGeometry();
-  // Blended, the mesh needs a separate copy of the tick's shell: mantle.positions is rewritten inside the next tick.
-  const mantleDrawn = interp ? new Float32Array(mantle.positions) : mantle.positions;
+  // Separate buffer: mantle.positions is overwritten each tick.
+  const mantleDrawn = new Float32Array(mantle.positions);
   mantleGeo.setAttribute('position', new THREE.BufferAttribute(mantleDrawn, 3));
   mantleGeo.setIndex(new THREE.BufferAttribute(mantle.shell.faces, 1));
   mantleGeo.computeVertexNormals();
@@ -68,11 +65,11 @@ export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose,
   const mantleMesh = new THREE.Mesh(mantleGeo, mantleMat);
   if (interp) mantleMesh.userData.blend = blend;
   mantleMesh.position.set(...mantle.origin);
-  // Its bounding sphere is from the spawn pose and never follows her, so culling would hide her from a close camera.
+  // Spawn-pose bounds don't follow her; disable culling.
   mantleMesh.frustumCulled = false;
   scene.add(mantleMesh);
-  const bodyParts = bench ? null : new BodyParts(mantle, scene, {}, { seed });
-  if (bodyParts) { pose.eyeKnobs = bodyParts.knobs; jet.parts = bodyParts; if (interp) bodyParts.interpolate(); }
+  const bodyParts = bench ? null : new BodyParts(mantle, scene, {}, { seed, eyeKnobs: pose.eyeKnobs });
+  if (bodyParts) { jet.parts = bodyParts; if (interp) bodyParts.interpolate(); }
   const rootMarkers = new THREE.InstancedMesh(new THREE.SphereGeometry(0.006, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a }), mantle.roots.length);
   scene.add(rootMarkers);
   const m4 = new THREE.Matrix4(), tmp3 = [0, 0, 0];
@@ -90,7 +87,7 @@ export function buildViews({ tank, arms, mantle, scene, params, interp, rigidMes
 }
 
 export function markCasters({ mantleMesh, armView, bodyParts, occupancy, rigidMeshes }) {
-  // She and the toys cast the contact shadows and none of them receive them, both set before the water's first patch.
+  // Set noContact and register casters before water's first material patch.
   const herMeshes = [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts ? [...bodyParts.parts.map((p) => p.mesh), ...bodyParts.eyes.map((e) => e.pupil)] : [])];
   for (const mesh of [...herMeshes, armView.cups, armView.ghostMesh, ...armView.capsuleMeshes]) if (mesh) mesh.userData.noContact = true;
   if (occupancy) for (const mesh of [...herMeshes, ...rigidMeshes.filter(({ e }) => e.tag === 'toy').map((r) => r.mesh)]) occupancy.registerCaster(mesh);

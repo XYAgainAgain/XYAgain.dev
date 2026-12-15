@@ -1,12 +1,11 @@
 import { SUCKER_KNOBS } from '../arms/sucker-core.js';
 
-/* Amira's brain as data: every threshold, rate, offer, and reason lives here once. Rates are per minute unless the key
-   says otherwise, times are seconds, and meters run 0 (unfulfilled) to 1 (fulfilled). */
+/* Rates are per minute unless labeled otherwise, times are seconds, and meters run 0 (unfulfilled) to 1 (fulfilled). */
 
 export const METERS = ['fullness', 'stimulation', 'comfort', 'energy', 'fun', 'expression'];
 export const FAMILIES = ['interested', 'pleased', 'cozy', 'inspired', 'frustrated', 'alarmed', 'uncomfortable'];
 
-// Her values; personalize() scales each owned number by slider ÷ this, so these reproduce the table exactly.
+// Baseline sliders; personalize() scales owned keys by slider ÷ default.
 export const SLIDERS = { curiosity: 0.90, activity: 0.60, sensitivity: 0.45, persistence: 0.65, expressiveness: 0.80, sociability: 0.60 };
 
 export const OWNED = {
@@ -30,18 +29,16 @@ export const TUNING = {
   comfort: {
     halfLife: 120,
     targets: { den: 0.95, shelter: 0.85, ordinary: 0.75, exposed: 0.50 },
-    exposedFor: 60,           // s a knock or landing near open floor keeps it exposed
+    exposedFor: 60,           // s
     settle: 0.05, touch: 0.005, touchEvery: 60,
   },
   gains: {
     inspectPerMin: 0.30, inspectCap: 0.25, feature: 0.03, firstTouch: 0.01,
     playPerMin: 0.025, thumbPerMin: 0.025, workPerMin: 0.01, result: 0.12, resultEvery: 600, keep: 0.03, inkWork: 10,
-    // Stimulation gains. A patrol pays per fresh cell; its budget refills every patrolRefill s.
     patrolCell: 0.02, patrolFresh: 300, patrolRefill: 300, playStimPerMin: 0.02, moved: 0.01, movedSelf: 10, stale: 0.03, staleAfter: 86400,
     spot: 0.02, spotCell: 0.25, spotAfter: 3600, spotMax: 512,   // spotCell m
-    zoomPerMin: 0.08, zoomStimPerMin: 0.06,   // while a zoom spell's swim or hop is in the water
+    zoomPerMin: 0.08, zoomStimPerMin: 0.06,
   },
-  // Each condition clears `clearGap` past its entry, so a meter hovering at a line doesn't keep re-announcing it.
   clearGap: 0.05,
   lines: [
     { id: 'peckish', meter: 'fullness', at: 0.40, level: 'soft', relief: 2 },
@@ -65,7 +62,7 @@ export const TUNING = {
   },
   lift: { palm: 0.10, juliaPerMin: 0.05, halfLife: 300, palmHold: 4 },
 
-  // Moodlets: family, points, lifetime (Infinity while a condition holds), word, and scope ('local' never leaves the tab).
+  // Scope 'local' stays in tab.
   reasons: {
     newThing: { family: 'interested', points: 1, life: 90, word: 'curious' },
     learned: { family: 'interested', points: 1, life: 180, word: 'curious' },
@@ -94,7 +91,7 @@ export const TUNING = {
   },
   mood: {
     familyCap: 3, secondShare: 0.5, refreshEvery: 30,
-    // Pleasantness, activation, feeling in command, per effective point.
+    // [valence, arousal, dominance] per effective point
     dirs: {
       interested: [0.25, 0.35, 0.15], pleased: [0.60, 0.10, 0.20], cozy: [0.40, -0.40, 0.15], inspired: [0.50, 0.25, 0.30],
       frustrated: [-0.50, 0.45, 0.35], alarmed: [-0.65, 0.65, -0.70], uncomfortable: [-0.55, 0.15, -0.25],
@@ -110,7 +107,7 @@ export const TUNING = {
     explore: { up: 1.3, down: 0.8 }, play: { up: 1.4, down: 0.7 }, create: { up: 1.5, down: 0.6 },
     rest: { up: 1.5 }, display: { up: 1.3 }, company: { up: 1.3 }, eat: { lo: 0.9, hi: 1.1 },
   },
-  // Eastern hours; the lights' fades belong to the lighting.
+  // US Eastern hours
   rhythm: {
     dawn: [6, 8], day: [8, 18], dusk: [18, 20],
     boost: 1.15, families: { dawn: ['explore', 'eat', 'play'], day: ['rest'], dusk: ['explore', 'eat', 'play'], night: ['explore'] },
@@ -121,7 +118,7 @@ export const TUNING = {
     food: {
       scallop: { fullness: 0.18 }, urchin: { fullness: 0.18 }, snail: { fullness: 0.06, stimulation: 0.02 },
       crunchsnack: { fullness: 0.12, stimulation: 0.02 }, crunchtreat: { fullness: 0.20 }, crunchclaw: { fullness: 0.18 }, grubmeat: { fullness: 0.10 },
-      other: { fullness: 0.10 },   // a food kind missing above, valued as the smallest treat
+      other: { fullness: 0.10 },
     },
     changed: { stimulation: 0.15 },
     play: { fun: 0.125, stimulation: 0.02 },
@@ -129,7 +126,7 @@ export const TUNING = {
     arrange: { expression: 0.12, stimulation: 0.03, fun: 0.01 },
     improve: { expression: 0.05, stimulation: 0.03 },
     patrol: { stimulation: 0.05 },
-    zoom: { fun: 0.04, stimulation: 0.02 },   // stimulation pays out only up to this per spell
+    zoom: { fun: 0.04, stimulation: 0.02 },   // stimulation is the cap per spell
     keep: { comfort: 0.03 },
     restCurl: 120,
   },
@@ -137,7 +134,6 @@ export const TUNING = {
   attract: {
     novelty: { lo: 0.8, hi: 1.2 },
     nap: { base: 0.3, warmth: 0.3, sinceSleep: 3600 },
-    // `tries` failed carries, or homecomings, rest a thing `backoff` s; a stray kept thing is noticed after strayGrace s, dropped after strayForget.
     keep: { favorite: 0.30, encounters: 3, tries: 3, backoff: 1800, strayGrace: 30, strayForget: 86400 },
     company: 0.60,
   },
@@ -146,8 +142,8 @@ export const TUNING = {
     travelPerMeter: 0.25, travelMin: 0.5, effortMin: 0.7,
     // [s since finishing, factor]
     recency: [[120, 0.15], [600, 0.6], [21600, 1], [86400, 1.1]],
-    company: [[120, 0.15], [600, 0.6]],   // after a visit ends, per source; 1 past the last row
-    zoom: [[300, 0.15], [1200, 0.6]],     // after a spell; she comes out of one winded
+    company: [[120, 0.15], [600, 0.6]],
+    zoom: [[300, 0.15], [1200, 0.6]],
     unreachable: [[300, 0.15], [1800, 0.5]],
     gatedPlay: 0.2,
   },
@@ -156,11 +152,9 @@ export const TUNING = {
     review: 3, switchMargin: 0.30, switchReviews: 2,
     floors: { inspect: 8, manipulate: 20, play: 45, create: 90, other: 8 },
     bothUrgentEat: 10, releaseMax: 10,
-    foodSpeed: 0.127,   // m/s, her crawl at food urgency; mirrors speedCalm and speedHurried in locomotion-core.js
+    foodSpeed: 0.127,   // m/s; mirrors speedCalm/speedHurried in locomotion-core.js
   },
   urgency: { ordinary: 0.30, food: 0.55, retreat: 0.85, zoom: 0.7 },
-  // Zoomies pull at `pull` × the larger of boredom (fun or stimulation from bored[0] down to bored[1]) and a pleased or
-  // excited mood × the fun left to have (1 − fun over `room`), all × energy's smoothstep from `from` to `to`.
   zoom: { from: 0.55, to: 0.9, pull: 0.8, bored: [0.6, 0.3], pleased: [0.2, 0.6], excited: 0.4, room: 0.5, fade: 0.7 },
   wants: { max: 3, life: 300, projectLife: 1200, perEvent: 2, refill: 60 },
   attention: { review: 0.25, hold: 2, weights: { new: 3, moved: 2, familiar: 1 }, moveMax: 1.5, fadeFrom: 0.8, fadeTo: 1.2, fadeShare: 0.5 },
@@ -189,8 +183,6 @@ function lookup(o, path) {
   return [o, keys[keys.length - 1]];
 }
 
-/* A deep copy of `tuning` with the OWNED numbers scaled by slider ÷ her value, each slider clamped 0–1. Whole-number
-   knobs round, never below 1. */
 export function personalize(sliders = SLIDERS, tuning = TUNING) {
   const out = structuredClone(tuning);
   for (const [slider, paths] of Object.entries(OWNED)) {
@@ -205,7 +197,7 @@ export function personalize(sliders = SLIDERS, tuning = TUNING) {
   return out;
 }
 
-/* The line rows by id, with each one's clear point rounded clean of float drift (0.35 + 0.05 lands just under 0.4). */
+/* Rounds clear points against float drift (e.g. 0.35 + 0.05). */
 export function lineTable(T) {
   const rows = {};
   for (const r of T.lines) rows[r.id] = { ...r, clear: Math.round((r.at + T.clearGap) * 1e9) / 1e9 };

@@ -1,4 +1,4 @@
-/* RodArm's rest-shape methods (bends, rest brace, pump, bend limit), called with the RodArm as this; braceShare and braceFactor are plain. */
+/* Methods use RodArm as this except braceShare and braceFactor. */
 import { jointQuat } from './arm-rod-core.js';
 import { ROD_ARM_KNOBS } from './arm-rod-knobs.js';
 import { chainBends } from './arm-core.js';
@@ -7,21 +7,18 @@ import { pumpTurn, pumpAxis } from './arm-plant-core.js';
 
 const NO_HOLD = Object.freeze({ on: false, w: 0, seed: false, creep: false, drop: false, tw: null, lam: null });
 
-/* How braced joint j is, 0–1: its program's stiffness above idle as a share of a reach's braced base, the same share
-   the muscle map's co-contraction takes (the map itself gives her no stiffening from it). */
+/* 0–1. Mirrors the unscaled brace fraction in arm-core.js. */
 export function braceShare(arm, j) {
   const k = arm.knobs, span = k.stiffBehind - k.stiffIdle, s = (arm.stiffGoal[j] - k.stiffIdle) * arm.w / span;
   return span > 0 && s > 0 ? Math.min(1, s) : 0;
 }
 
-/* What bracing b (0–1) multiplies the passive stiffness by: a reach on its way out takes reachBrace of it, a grab (0–1) the rest. */
+/* b and grab are 0–1. */
 export function braceFactor(b, grab, k) {
   const r = Math.max(0, Math.min(1, k.reachBrace)), g = Math.max(0, Math.min(1, grab));
   return 1 + Math.max(0, k.braceGain) * b * (r + (1 - r) * g);
 }
 
-/* The rest shape from the intent chain: its posed bends, the bends of its chain as its own contact laid it, or in
-   targets mode its programs' targets with each joint's authored stiffness scaling the rod's bending there. */
 export function _rest(dt = 0) {
   const arm = this.intent, rod = this.rod, k = this.k;
   rod.limitScale.fill(1); rod.twistScale.fill(1);
@@ -35,13 +32,13 @@ export function _rest(dt = 0) {
     for (let j = 0; j < rod.n; j++) {
       const kk = ak.stiffIdle + (arm.stiffGoal[j] - ak.stiffIdle) * arm.w;
       rod.bendScale[j] = this.stiff * Math.max(0.05, Math.min(20, kk / ref));
-      // The bend's bracing is already in the authored stiffness here; only the muscles' axial stiffening is added.
+      // Authored targets include bend bracing. Add only muscle axial stiffness.
       rod.stretchScale[j] = arm.knobs.muscle && arm.mus ? arm.mus.axialStiff[j] : 1;
     }
   } else {
     const s = this._s3, lim = k.bendLimit ? this._limits() : null;
     const fromChain = k.rest === 'chain' && arm.X.every(Number.isFinite);
-    // A wrap's rest is its posed curl, pressed into what it wraps, so the rod squeezes the rock and its suckers seal.
+    // Use the unprojected wrap curl so the rod presses its suckers into the surface.
     const C = kind === 'wrap' && k.wrapPress && arm.G.every(Number.isFinite) ? arm.G : arm.X;
     const viaChain = k.pumpAt === 'chain';
     const X = fromChain && viaChain ? pumpTurn(arm, C, this._Xp ??= new Float64Array(arm.X.length)) ?? C : fromChain ? C : null;
@@ -51,21 +48,20 @@ export function _rest(dt = 0) {
       const E = this._Be ??= Float64Array.from(B), f = !this.started ? 1 : dt > 0 ? 1 - Math.exp(-dt / k.restFollow) : 0;
       for (let a = 0; a < E.length; a++) B[a] = E[a] += (B[a] - E[a]) * f;
     } else this._Be = null;
-    // Resting with nothing to do, the shape lets go of the chain for one creeping onto the rod's own bends (a program, a tuck or
-    // a reach, takes it back, and a gesture rides on it); awake, the relaxed shape tracks the chain, so letting go starts with no jump.
+    // Track chain bends while awake so gathering starts from the same shape.
     const ride = rideStep(this._ride ??= { g: null, k: 0, w: 0, t: -1 }, k.gatherRide ? arm.goal : null, arm.w, Math.max(0, dt), k.rideFade), rk = ride.k;
     const gw0 = k.gather && fromChain && this.started ? gatherWeight(arm.restW, k.gatherFrom, k.gatherTo) * (rk + (1 - rk) * (1 - arm.w)) : 0, R = this._Br ??= new Float64Array(B.length);
-    // A rest brace is the gathered rest seeded from the rod's live bends and creeping on them until it holds: the chain never drives it.
+    // Seed the brace from live rod bends so the intent chain cannot drive it.
     const level = fromChain && this.started ? this.restBraced : 0;
     const h = level > 0 || this._hold ? this._restBrace(dt, level, rk) : NO_HOLD, held = h.w > 0, gw = Math.max(gw0, h.w), tw = h.tw ?? arm.twist;
-    // R holds the bends under the seed tick's twist until the hold lets go; the gathered rest reads them under the chain's.
+    // Store held bends in the seed twist frame until release.
     if (h.drop) rollBends(R, h.twH, arm.twist, rod.n, R);
     if (gw > 0) {
       const L = ride.g && !held ? null : liveBends(rod.q, rod.qg, tw, rod.n, this._Bl ??= new Float64Array(B.length));
       if (L && !held && arm.restCurl > 0 && !this.gripping && (!arm.goal || arm.goal.kind === 'gesture')) curlFloor(L, arm.frame.cu, arm.frame.cv, this._curlFloor(arm.restCurl, arm.restCurlBase ?? 0), rod.n, this._touched);
       const f = h.seed ? 1 : held && !h.creep ? 0 : dt > 0 ? 1 - Math.exp(-dt / Math.max(1e-3, k.relaxTau)) : 0;
       if (held && !h.on) {
-        // Handing back, the chain's bends, the gesture's, and the held ones meet under the blended twist the rest is built with.
+        // Blend the bends in the same twist frame as the final rest shape.
         const n = rod.n, D = ride.g?.D ? rollBends(ride.g.D, arm.twist, tw, n, this._Dt ??= new Float64Array(B.length)) : null;
         B = gatherRest(rollBends(B, arm.twist, tw, n, this._Bt ??= new Float64Array(B.length)), rollBends(R, h.twH, tw, n, this._Rt ??= new Float64Array(B.length)), L, lim, f, gw, D, ride.w * rk, n);
       } else gatherRest(B, R, L, lim, f, gw, held && h.on ? null : ride.g?.D ?? null, ride.w * rk, rod.n);
@@ -73,8 +69,6 @@ export function _rest(dt = 0) {
     this.gatherW = gw0;
     rod.setRestFromBends(B, tw, h.lam ?? arm.lam);
     if (!viaChain) { this._pumpQuiet(dt); this._pumpRest(); }
-    // Soft tissue, firmed where the program braces: a braced stretch of arm is braceFactor times stiffer, a relaxed one is
-    // the passive tissue (with the muscle map's own small change in muscle mode).
     const M = arm.knobs.muscle ? arm.mus : null, g = this.grab;
     for (let j = 0; j < rod.n; j++) {
       const f = braceFactor(braceShare(arm, j), g, k);
@@ -87,8 +81,7 @@ export function _rest(dt = 0) {
   }
 }
 
-/* The rest brace, seeded on its first tick, creeping at level 1 and held at 2: weight 1 while on, and let go, it hands back as the gathered rest does, at
-   restTau, or at weightRise while a program has the arm or she travels, then drops (no _hold). Its twist and stretch are the seed tick's, blended by the weight. */
+/* Level 1 follows live bends. Level 2 holds them. Release blends from the seed twist and stretch. */
 export function _restBrace(dt, level, rk) {
   const arm = this.intent, ak = arm.knobs, on = level > 0, h = this._hold ??= { on: false, r: 0, p: 0, w: 0, seed: false, creep: false, drop: false, tw: null, lam: null, twH: null, lamH: null, twB: null, lamB: null };
   h.seed = on && !h.on; h.creep = level === 1;
@@ -104,15 +97,13 @@ export function _restBrace(dt, level, rk) {
   return h;
 }
 
-/* The resting curl per joint (arm-core.js _curl) times share, plus base rad: the least a relaxed shape curls toward the suckers. */
+/* base is in rad. Mirrors the curl profile in arm-core.js. */
 export function _curlFloor(share, base) {
   const ak = this.intent.knobs, n = this.rod.n, F = this._cf ??= new Float64Array(n), S = Math.max(1, this.intent.n - 2);
   for (let j = 0; j < n; j++) F[j] = base + share * (ak.curlBase + ak.curlTip * Math.pow(j / S, ak.curlPow));
   return F;
 }
 
-/* The arm pump as a turn of joint 0's rest about the pump's axis: the whole rest shape swings about the root, after the rest's
-   easing and limit spring, which would hold a pulse back. */
 export function _pumpRest() {
   const n = this._pn ??= [0, 0, 0], phi = pumpAxis(this.intent, n) * (this._pq ?? 1);
   if (!phi) return;
@@ -123,18 +114,16 @@ export function _pumpRest() {
   R[2] = w * bz + ax * by - ay * bx + az * bw; R[3] = w * bw - ax * bx - ay * by - az * bz;
 }
 
-/* How much of the pump this arm takes, 0–1: it lets go of the stroke over a tenth of pumpTouch while its rod touches the furniture
-   (last tick's contact), and takes it back over pumpTouch once clear. */
+/* Use furniture contact from the preceding tick. The fade is 0–1. */
 export function _pumpQuiet(dt) {
-  // A rod restarting (a reset, a root jump) has no contact yet.
+  // Fresh placements lack a previous contact pass.
   if (!this.started) { this._rock = false; this._pq = 1; }
   const T = this.intent.goal?.src?.k?.pumpTouch, q = this._pq ?? 1;
   if (!(T > 0)) { this._pq = 1; return; }
   this._pq = this._rock ? Math.max(0, q - (dt > 0 ? (10 * dt) / T : 0)) : Math.min(1, q + (dt > 0 ? dt / T : 0));
 }
 
-/* Whether a node this pass touched lies on the furniture (world.distance: rock, walls, sand), not only on her skin or a toy.
-   Only a swim goal's fade reads it. */
+/* Only furniture contact suppresses the pump. */
 export function _onFurniture(world) {
   if (!(this.intent.goal?.src?.k?.pumpTouch > 0) || !world?.distance) return false;
   const X = this.X, t = this._touched, nb = this._fn ??= [0, 0, 0];
@@ -142,8 +131,7 @@ export function _onFurniture(world) {
   return false;
 }
 
-/* The swing carried on past the root as an even curl: each later joint's rest turns about the pump's axis, read in the live
-   frame before it, by pumpBend of the swing times the segment's share of the arm. After the limit spring, which would hold it. */
+/* Apply distal curl after the bend-limit spring so it cannot suppress the pulse. */
 export function _pumpCurl() {
   const arm = this.intent, b = arm.goal?.src?.k?.pumpBend;
   if (!(b > 0)) return;
@@ -161,7 +149,6 @@ export function _pumpCurl() {
   }
 }
 
-/* Each joint's limit this tick: the turn off her body as the intent has it, the rest on the intent's ramp up to limitTip, a fetch's raise kept. */
 export function _limits() {
   const arm = this.intent, k = this.k, ak = arm.knobs, S = this.n - 1, L = this._L, tip = k.limitTip;
   L[0] = arm.lim[0];
@@ -169,7 +156,6 @@ export function _limits() {
   return L;
 }
 
-/* Posed bends walk nothing, so they are cut to the limit joint by joint. */
 export function _clampRest(B, L) {
   const out = this._Bc, S = this.n - 1;
   for (let j = 0; j < S; j++) {
@@ -179,8 +165,7 @@ export function _clampRest(B, L) {
   return out;
 }
 
-/* A second spring per joint, one-sided, cubic from the soft limit and straight past the limit, folded into the rest-shape spring so both
-   solves stay implicit: linearized at the live bend with its true slope, or a stiffness read a tick late chatters every joint in the band. */
+/* Fold the one-sided limit spring into the implicit rest spring to avoid chatter. */
 export function _limitSpring(B, L, dt = 0, tw = this.intent.twist) {
   const rod = this.rod, k = this.k, q = rod.q, R = rod.rest, soft = k.limitSoft, G = k.limitGain, S = this.n - 1, Ls = this._Ls, fade = k.limitTau > 0 ? (dt > 0 ? Math.exp(-dt / k.limitTau) : 1) : 0;
   for (let j = 1; j < S; j++) {
@@ -191,9 +176,9 @@ export function _limitSpring(B, L, dt = 0, tw = this.intent.twist) {
     const dx = 2 * (rx * rz + rw * ry), dy = 2 * (ry * rz - rw * rx), h = Math.sqrt(dx * dx + dy * dy);
     if (!(h > 1e-9)) { Ls[j] *= fade; continue; }
     const phi = Math.atan2(h, dz), w = Math.max(1e-6, L[j] - p0), u = Math.max(0, phi - p0) / w;
-    // The spring's moment over the joint's stiffness, f, and the slope it's linearized with, t: never under the true slope, or the step overshoots.
+    // Keep the linearized stiffness at or above the true slope to prevent overshoot.
     const f = u < 1 ? G * w * u * u * u : G * w * (1 + 3 * (u - 1)), t = Ls[j] = Math.max(3 * G * Math.min(1, u * u), Ls[j] * fade), target = t * phi - f;
-    // jointQuat is roll, then bend: the live bend's direction read in the joint's rolled frame.
+    // Read the bend in the rolled frame to match jointQuat in arm-rod-core.js.
     const roll = tw[j - 1], c = Math.cos(roll), s = Math.sin(roll), eu = (dx * c + dy * s) / h, ev = (dy * c - dx * s) / h;
     jointQuat((B[j * 2] + target * eu) / (1 + t), (B[j * 2 + 1] + target * ev) / (1 + t), roll, R, 4 * j);
     rod.limitScale[j] = 1 + t; rod.twistScale[j] = 1 + k.limitTwist * t;

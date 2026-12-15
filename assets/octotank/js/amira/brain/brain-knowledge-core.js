@@ -1,9 +1,7 @@
 import { learnOpinion, nextBaseline, forget } from './brain-learning-core.js';
 
-/* What she knows, kept per kind (one Crunchsnack learned is every Crunchsnack), and each physical thing's own state.
-   A kind starts unknown unless instinct covers it; properties are revealed only by observations that establish them. */
 
-const MAX_THINGS = 256, MAX_KINDS = 128;   // a bound against a host that names without end
+const MAX_THINGS = 256, MAX_KINDS = 128;
 
 export class Knowledge {
   constructor(T) {
@@ -11,8 +9,8 @@ export class Knowledge {
     this.kinds = new Map();
     this.things = new Map();
     this.baseline = T.learn.baseline;
-    this.cautions = new Map();   // thing → time its caution margin lapses
-    this.done = new Map();       // `${target}|${activity}` → { at, enjoyed }
+    this.cautions = new Map();   // thingId → expiry time (s)
+    this.done = new Map();
   }
 
   kind(id) {
@@ -27,7 +25,7 @@ export class Knowledge {
     return k;
   }
 
-  /* `first`: this thing was never seen before; `rose`: its changed flag went up with this sighting. */
+  /* Returns { thing, first, rose } (rose = changed became true). */
   see(now, e) {
     let t = this.things.get(e.id);
     const first = !t;
@@ -47,8 +45,7 @@ export class Knowledge {
 
   forgetThing(id) { const t = this.things.get(id); if (t) t.gone = true; this.cautions.delete(id); }
 
-  /* One observation of a kind: 'look', 'taste', 'push', 'move', or 'feature', with what it showed. Taste settles food
-   and noxiousness at once; the rest wait for `contact` seconds of handling and `observations` distinct kinds. */
+  /* Taste reveals edible/noxious immediately; other properties require handling time and distinct evidence kinds. */
   observe(kindId, type, value = null) {
     const k = this.kind(kindId), p = k.props;
     k.obs.add(type);
@@ -69,7 +66,7 @@ export class Knowledge {
     return fresh;
   }
 
-  /* The bold early-play roll, once per kind after its first inspection; `u` in [0, 1). */
+  /* u in [0, 1). */
   rollEarly(kindId, u) {
     const k = this.kind(kindId);
     if (k.early || !k.explored) return false;
@@ -78,7 +75,6 @@ export class Knowledge {
     return false;
   }
 
-  /* A meaningful encounter's outcome moves the kind's opinion on surprise and nudges her baseline. */
   encounter(kindId, outcome, julia = false) {
     const k = this.kind(kindId), before = k.opinion;
     if (!Number.isFinite(outcome)) return { before, after: before, surprise: 0 };
@@ -88,8 +84,6 @@ export class Knowledge {
     return { before, after: k.opinion, surprise: r.surprise };
   }
 
-  /* Opinions and expectations soften toward neutral and the baseline over `days`; recency marks past a day lapse, and so
-     does a thing unseen and untouched for a day unless it is at her den, in her collection, or in `keep`. Past the caps the stalest go first. */
   age(days, now, keep = null) {
     if (!(days > 0)) return;
     for (const k of this.kinds.values()) Object.assign(k, forget(k, days, this.baseline, this.T));
@@ -122,7 +116,6 @@ export class Knowledge {
 
   cautious(thingId, now) { const u = this.cautions.get(thingId); if (u !== undefined && u <= now) this.cautions.delete(thingId); return u > now; }
 
-  /* At the keeping line, after enough encounters. */
   favorite(kindId) {
     const k = this.kinds.get(kindId), K = this.T.attract.keep;
     return !!k && k.opinion >= K.favorite && k.encounters >= K.encounters;

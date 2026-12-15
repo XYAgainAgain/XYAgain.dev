@@ -48,7 +48,6 @@ export class WallOptics {
     const moved = !this.lastCamera?.equals(c.matrixWorld) || !this.lastProjection?.equals(c.projectionMatrix) || this.lastLevel !== level;
     const scheduled = !moved && this.lastRate === hz && Number.isFinite(this.last) && time >= this.last;
     if (scheduled && time + 1e-8 < this.due) return;
-    // One coherent side view approximates the varying Snell rays and preserves hidden detail.
     const view = this.view; view.copy(c, false); view.position.copy(this.eyeFor(c, sign)); view.up.set(0, 1, 0);
     view.lookAt(view.position.clone().add(new THREE.Vector3(-sign, 0, 0))); view.updateMatrixWorld();
     const corners = [];
@@ -57,8 +56,7 @@ export class WallOptics {
     view.coordinateSystem = r.coordinateSystem;
     view.projectionMatrix.makePerspective(Math.min(...xs), Math.max(...xs), Math.max(...ys), Math.min(...ys), view.near, view.far, r.coordinateSystem);
     this.matrix.value.set(0.5, 0, 0, 0.5, 0, -0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(view.projectionMatrix).multiply(view.matrixWorldInverse);
-    // The cut sits just past the sand's edge skirt (0.75 mm out) and short of the glass (2 mm out): inside it, the near
-    // side of the bed is gone and the pane looks into the sand from beneath its surface.
+    // Clip at +1.5 mm: past sand skirt (+0.75 mm) and inside glass (+2 mm).
     const plane = new THREE.Plane(new THREE.Vector3(-sign, 0, 0), TANK.w / 2 + 0.0015).applyMatrix4(view.matrixWorldInverse);
     const coefficients = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
     if (!clipProjection(view.projectionMatrix.elements, coefficients, r.coordinateSystem === THREE.WebGPUCoordinateSystem)) { this.group.visible = false; return; }
@@ -90,7 +88,7 @@ export class WallOptics {
       { type: 'range', name: 'Side optics resolution', values: [128, 256, 512, 1024, 2048, 4096], get: () => this.knobs.resolution,
         label: () => `Side optics: ${this.knobs.resolution} px`, set: (v) => { this.knobs.resolution = v; this.last = -Infinity; } },
     ];
-    for (const action of this.actions) section('view').add(action);
+    for (const action of this.actions) section('water-look').add(action);
   }
 
   paths(camera) { return this.active && Math.abs(camera.position.x) > TANK.w / 2 + 0.003 ? 2 : 1; }

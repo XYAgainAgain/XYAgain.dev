@@ -1,5 +1,4 @@
-/* The rest ladder: curled awake, half-sleep, then full sleep as quiet stretches broken by short active bouts, with
-   waking rules. States: 'awake', 'curled', 'half', 'stirring' (half-sleep yielding), 'quiet', 'active'. */
+/* States: 'awake' | 'curled' | 'half' | 'stirring' | 'quiet' | 'active'. */
 
 export const SLEEP_OF = { awake: 'awake', curled: 'curled', half: 'half', stirring: 'half', quiet: 'full', active: 'full' };
 
@@ -8,15 +7,15 @@ export class RestLadder {
     this.R = T.rest;
     this.state = 'awake';
     this.since = 0;
-    this.calmSince = 0;          // last disturbance of any size
-    this.lastWake = -Infinity;   // end of the last full sleep, natural or woken; the brain sets its birth here
+    this.calmSince = 0;
+    this.lastWake = -Infinity;   // s, last full wake (brain sets birth time here)
     this.sleepStart = 0;
     this.night = false;
     this.nextActive = Infinity;
-    this.extraDream = false;     // a missed dream owed to the next full sleep
+    this.extraDream = false;
     this.bumpUntil = -Infinity;
-    this.rebound = false;        // unfinished sleep, owed ×rebound rest priority once calm
-    this.woken = null;           // set on a forced waking, for the host's reaction; the brain clears it
+    this.rebound = false;
+    this.woken = null;           // { at, strength, knock } on forced wake; brain clears
   }
 
   get sleep() { return SLEEP_OF[this.state]; }
@@ -29,7 +28,7 @@ export class RestLadder {
     return { quiet: this.R.wakeQuiet + b, active: this.R.wakeActive + b };
   }
 
-  /* A disturbance of `strength` 0–1; knocks never land during an active bout. Returns true if it woke her. */
+  /* strength 0–1; knocks ignored during active sleep. */
   disturb(now, strength, knock = false) {
     this.calmSince = now;
     if (!this.asleep || !(strength > 0)) return false;
@@ -48,8 +47,7 @@ export class RestLadder {
     if (forced) { this.bumpUntil = now + this.R.bumpFor; this.rebound = true; }
   }
 
-  /* ctx: resting (her goal is rest and she is settled in a den), willing (sleepy, or a willing nap), comfortOk (full
-     sleep's comfort gate), energy, redLine (energy past its hard line), hour (Eastern). */
+  /* ctx: { resting, willing, comfortOk, energy, redLine, hour (Eastern) }. */
   step(now, ctx) {
     const R = this.R, calm = now - this.calmSince;
     switch (this.state) {
@@ -93,6 +91,5 @@ export class RestLadder {
     this.extraDream = false;
   }
 
-  /* The ×rebound rest priority, once she has been calm for calmFor after a forced waking. */
   restBoost(now) { return this.rebound && now - this.calmSince >= this.R.calmFor ? this.R.rebound : 1; }
 }

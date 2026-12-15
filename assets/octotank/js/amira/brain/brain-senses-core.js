@@ -1,11 +1,8 @@
-/* What reaches her attention: the arms' taste log read once per entry, simultaneous touches merged into touch bouts,
-   the look spotlight, and knocks with their habituation. Things are named by string ids at this boundary. */
 
 export class TasteReader {
   constructor() { this.seq = 0; this.gaps = 0; this.generation = undefined; }
 
-  /* Unread entries in seq order, each once; only a new `generation` (a producer restarting its numbering) moves the
-     cursor back. `gap` when the log wrapped past unread entries, which are never invented back. */
+  /* Returns { fresh, gap }; fresh is in sequence order, and gap signals unread entries lost to a wrap. */
   read(log, generation) {
     const out = { fresh: [], gap: false };
     if (generation !== undefined && generation !== this.generation) {
@@ -27,12 +24,11 @@ export class TasteReader {
     return out;
   }
 
-  /* Everything logged so far marked read, unread: a pause's touches are never news. */
+  // Skipping marks paused contacts read without reporting a gap.
   skip(log, generation) { const g = this.gaps; this.read(log, generation); this.gaps = g; }
 }
 
-/* One bout per thing however many suckers and arms touch it: a fresh touch opens it, contact keeps it, and boutGap
-   without contact closes it. A contact recovered after a wrapped log continues a bout but opens none. */
+/* Merges simultaneous arm touches into per-thing bouts; recovered contacts don't emit 'open'. */
 export class TouchBouts {
   constructor(T) { this.T = T; this.open = new Map(); this.ever = new Set(); }
 
@@ -55,7 +51,7 @@ export class TouchBouts {
         this.open.set(c.thing, b);
       }
       b.arms.add(c.arm); b.last = now; b.novelty = c.novelty ?? b.novelty;
-      // fx, fy, fz: where the contact's arm places the thing, NaN for none.
+      // fx/fy/fz: felt thing position, NaN if none.
       if (Number.isFinite(c.fx)) {
         if (b.feltAt !== now) { b.fs ??= [0, 0, 0]; b.fs[0] = 0; b.fs[1] = 0; b.fs[2] = 0; b.fn = 0; b.feltAt = now; }
         b.fs[0] += c.fx; b.fs[1] += c.fy; b.fs[2] += c.fz; b.fn++;
@@ -73,15 +69,12 @@ export class TouchBouts {
     return events;
   }
 
-  /* The touch line for an investigation want: the taste's weight times (¼ + ¾ novelty), without the arm's state. */
   pull(taste, novelty) {
     const w = this.T.touch.weights[taste] ?? this.T.touch.weights.toy;
     return w * (0.25 + 0.75 * Math.max(0, Math.min(1, novelty)));
   }
 }
 
-/* Never seen 3, moved 2, unchanged 1, times up to moveMax for brisk motion; past fadeFrom the weight falls to
-   fadeShare at fadeTo and stays there, and nothing hidden counts. */
 export function lookWeight(t, A) {
   if (!t.visible) return 0;
   const base = t.seenBefore ? (t.changed ? A.weights.moved : A.weights.familiar) : A.weights.new;
@@ -91,8 +84,6 @@ export function lookWeight(t, A) {
   return Number.isFinite(w) && w > 0 ? w : 0;
 }
 
-/* Holds a look at least `hold` s unless something urgent comes, follows the goal's target, and otherwise draws among
-   what she sees by look weight. */
 export class Spotlight {
   constructor(T) { this.A = T.attention; this.look = null; this.since = -Infinity; this.urgent = false; }
 
@@ -112,8 +103,6 @@ export class Spotlight {
   _set(id, now, urgent) { if (id !== this.look || urgent) this.since = now; this.look = id; this.urgent = urgent; }
 }
 
-/* Knocks per visitor: successive ones scale by e^(−habituation × n), with n a count that recovers by half every
-   `recovery` seconds; `storm` knocks within stormWithin make a knock storm, counted at most once per stormEvery. */
 export class KnockSense {
   constructor(T) { this.K = T.knock; this.visitors = new Map(); this.losses = []; }
 
@@ -131,7 +120,6 @@ export class KnockSense {
     return { wake, strength: wake * (1 - K.jadedMax * Math.max(0, Math.min(1, jaded))), first: v.n <= 1, storm };
   }
 
-  /* The part of a wanted comfort loss knocks may take inside the rolling comfortWindow. */
   allow(now, want) {
     const K = this.K;
     while (this.losses.length && now - this.losses[0][0] >= K.comfortWindow) this.losses.shift();
@@ -142,6 +130,5 @@ export class KnockSense {
     return take;
   }
 
-  /* Visitors gone quiet for a day drop out, so the map can't grow without bound. */
   prune(now) { for (const [id, v] of this.visitors) if (now - v.at > 86400) this.visitors.delete(id); }
 }

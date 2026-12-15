@@ -1,11 +1,8 @@
-/* A click after the page's raycast, so the Node harness clicks as the page does: { msg } for the status line and the
-   trip (a desire, loco.go's handle, or null). */
+/* Returns { msg, trip }; trip is a desire, a loco.go handle, or null. */
 export function clickDispatch(loco, p, { shift = false } = {}) {
   const where = p.map((v) => v.toFixed(2)).join(', ');
   if (!loco.knobs.go || !loco.goMode) {
-    // The brain's hook wakes her; with no loco.go there is no wait to hold the trip for.
     loco.beforeCommand?.(p, { purpose: 'command', urgency: shift ? 0.9 : 0.3, source: 'click' });
-    // A rock top, or anywhere while she is up off the floor, goes through the swim's chooser.
     const urgency = shift ? 0.9 : 0.3, swum = !!loco.swimMode?.on && loco.swimMode.ask(p, { urgency, source: 'click' });
     if (!swum) loco.want(p, { urgency, source: 'click' });
     if (typeof swum === 'string') return { msg: `no way up there: ${swum}`, trip: null };

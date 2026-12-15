@@ -10,11 +10,8 @@ import { WORLDS, worldName, ROCK_COLLIDERS, rockCollider, toyOptions, sandOption
 
 export { WORLDS, worldName, ROCK_COLLIDERS, rockCollider };
 
-/* Her tank's world for the page and the headless harness alike: the glass, the furniture, the sand, her spawn, the toys,
-   and the water. 'divider' is the slotted test wall and two boulders; 'rockwork' is the baked layout. */
-
 export const ROCK_CHUNKS = { size: 0, height: 0, pad: 3, bevel: 0.003 };
-// m: the open front sand between the kelp and the right pane, clear of the den.
+// m; open front sand clear of den
 const TOY_SAND = { x: [-0.4, 0.95], z: [0.08, 0.47], top: 0.3 };
 
 async function fetchBytes(url) {
@@ -23,7 +20,7 @@ async function fetchBytes(url) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-/* The baked rockwork and its registry; `assets` ({ rockwork: bytes, layout: object }) skips the fetch. */
+// `assets` = { rockwork: bytes, layout: object } skips fetch.
 export async function loadLayout(assets = null) {
   const bin = assets?.rockwork ?? await fetchBytes(new URL('../../layout/rockwork.bin', import.meta.url));
   const layout = assets?.layout ?? JSON.parse(new TextDecoder().decode(await fetchBytes(new URL('../../layout/tank-layout.json', import.meta.url))));
@@ -39,7 +36,7 @@ function shellExtent(level, mantleKnobs) {
   return { P, lowY, reach };
 }
 
-/* The den hollow's most open point, dropped onto the sand with a centimeter under her; nearby points if the shell touches. */
+// Spawn at den center (1 cm over sand) or nearest clear radial offset.
 function denSpawn(field, den, sand, ext) {
   const n = [0, 0, 0], floor = (x, z) => sand ? sand.field.sample(x, z) : 0;
   const clearance = (x, z) => {
@@ -61,8 +58,7 @@ function denSpawn(field, den, sand, ext) {
   return best.p;
 }
 
-/* The passages her squeeze may route through: one per enclosed bore in each zone with the role 'squeeze', with a note
-   per zone on what it held. */
+// Each enclosed bore in a squeeze zone contributes one route.
 function fitPassages(world, field, layout) {
   const t = layout.tank ?? {}, size = t.size ?? [2, 1, 1], tank = { w: size[0], h: size[1], d: size[2] };
   for (const z of layout.zones ?? []) {
@@ -73,8 +69,6 @@ function fitPassages(world, field, layout) {
   }
 }
 
-/* Everything up to her body, in the page's build order. `level` and `mantleKnobs` are her shell's, for
-   the spawn; `assets` as loadLayout's. */
 export async function buildWorld(phys, { name = 'rockwork', params = new URLSearchParams(), seed = 1, level = 10, mantleKnobs = {}, assets = null } = {}) {
   const walls = buildTank(phys);
   const { floaters, count } = toyOptions(params);
@@ -97,7 +91,6 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     const entry = rockCollider(params) === 'chunks' ? phys.addMeshes(field.chunks(ROCK_CHUNKS), { friction: 0.7, field }) : phys.addMesh(field.mesh(), { friction: 0.7 });
     entry.tag = 'rock'; entry.taste = 'rock';
     world.layout = layout;
-    // ?tunnel=0 leaves every passage unused, so none is fitted.
     if (tunnelsOn(params)) fitPassages(world, field, layout);
     world.rockwork = phys.rockwork = { entry, field, passages: world.passages, notes: world.passageNotes };
     for (const note of world.passageNotes) console.info(`Tank: squeeze zone ${note}`);
@@ -112,7 +105,6 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     world.toys = buildToysOn(phys, seed, count, { field, band, den: inDen ? b : { x: band.x, y: [0, band.top], z: band.z }, keepOut, floor: (x, z) => (world.sand ? world.sand.field.sample(x, z) : 0), floaters });
     waterKnobs = { floaters, surfaceY: layout.tank?.water ?? WATER_KNOBS.surfaceY };
   }
-  // ?water=0 keeps the toys' real masses but leaves them in air: no buoyancy, no drag.
   world.water = phys.water = new Water(phys, world.toys, { enabled: waterOn(params), knobs: waterKnobs });
   return world;
 }

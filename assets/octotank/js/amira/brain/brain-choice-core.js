@@ -1,8 +1,6 @@
 import { moodTilt } from './brain-mood-core.js';
 import { claimWins } from '../locomotion/loco-carry-core.js';
 
-/* A candidate: { key, kind, family, target, benefits: { meter: amount }, direct, want, opinion, opinionWeight, travel,
-   effort, recency, unreachable, gated, vigor, commit, tier }; every adjustment defaults to 1. */
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 const num = (x, d) => (Number.isFinite(x) ? x : d);
@@ -13,7 +11,7 @@ export function travelFactor(meters, T) {
   return Math.max(T.adjust.travelMin, 1 - T.adjust.travelPerMeter * Math.max(0, num(meters, 0)));
 }
 
-/* 1 when never done; the last window applies only to something she enjoyed. */
+/* Last window applies only when enjoyed. */
 export function recencyFactor(since, enjoyed, T) {
   if (!(since >= 0) || since === Infinity) return 1;
   const R = T.adjust.recency;
@@ -21,8 +19,6 @@ export function recencyFactor(since, enjoyed, T) {
   return 1;
 }
 
-/* Curled for restCurl, then half-sleep, over the horizon; comfort toward `target`, with the settling bonus unless she
-   is already settled. */
 export function restBenefits(m, T, { target = T.comfort.targets.den, settle = true } = {}) {
   const H = T.horizon, curl = Math.min(T.offers.restCurl, H), E = T.energy;
   const energy = (E.curled * curl + E.half * Math.max(0, H - curl)) / 60;
@@ -36,7 +32,6 @@ export function shelterBenefits(m, T) {
   return { comfort: Math.max(0, t - (t - m.comfort) * Math.pow(0.5, T.horizon / T.comfort.halfLife) - m.comfort) };
 }
 
-/* The first row's factor whose bound `since` hasn't reached; 1 past them all, or for a time never stamped. */
 export function windowFactor(since, rows) {
   if (!(since >= 0)) return 1;
   for (const [upTo, f] of rows) if (since < upTo) return f;
@@ -45,8 +40,6 @@ export function windowFactor(since, rows) {
 
 export const unreachableFactor = (since, T) => windowFactor(since, T.adjust.unreachable);
 
-/* (scale × Σ usable × pressure + direct) × tilt, plus the want bonus, times the adjustments. ctx: meters, pressures,
-   mood (a reading with points), rhythm ({ family: × }). Returns the score and every part, for the explanation chain. */
 export function scoreCandidate(c, ctx, T) {
   const m = ctx.meters, P = ctx.pressures, ben = c.benefits ?? {}, parts = {};
   let base = 0;
@@ -67,7 +60,7 @@ export function scoreCandidate(c, ctx, T) {
 
 const byScore = (a, b) => b.score - a.score || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
-/* The best `pool` whose score is at least `cutoff` of the best, drawn with odds ∝ score^power; u in [0, 1). */
+/* u in [0, 1). */
 export function drawTopThree(scored, u, T) {
   const C = T.choice, live = scored.filter((s) => s.score > 0).sort(byScore);
   if (!live.length) return { pick: null, pool: [] };
@@ -87,7 +80,6 @@ const WANT = { inspect: 'new thing', revisit: 'it moved', investigate: 'touched 
 const LANE = { eat: 'starving', rest: 'exhausted', shelter: 'alarmed' };
 const two = (v) => v.toFixed(2).replace(/^0/, '');
 
-/* A meter's pull as a watcher could check it: its line's word when past one, else its name, with the value. */
 export function meterWord(meter, v, flags = {}) {
   const f = flags, word = meter === 'fullness' ? (f.foodFirst ? 'hungry' : f.peckish ? 'peckish' : 'fullness')
     : meter === 'energy' ? (f.exhausted ? 'exhausted' : f.restNow ? 'tired' : f.sleepy ? 'sleepy' : 'energy')
@@ -98,8 +90,6 @@ export function meterWord(meter, v, flags = {}) {
   return Number.isFinite(v) ? `${word} ${two(v)}` : word;
 }
 
-/* What won a scored entry, as "reason → goal": the lane's red line, else its largest term (a meter's pull, the thing's
-   draw, or a want). info: { meters, flags, lane, want (the matching want's kind), fresh, moving }. */
 export function motiveOf(e, info = {}, T) {
   const c = e?.cand ?? {}, m = info.meters ?? {};
   const goal = `${VERB[c.kind] ?? c.kind ?? '?'}${c.target ? ` ${c.target}` : ''}`;
@@ -118,13 +108,11 @@ export function motiveOf(e, info = {}, T) {
   return `${reason ?? 'chosen'} → ${goal}`;
 }
 
-/* A stronger owner always keeps its arm. */
 export function armsFor(owners, arms, tier) {
   return arms.filter((a) => claimWins(owners[a] ?? 'idle', tier));
 }
 
-/* A goal keeps its floor, then one rival must beat it by switchMargin on switchReviews reviews in a row. `lane` forces
-   a goal at once; `bypassFloor` keys (never-seen things) may cut the floor short unless the goal is `protect`ed. */
+// An urgent lane overrides the floor; a fresh target can bypass it only for an unprotected goal.
 export class Selector {
   constructor(T) { this.T = T; this.goal = null; this.streaks = new Map(); this.last = null; }
 
@@ -172,8 +160,6 @@ export class Selector {
   _out(action, why, pool = null) { this.last = { action, why, pool, goal: this.goal }; return this.last; }
 }
 
-/* Each lasts `life` (a project `projectLife`) unless it succeeds, its thing goes, or she falls fully asleep; one event
-   offers perEvent at most, and one source refills once per `refill`. */
 export class Wants {
   constructor(T) { this.T = T; this.list = []; this._fed = new Map(); }
 
@@ -209,7 +195,6 @@ export class Wants {
 
   matches(kind, target) { return this.list.some((w) => w.matches.includes(kind) && (w.target === null || w.target === target)); }
 
-  /* A want that succeeded, or whose thing is gone. */
   drop(kind, target) { this.list = this.list.filter((w) => !(w.matches.includes(kind) && (w.target === null || w.target === target))); }
 
   dropTarget(target) { this.list = this.list.filter((w) => w.target !== target); }

@@ -9,8 +9,7 @@ import { passageAt, passageTangent, passageProject, passageOut } from './loco-pa
 import { register, until } from '../../diag/scenarios.js';
 import { tunnel } from './loco-tunnel-scenario.js';
 
-/* The real squeeze, through the divider's slot or a passage in the rock: she lines up with her mantle trailing straight back, sends three or
-   four arms through to seal beyond, empties her cavity and lengthens as far as the gap asks, and hauls herself through while the near holds push. */
+/* Through the divider's slot or a passage: line up with the mantle trailing, thread arms through, exhale and lengthen as the gap asks, haul. */
 
 const { idle: IDLE, seek: SEEK, planted: PLANTED, station: STATION } = ROLE;
 const NEAR = 1, FAR = 2;
@@ -42,7 +41,7 @@ export class Squeeze {
     this._hold = null;
     this._angPrev = null;
     this.ratio = 1;
-    // Her rest length along her head-to-mantle line, which the lengthening reads against.
+    // Rest length along head-to-mantle, which the lengthening reads against.
     const wHead = Float32Array.from(m.vertexMass, (v, i) => v * sh.regions[i * 3 + 1]);
     const wMantle = Float32Array.from(m.vertexMass, (v, i) => v * sh.regions[i * 3]);
     const restAxis = weightedAxis(sh.positions, wHead, wMantle, sh.count);
@@ -50,7 +49,7 @@ export class Squeeze {
     this._restAxis = restAxis;
     this._section = null;
     this._acc = new Float32Array(sh.count * 3);
-    // What swings when she turns her mantle onto the slot's line: the mantle, never the crown her holds keep on the face.
+    // The mantle swings, never the crown her holds keep on the face.
     this._swing = Float32Array.from({ length: sh.count }, (_, i) => sh.regions[i * 3]);
     this._len = { extent: 0, rms: 0 };
     this._faces = { behind: 0, past: 0, inside: 0, lead: 0 };
@@ -64,18 +63,15 @@ export class Squeeze {
 
   get active() { return this.stage === 'center' || this.stage === 'thread' || this.stage === 'haul'; }
 
-  /* Her rest silhouette's area across her head-to-mantle line, what a passage's narrowest section is weighed against. */
   get section() { const sh = this.loco.mantle.shell; return this._section ??= restSection(sh.positions, sh.count, this._restAxis); }
 
-  /* Through the slot to target, or just there when no panel is in the way: one desire, routed by the hook below. */
   go(target, { urgency = 0.6, via = undefined } = {}) {
     const d = this.loco.want(target, { urgency, source: 'squeeze' });
     if (d && via !== undefined) d.via = via;
     return d ? d.done : Promise.resolve({ arrived: false, failed: 'refused' });
   }
 
-  /* The controller's waypoint hook: a desire whose straight line crosses a panel climbs to the slot first, lines up and
-     threads there, then hauls through; once she is out, the travel is the target's own again. */
+  /* The controller's waypoint hook: a desire crossing a panel climbs to the slot, lines up and threads, then hauls; out, the travel is the target's again. */
   route(loco, d, T) {
     if (d !== this.desire) this._plan(loco, d);
     if (!this.way) return;
@@ -94,16 +90,14 @@ export class Squeeze {
     this.way = r;
     this.times = { start: loco.time };
     this.timedOut = false;
-    // Too small: her hard parts decide, and she doesn't try.
     if (!r.fits) { this.failed = r.kind === 'tunnel' ? `too small: ${r.fit.why}` : 'too small'; this._setStage('refused'); return; }
     this._setStage(r.inside ? 'thread' : 'approach');
   }
 
-  /* A desire that asks for a passage (d.via: one, or true for any) while passages are on, or any desire while she is in a
-     bore: the route through it, weighed by her volume. */
+  /* d.via: one passage, or true for any, while passages are on; any desire while she is in a bore. */
   _tunnelPlan(loco, d) {
     let best = null, bd = Infinity;
-    // In a bore she can't turn or reach behind her, so she goes on out the way her head faces: against her mantle.
+    // In a bore she goes on out the way her head faces, against her mantle.
     const ax = loco.mantle.mantleAxis(this._ax), head = this._want;
     head[0] = -ax[0]; head[1] = -ax[1]; head[2] = -ax[2];
     for (const P of this.passages) {
@@ -114,17 +108,14 @@ export class Squeeze {
     }
     if (!best) return null;
     best.fit = passageFit(best.P, this.section, this.k);
-    // From inside a bore she goes on out, fit or not.
     best.fits = best.fit.fits || best.inside;
     best.tight = best.fit.tight;
     best.lk = { lengthenTarget: 1 + (this.k.lengthenTarget - 1) * best.tight, lengthenK: this.k.lengthenK };
     return best;
   }
 
-  /* How far past the entry mouth p lies along the centerline; out gets its projection. */
   _sigma(p, out = this._pr) { passageProject(this.way.P, p, out); return sigmaOf(this.way, out.s); }
 
-  /* The centerline's unit tangent at sig, signed along the travel. */
   _tan(sig, out) {
     const r = this.way;
     passageTangent(r.P, sOfSigma(r, sig), out);
@@ -132,7 +123,6 @@ export class Squeeze {
     return out;
   }
 
-  /* Approaching, the line-up point; after, the centerline a lead ahead of her crown, out to just past the exit. */
   _routeTunnel(T) {
     const r = this.way;
     if (this.stage === 'approach') { T[0] = r.near[0]; T[1] = r.near[1]; T[2] = r.near[2]; return; }
@@ -141,7 +131,7 @@ export class Squeeze {
     if (sig <= r.L) passageAt(r.P, sOfSigma(r, sig), T); else passageOut(r.P, r.to, sig - r.L, T);
   }
 
-  /* Every free arm rides her through a passage's whole desire, as on the squeeze's own errands. */
+  /* Free arms ride her through a passage's whole desire. */
   carries(loco, d) { return !!d && d === this.desire && this.way?.kind === 'tunnel'; }
 
   _end() {
@@ -171,7 +161,7 @@ export class Squeeze {
 
   usefulness() { return 0; }
 
-  /* While she threads, nothing else starts a stroke: this mode sends its own arms. */
+  /* This mode sends its own arms while she threads; nothing else strokes. */
   choose(loco, a, n, mode) { return this.active && loco.desire === this.desire ? NOOP : mode; }
 
   accept(loco, a, o) {
@@ -185,8 +175,7 @@ export class Squeeze {
     return isFarHold(o.p, r, this.k.farTol);
   }
 
-  /* Every hold stands still until the haul; then each runs the one law along the slot's travel, so a far hold hauls
-     her in and a near one, once she is past it, pushes. */
+  /* Every hold stands still until the haul, then runs the one law along the travel: a far hold hauls her in, a near one pushes once she is past it. */
   rate(loco, a, u) {
     if (this.stage !== 'haul') return 0;
     if (this.way?.kind === 'tunnel') { const t = this._tan(this._sigma(loco.mantle.rootWorld(a, this._p)), this._t); return this._speed() * (t[0] * u[0] + t[1] * u[1] + t[2] * u[2]); }
@@ -216,7 +205,7 @@ export class Squeeze {
     else if (holdAhead(A, p, dir) < -k.behindTol && this.kind[a] === FAR) why = 'behind';
     else if (loco.roleT[a] > k.strokeMax) why = 'long';
     if (!why) return null;
-    // Hand over hand: she lets go only while the rest still bear her; level in a bore, one other hold will do.
+    // Hand over hand: she lets go only while the rest bear her; in a bore one other hold will do.
     const safe = tunnel ? this.holding.some((h, i) => h && i !== a) : releaseSafe(loco.holdF, this.holding, a, true, k);
     if (VOLUNTARY.has(why) && !safe) { this.stats.refused++; return null; }
     return this._released(a, why);
@@ -228,7 +217,7 @@ export class Squeeze {
     return why;
   }
 
-  /* Threading and lining up are not stalls: the stall clock reads her speed along the slot only while she hauls. */
+  /* The stall clock reads her speed along the slot only while she hauls; threading and lining up are not stalls. */
   travel(loco, sp) {
     if (!this.active || loco.desire !== this.desire) return undefined;
     if (this.stage !== 'haul') return sp;
@@ -238,14 +227,11 @@ export class Squeeze {
 
   arrived(loco, d) { return d === this.desire && (this.active || this.stage === 'approach') ? false : undefined; }
 
-  /* Lined up and threading, the near holds stay; the haul lets them go by the safety rule like any wall hold. */
   holdStation(loco, a) { return this.active && this.stage !== 'haul' && loco.desire === this.desire; }
 
-  /* However the desire ends, the passage ends with it. */
   finish() { this._end(); }
 
-  /* A far hold hauls at capHaul, never past what its seal safely bears; through a passage every hold of this mode pulls or
-     pushes only as hard as its narrowest section asks. */
+  /* A far hold hauls at capHaul, never past what its seal bears; in a passage each hold pulls or pushes as hard as the narrowest section asks. */
   cap(loco, a) {
     if (this.stage !== 'haul' || loco.role[a] !== PLANTED || loco.strokeMode[a] !== this) return undefined;
     if (this.kind[a] !== FAR && !(this.way.kind === 'tunnel' && this.kind[a] === NEAR)) return undefined;
@@ -253,11 +239,10 @@ export class Squeeze {
     return Math.min(haul, k.anchorSafety * Math.max(0, loco.holdF[a]));
   }
 
-  /* After the controller each tick: the stage, the arms this mode sends, the haul's cap, the breath, and the muscles. */
   _tick(dt) {
     const L = this.loco, st = L.state.mode;
     if (this.desire && L.desire !== this.desire) { this._end(); return; }
-    // Held (a jet), off, or rigid, her holds are gone and a flight moves her: the passage ends, and a desire still standing replans once she is live.
+    // Held (a jet), off, or rigid: her holds are gone, so the passage ends; a standing desire replans once she is live.
     if (st === 'off' || st === 'held' || st.startsWith('rigid')) { if (this.stage !== 'off') this._end(); return; }
     if (this.stage === 'refused') { L.stop(this.failed); return; }
     if (this.way?.kind === 'tunnel' && (this.stage === 'approach' || this.active)) { const why = this._stale(); if (why) { L.stop(why); return; } }
@@ -282,7 +267,6 @@ export class Squeeze {
     else if (this.stage === 'haul') { this._turn(dt, near + far); this._haul(dt, reaching); }
   }
 
-  /* Arrived at the slot, judged in the face's plane; her holds on the face stand still as stations. */
   _approach() {
     const L = this.loco, r = this.way, c = L.c, n = r.dir, k = this.k;
     const vx = c[0] - r.near[0], vy = c[1] - r.near[1], vz = c[2] - r.near[2], al = vx * n[0] + vy * n[1] + vz * n[2];
@@ -301,8 +285,7 @@ export class Squeeze {
     return isNearHold(n, this.way);
   }
 
-  /* Her mantle turned onto the slot's line, behind her, while two holds give her something to turn against; the field
-     stands in for those arms twisting her body. Returns the cosine she has reached. */
+  /* Needs two holds to turn against; the field stands in for arms twisting her body. Returns the cosine reached. */
   _turn(dt, holds, dir = this.way.dir, K = this.k.turnK) {
     const k = this.k, m = this.loco.mantle, ax = m.mantleAxis(this._ax), w = this._want;
     w[0] = -dir[0]; w[1] = -dir[1]; w[2] = -dir[2];
@@ -330,7 +313,6 @@ export class Squeeze {
     if (far >= k.farHoldsMin) {
       this._setStage('haul');
       this._breath(true);
-      // Every near hold becomes a stroke on the one law along the slot.
       const L = this.loco;
       for (let a = 0; a < L.n; a++) {
         if (L.role[a] !== STATION || !this._near(a)) continue;
@@ -354,7 +336,6 @@ export class Squeeze {
     if (f.behind === 0 && f.inside === 0) this._out();
   }
 
-  /* Through: the breath and the lengthening let go, and her holds carry on as the climb's pulls toward the target. */
   _out() {
     const L = this.loco, pull = L.modes.get('pull') ?? L.modes.get('push');
     this._breath(false);
@@ -364,11 +345,10 @@ export class Squeeze {
       if (pull) L.strokeMode[a] = pull;
     }
     this._setStage('out');
-    // A target in the bore is no place to crawl back into: out of it, that trip is over.
+    // A target in the bore is no place to crawl back into: that trip is over.
     if (this.way?.tIn) L.stop('the target is in the bore');
   }
 
-  /* At the line-up point, or already at the mouth: whatever her feet hold stands still while her first arms go in. */
   _approachTunnel(dt) {
     const L = this.loco, r = this.way, c = L.c, k = this.k, d = Math.hypot(c[0] - r.near[0], c[1] - r.near[1], c[2] - r.near[2]);
     // Close in, she turns onto the line on her feet, so she reaches the mouth head first.
@@ -386,8 +366,7 @@ export class Squeeze {
     this._setStage('thread');
   }
 
-  /* Her crown c beside the centerline at this._pr (the last _sigma) with no rock between them, so she is at the mouth and
-     not on the far side of a wall from it. */
+  /* Crown c beside the centerline at this._pr (the last _sigma) with no rock between: at the mouth, not behind a wall from it. */
   _onLine(c) {
     const r = this.way, pr = this._pr, dist = this.loco.arms.sdf?.distance;
     if (pr.d > this.k.tunnelSide) return false;
@@ -400,7 +379,6 @@ export class Squeeze {
     return true;
   }
 
-  /* Why a crossing not yet in the bore stops (passages off, or the passage fails her fit); null to go on. */
   _stale() {
     const r = this.way, k = this.k;
     if (r.inside || this.stage === 'haul' || this._sigma(this.loco.c) >= 0) return null;
@@ -409,8 +387,6 @@ export class Squeeze {
     return fit.fits ? null : `too small: ${fit.why}`;
   }
 
-  /* The bore's stages: first reaches go in and she turns onto the line on them, then she hauls on holds ahead of her,
-     exhaling and lengthening only as far as the narrowest section asks, until all of her is past the exit mouth. */
   _tickTunnel(dt) {
     const L = this.loco, k = this.k, m = L.mantle, r = this.way;
     let holds = 0, far = 0, reaching = 0, pushing = 0;
@@ -433,7 +409,6 @@ export class Squeeze {
         this.timedOut = !aligned;
         this.times.alignCos = +cos.toFixed(3);
         this._setStage('haul');
-        // Every station hold pushes along the line from behind, as the slot's near holds do.
         for (let a = 0; a < L.n; a++) {
           if (L.role[a] !== STATION) continue;
           L.strokeMode[a] = this; this.kind[a] = NEAR;
@@ -457,8 +432,7 @@ export class Squeeze {
 
   _tunnelHold() { return { exhale: 1, depth: 2 * this.k.cavityShare * this.way.tight, outflow: 0 }; }
 
-  /* Up to `count` idle arms reach ahead into the bore (or past its exit), each to the wall on its own side of the line,
-     the best-placed along the travel first. sig is her crown's distance past the entry mouth. */
+  /* Up to `count` idle arms reach into the bore (or past its exit), each to the wall on its own side of the line, best-placed first. `sig`: her crown's distance past the entry mouth. */
   _sendTunnel(count, sig, kind = FAR) {
     const L = this.loco, A = L.arms, r = this.way, k = this.k, dist = A.sdf?.distance;
     if (!(count > 0) || !L.desire || !dist) return 0;
@@ -482,7 +456,7 @@ export class Squeeze {
     for (const a of pick) {
       const rf = L.mantle.rootFrame(a, this._rf), t = this._t, nrm = this._hn;
       const sg = kind === NEAR ? sig - k.pushBack - 0.015 * sent : Math.min(r.L + k.exitPast, Math.max(0, sig) + (first ? k.reachIn : k.reachAhead) + 0.015 * sent), s = sOfSigma(r, sg);
-      // Across the line toward the side of it her root is on, leaning along its bearing, so the arms spread round the bore.
+      // Across the line toward her root's side, leaning along its bearing, so the arms spread round the bore.
       const c = passageAt(r.P, s, this._p), side = this._a;
       for (let i = 0; i < 3; i++) side[i] = rf.p[i] - c[i] + rf.n[i] * 0.03;
       if (!boreHold(r.P, s, side, dist, k, t, nrm)) continue;
@@ -503,7 +477,7 @@ export class Squeeze {
     return sent;
   }
 
-  /* Send up to `count` idle arms for holds: the best-placed threaders for the far side, the worst for the near face. */
+  /* Sends up to `count` idle arms for holds: the best threaders for the far side, the worst for the near face. */
   _send(kind, count, first = false) {
     const L = this.loco, A = L.arms, r = this.way, k = this.k;
     if (!(count > 0) || !L.desire) return 0;
@@ -526,7 +500,7 @@ export class Squeeze {
       if (kind === NEAR) nearHoldPoint(r, rf.p, rf.n, k, t);
       else if (first) lipPoint(r, rf.p, k, t);
       else farHoldPoint(r, rf.p, k, t);
-      // Suckers turn into what the hold lies on: the near face, the lip's round (toward its center), or the far face.
+      // Suckers face what the hold lies on: the near face, the lip's round (toward its center), or the far face.
       const face = this._f3 ??= [0, 0, 0];
       if (kind === FAR && first) {
         face[0] = r.center[0]; face[1] = r.center[1] - r.ap.halfH - r.ap.thick / 2; face[2] = t[2];
@@ -536,7 +510,6 @@ export class Squeeze {
       }
       if (A.claim && !A.claim(a, 'stroke')) continue;
       const arm = A.arms[a], speed = lerp(arm.knobs.reachSpeed, arm.knobs.bendSpeedMax, L.desire.urgency);
-      // A first reach puts its contact where the chord to the lip ends, so the arm lies along the slot's floor.
       const chord = Math.hypot(t[0] - rf.p[0], t[1] - rf.p[1], t[2] - rf.p[2]);
       const opts = { speed, hold: k.seekMax + 1, face };
       if (kind === FAR && first) opts.contactArc = Math.min(0.5, Math.max(0.1, (chord * k.lipArc) / arm.length));
@@ -571,15 +544,13 @@ export function installSqueeze(loco, opts) {
 
 const r3 = (v) => +(+v).toFixed(3);
 
-/* Through the slot to a floor point beyond the panel: she passes with every shell vertex past the far face within the limit.
-   Form sits beside that, since a rough passage is still one: arms first, turned first, exhaled, lengthened, then strain and volume after 2 s still. */
+/* Passes with every shell vertex past the far face within the limit; form judged alongside: arms first, turned first, exhaled, lengthened, strain and volume after 2 s still. */
 export async function squeeze(ctx, { to = [0.45, 0, 0], urgency = 0.6, limit = SQUEEZE_KNOBS.squeezeLimit, settle = 2, after = 3 } = {}) {
   const { loco, mantle: m } = ctx, sq = loco.modes.get('squeeze');
   if (!loco.canPlant) return { passed: false, failed: 'no plant support in the arms yet' };
   if (!sq) return { passed: false, failed: 'no squeeze mode registered' };
   if (!loco.modes.has('pull')) return { passed: false, failed: 'no pull mode registered' };
   const n = m.shell.count, sh = m.shell, k = sq.k;
-  // Her mantle's far end: the rest shell's vertex farthest along her head-to-mantle line.
   const wHead = Float32Array.from(m.vertexMass, (v, i) => v * sh.regions[i * 3 + 1]), wMantle = Float32Array.from(m.vertexMass, (v, i) => v * sh.regions[i * 3]);
   const ax0 = weightedAxis(sh.positions, wHead, wMantle, n);
   let tip = 0, best = -Infinity;
@@ -591,12 +562,12 @@ export async function squeeze(ctx, { to = [0.45, 0, 0], urgency = 0.6, limit = S
   const ax = [0, 0, 0], tp = [0, 0, 0], len = { extent: 0, rms: 0 };
   const watch = (dt) => {
     w.t += dt;
-    // The mode drops its route as it ends, and she can still be on her way out of the slot then.
+    // The mode drops its route as it ends; she can still be on her way out then.
     if (sq.way) w.way = sq.way;
     const r = w.way, live = sq.stage !== 'off';
     if (!r || sq.stage === 'approach') return;
     const f = faceCounts(m.positions, m.origin, n, r, w.faces);
-    // How far she bulged past the near face before the haul: a crown cupped into the gap, or a real entry.
+    // Bulge past the near face before the haul: a cupped crown or a real entry.
     if (live && sq.stage !== 'haul' && sq.stage !== 'out') w.preLead = Math.max(w.preLead, f.lead);
     if (w.firstIn !== null && w.lastOut === null && f.behind === 0 && f.inside === 0) w.lastOut = r3(loco.time - sq.times.start);
     const crossing = f.behind < n && w.lastOut === null;
@@ -632,7 +603,6 @@ export async function squeeze(ctx, { to = [0.45, 0, 0], urgency = 0.6, limit = S
       const timer = until(loco, () => over || w.lastOut !== null, limit).then(() => ({ arrived: false, failed: w.lastOut !== null ? null : 'timeout' }));
       res = await Promise.race([sq.go(to, { urgency }), timer]);
       over = true;
-      // Through, she carries on toward the target a little while, then everything stops for the still check.
       if (w.lastOut !== null && loco.desire) await until(loco, () => !loco.desire, after);
     } finally { loco.stop('scenario over'); }
     await until(loco, () => false, settle);

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-// Node's headless boot stubs three with no named exports and never mounts the sand, so the TSL names resolve late.
+// Namespace import: Node headless stubs lack named three/tsl exports.
 import * as TSL from 'three/tsl';
 import { TANK } from '../config.js';
 import { section } from '../diag/panel.js';
@@ -9,8 +9,7 @@ import { SandCollider } from './sand-collider.js';
 import { SandContacts } from './sand-contacts.js';
 import { SAND_LOOK, FLAT_CUT, FLAT_RAMP, AO_INTENSITY, TRIPLANAR_MODES, roughnessRange } from './sand-look-core.js';
 
-/* The sand's maps along three axis projections in the bed's unrotated space. The top one is the planar mapping
-   on the mesh's uv with Three's normal map, so flat sand and ?triplanar=0 match the planar look. */
+// Triplanar TSL nodes; top projection uses planar UV + normalMap for ?triplanar=0 parity.
 export function sandNodes(maps, u) {
   const { Fn, texture, uv, positionLocal, normalWorldGeometry, normalMap, transformDirection, cameraViewMatrix, vec3, vec4, float, If, mix, select, smoothstep, dFdx, dFdy } = TSL;
   const weights = () => {
@@ -20,8 +19,7 @@ export function sandNodes(maps, u) {
     const x = select(walls.and(keepX.not()), float(0), wx), z = select(walls.and(keepX), float(0), wz);
     return vec3(x, float(1).sub(x).sub(z), z);
   };
-  /* Side lookups sit in fragment-dependent branches, where derivatives are undefined and Naga rejects them. A toVar is
-     declared where first read, so the gradients are assigned here, inside the Fn but before any If. */
+  // Assign gradients inside Fn before If; first reads inside the branch would emit derivatives Naga rejects.
   const projections = () => {
     const p = positionLocal.mul(u.invTile), uvX = p.zy.toVar(), uvZ = p.xy.toVar(), gx = vec4(0).toVar(), gz = vec4(0).toVar();
     gx.assign(vec4(dFdx(uvX), dFdy(uvX))); gz.assign(vec4(dFdx(uvZ), dFdy(uvZ)));
@@ -37,7 +35,6 @@ export function sandNodes(maps, u) {
   const normal = Fn(() => {
     const { w, top, uvX, uvZ, gx, gz } = projections(), N = normalWorldGeometry, s = u.relief;
     const result = normalMap(texture(maps.normal, top), u.relief2).mul(w.y).toVar();
-    // Whiteout blends in world space: X projects (z, y) and Z projects (x, y), each tangent sample riding the true normal.
     If(w.x.greaterThan(0), () => {
       const t = texture(maps.normal, uvX).grad(gx.xy, gx.zw).xyz.mul(2).sub(1);
       result.addAssign(transformDirection(vec3(N.x.mul(t.z.abs()), N.y.add(t.y.mul(s)), N.z.add(t.x.mul(s))), cameraViewMatrix).mul(w.x));
@@ -51,7 +48,7 @@ export function sandNodes(maps, u) {
   return {
     color: blend(maps.albedo, (s) => s.rgb),
     roughness: mix(u.roughLo, u.roughHi, blend(maps.roughness, (s) => s.g)),
-    // The AO map's intensity, applied here because an aoNode replaces the material's aoMap path.
+    // Apply AO intensity manually; aoNode bypasses material.aoMapIntensity.
     ao: blend(maps.ao, (s) => s.r).sub(1).mul(AO_INTENSITY).add(1),
     normal,
   };
@@ -141,7 +138,7 @@ export class TankSand {
     side.setAttribute('position', new THREE.BufferAttribute(sidePositions, 3).setUsage(THREE.DynamicDrawUsage));
     side.setAttribute('uv', new THREE.BufferAttribute(sideUV, 2).setUsage(THREE.DynamicDrawUsage)); side.setIndex(indices);
     this.skirt = new THREE.Mesh(side, material); this.skirt.name = 'Sand bed edges'; this.skirt.frustumCulled = false; scene.add(this.skirt);
-    // Buried scenery caps end at the glass plane; a slight overlap keeps the sand edge in front of them.
+    // Slight overlap keeps sand edges in front of scenery caps at the glass plane.
     for (const mesh of [this.mesh, this.skirt]) mesh.scale.set(1 + 0.0015 / f.width, 1, 1 + 0.0015 / f.depth);
     this.sync(true);
     this.installControls();
@@ -155,7 +152,6 @@ export class TankSand {
     return ((at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b) * 0.003 * this.knobs.relief;
   }
 
-  /* The material's uniforms from the knobs: tile size and relief (the panel's controls), triplanar mode, roughness floor. */
   look() {
     const k = this.knobs, u = this.u;
     if (!u) return;
@@ -222,7 +218,7 @@ export class TankSand {
   reset() { this.field.reset(); this.maskPose = null; this.rebuildMask(); this.collider.update(true); this.sync(true); }
 
   installControls() {
-    const controls = section('Sand');
+    const controls = section('sand');
     this.actions = [
       { name: 'Reset sand', label: () => 'Reset sand', run: () => this.reset() },
       { name: 'Rebuild sand mask', label: () => 'Rebuild sand mask', run: () => { this.maskPose = null; this.rebuildMask(); } },
@@ -237,9 +233,12 @@ export class TankSand {
         ['Excavation limit', 'limit', [0.01, 0.02, 0.03, 0.04], (v) => `${Math.round(v * 100)} cm`],
         ['Roughness floor', 'roughFloor', [0, 0.3, 0.45, 0.6, 0.75], (v) => (v ? `${v}` : 'off (raw map)')],
         ['Triplanar sharpness', 'sharpness', [2, 4, 8, 16], (v) => `${v}`],
-      ].map(([name, key, values, format]) => ({ type: 'range', name, values, get: () => this.knobs[key], label: () => `${name}: ${format(this.knobs[key])}`,
+      ].map(([name, key, values, format]) => ({ immediate: ['tileSize', 'relief', 'roughFloor', 'sharpness'].includes(key), type: 'range', name, values, get: () => this.knobs[key], label: () => `${name}: ${format(this.knobs[key])}`,
         set: (value) => { this.knobs[key] = value; if (key === 'unevenness' || key === 'limit') this.reset(); else this.sync(); } })),
-      { name: 'Triplanar sand', label: () => `Triplanar: ${this.knobs.triplanar}`,
+      { immediate: true, name: 'Triplanar sand', switch: 'triplanar',
+        value: () => this.knobs.triplanar === 'off' ? '0' : this.knobs.triplanar === 'walls' ? 'walls' : '',
+        pick: (value) => { this.knobs.triplanar = value === '0' ? 'off' : value === 'walls' ? 'walls' : 'on'; this.look(); },
+        label: () => `Triplanar: ${this.knobs.triplanar}`,
         run: () => { const modes = ['on', 'walls', 'off']; this.knobs.triplanar = modes[(modes.indexOf(this.knobs.triplanar) + 1) % modes.length]; this.look(); } },
     ];
     for (const action of this.actions) controls.add(action);

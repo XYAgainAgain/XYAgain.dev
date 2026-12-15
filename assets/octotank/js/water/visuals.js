@@ -1,30 +1,28 @@
 import { TANK } from '../config.js';
 import { section } from '../diag/panel.js';
-import { VISUAL_KNOBS, Waves, Flow } from './water-core.js';
+import { Waves, Flow } from './water-core.js';
 import { Surface } from './surface.js';
 import { Particles } from './particles.js';
-import { WaterObstacles } from './obstacles.js';
 import { Breaches } from './breaches.js';
-import { Circulation } from './currents.js';
 import { Displacements } from '../tank/toy-ripples.js';
 
 export class WaterVisuals {
   constructor({ renderer, scene, camera, ctx, jet, seed, enabled = true, occupancy = null }) {
     Object.assign(this, { renderer, scene, camera, ctx, jet });
-    this.knobs = { ...VISUAL_KNOBS, sourceX: -TANK.w / 2 + 0.08, sourceZ: -TANK.d / 2 + 0.06 };
+    this.knobs = ctx.flow.knobs;
     for (const key of ['reflectionHz', 'refractionHz']) Object.defineProperty(this.knobs, key, {
       enumerable: true, get: () => this.knobs.opticsHz, set: (value) => { this.knobs.opticsHz = value; },
     });
     this.enabled = enabled;
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    this.waves = new Waves(TANK.w, TANK.d, 128, Math.round(128 * TANK.d / TANK.w));
-    this.obstacles = new WaterObstacles(ctx.phys, this.waves);
-    this.obstacles.update(ctx.water.knobs.surfaceY);
-    this.currents = new Circulation(this.waves, this.knobs, seed);
-    this.currents.update(this.obstacles.bakes);
+    const { obstacles, currents } = ctx.flow;
+    this.obstacles = obstacles; this.currents = currents;
+    const { nx, nz } = currents.waves;
+    this.waves = new Waves(TANK.w, TANK.d, nx, nz);
+    this.waves.setObstacles(obstacles.mask);
+    this.generation = obstacles.bakes;
     this.breaches = new Breaches(ctx.mantle, ctx.arms, this.waves);
     this.displacements = new Displacements(ctx.toys, this.waves);
-    // The overflow is already running when the page opens.
     if (enabled && !this.reduced.matches) for (let i = 0; i < 960; i++) this.waves.advance(1 / 120, this.knobs);
     this.flow = new Flow(TANK.w, TANK.h, TANK.d);
     this.surface = new Surface(renderer, scene, camera, this.waves, ctx.water.knobs.surfaceY, this.knobs, { occupancy });
@@ -36,10 +34,10 @@ export class WaterVisuals {
     this.metrics = { updates: 0, updateMs: 0, reflectionMs: 0, reflections: 0 };
     this.wasReduced = this.reduced.matches;
     this.surface.setVisible(enabled);
-    this.action = { key: 'v', name: 'Show/hide water', label: () => 'Show/hide water', run: () => { if (!this.disposed) this.setVisible(!this.enabled); } };
-    section('view').add(this.action);
-    this.maskAction = { name: 'Rebuild water mask', label: () => 'Rebuild water mask', run: () => this.rebuildMask() };
-    section('view').add(this.maskAction);
+    this.action = { key: 'v', name: 'Show/hide water', label: () => `Water: ${this.enabled ? 'shown' : 'hidden'}`, run: () => { if (!this.disposed) this.setVisible(!this.enabled); } };
+    section('show').add(this.action);
+    this.maskAction = { immediate: false, name: 'Rebuild water mask', label: () => 'Rebuild water mask', run: () => this.rebuildMask() };
+    section('water-look').add(this.maskAction);
     this.qualityActions = [
       ['Reflection resolution', 'reflectionResolution', [128, 256, 384, 512, 1024, 2048, 4096], 'px'],
       ['Water optics rate', 'opticsHz', [5, 10, 15, 20, 30, 60, 120], 'Hz'],
@@ -47,14 +45,12 @@ export class WaterVisuals {
       type: 'range', name, values, get: () => this.knobs[knob], label: () => `${name}: ${this.knobs[knob]} ${unit}`,
       set: (value) => { if (!this.disposed) { this.knobs[knob] = value; this.surface.lastReflection = -Infinity; this.surface.refraction.last = -Infinity; } },
     }));
-    for (const action of this.qualityActions) section('view').add(action);
+    for (const action of this.qualityActions) section('water-look').add(action);
   }
 
   rebuildMask() {
     if (this.disposed) return;
-    this.obstacles.invalidate();
-    this.obstacles.update(this.ctx.water.knobs.surfaceY);
-    this.currents.update(this.obstacles.bakes);
+    this.ctx.flow.rebuild();
     this.uploadAt = -Infinity;
     return { generation: this.obstacles.bakes, regions: this.currents.regions.length, bakeMs: this.obstacles.bakeMs };
   }
@@ -97,8 +93,11 @@ export class WaterVisuals {
     if (!this.enabled) return;
     const started = performance.now(), count = this.collect(), k = this.knobs, level = this.ctx.water.knobs.surfaceY;
     let refresh = this.surface.level.value !== level;
-    if (this.obstacles.update(level)) refresh = true;
-    this.currents.update(this.obstacles.bakes);
+    if (this.generation !== this.obstacles.bakes) {
+      this.waves.setObstacles(this.obstacles.mask);
+      this.generation = this.obstacles.bakes;
+      refresh = true;
+    }
     if (this.reduced.matches !== this.wasReduced) {
       this.wasReduced = this.reduced.matches;
       this.flow.data.fill(0);
@@ -153,7 +152,6 @@ export class WaterVisuals {
     if (this.action.button) this.action.button.disabled = true;
     if (this.maskAction.button) this.maskAction.button.disabled = true;
     for (const action of this.qualityActions) if (action.button) action.button.disabled = true;
-    this.obstacles.dispose();
     this.particles.dispose(); this.surface.dispose();
   }
 }

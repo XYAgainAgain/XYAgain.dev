@@ -12,20 +12,19 @@ import { ensure, prebuild, _build, _measure, _name, clearances, route, _reuse, s
 import { _course, _cut, _recheck, _pose, _pull, _liftAim, _stationDir, _expectT, _slow, _room, _aim, _touchdown, _landing, _facing, _live, _drift, _faceCount, _faceHolds } from './loco-swim-guide.js';
 import { _drawRoute, installSwimControls } from '../../diag/swim-diag.js';
 
-/* Her head-first swim to real places: a route through the rock from a clearance grid, flown as the Jet's guide with her
-   weight held up and her body kept near level, ending over a perch she parachutes onto. ?swim=0 turns it off. */
+/* ?swim=0 turns it off. */
 
 const UPRIGHT = 0.7;
 
 export const SWIM_FLOW_KNOBS = {
-  cancelT: 1,             // s a swim cut short glides before locomotion has her back
-  // Rock under her this far under the top's plane, or this far along it from the spot, is another surface: the trip missed.
-  // Measured landings on the top sit 0–0.2 m over its plane and up to 0.46 m along it; those off a ledge, 0.15 m under or more.
+  cancelT: 1,             // s a cut-short swim glides
+  // Rock this far under the top's plane, or along it from the spot, is another surface: a miss.
+  // Landings on the top measure 0–0.2 m over the plane, up to 0.46 m along; off a ledge, 0.15 m under or more.
   missDrop: 0.07,         // m
   missOff: 0.5,           // m
-  fastRoute: true,        // routes on reused tables with grid-bounded traces, the grid built at load, and replans reused
-  memoT: 2,               // s a route stays reusable for a replan from the same cell to the same place
-  slopeFar: 0.4,          // m from rock past which the grid bound reads slope 1, its samples capped there
+  fastRoute: true,        // reused tables, grid-bounded traces, grid built at load
+  memoT: 2,               // s a route stays reusable
+  slopeFar: 0.4,          // m from rock past which the grid bound reads slope 1
 };
 
 /* Mirrors the centroid Jet._body reads, for a swim planned before the Jet runs. */
@@ -43,18 +42,18 @@ export class Swim {
     this.jet = jet;
     this.knobs = { ...SWIM_KNOBS, ...SWIM_FLOW_KNOBS, ...LAND_KNOBS, ...HOVER_KNOBS };
     this.para = { ...PARA_KNOBS };
-    // A separate stream for perch picks: nothing draws from it while swims are off.
+    // A separate stream: nothing draws from it while swims are off.
     this.rng = createRng(deriveSeed(seed, 6653));
     this.grid = null;
     this.perches = [];
     this.groups = [];
     this.body = null;
     this.buildMs = 0;
-    this.trip = null;         // the swim in flight, which the guide reads every tick
-    this.last = null;         // how the last swim went, for the panel and the probes
-    this.pieces = null;       // the layout's pieces, when the page hands them over, to name the perches
+    this.trip = null;
+    this.last = null;
+    this.pieces = null;       // the layout's pieces, to name the perches
     this.view = null;
-    this.say = null;          // the page's status line, when it hands it over
+    this.say = null;
     this.stats = { holds: 0, holdT: 0, letGos: 0 };
     this._c = [0, 0, 0]; this._sp = [0, 0, 0]; this._up = [0, 0, 0]; this._b3 = [1, 0, 0]; this._clr = {}; this._aimK = {};
     const self = this, k = this.knobs, pk = this.para;
@@ -108,7 +107,6 @@ export class Swim {
 
   clearances() { return clearances.call(this); }
 
-  /* A swim of len m's share of her oxygen debt, as priceTrip charges it. */
   breathFor(len) { const jk = this.jet.k; return (len * jk.swimDebt) / Math.max(1e-3, jk.jetMeters); }
 
   route(from, to, d = null, fresh = false) { return route.call(this, from, to, d, fresh); }
@@ -133,8 +131,7 @@ export class Swim {
 
   speedAt(e) { const k = this.knobs; return lerp(k.speedCalm, k.speedRestless, clamp(e, 0, 1)); }
 
-  /* The chooser's swim row for desire d at energy e (her speed from `pace`): priceTrip's `swim` input, with the plan to
-     launch. Null while off. */
+  /* priceTrip's `swim` input at energy e (speed from `pace`), with the plan to launch. Null while off. */
   offer(d, e, pace = e, rock = false) {
     if (!this.on || !this.ensure()) return null;
     const c = massCentroid(this.loco.mantle, this._c), target = this.surfaceAt(d.perch?.p ?? d.point), k = this.knobs;
@@ -152,8 +149,7 @@ export class Swim {
     };
   }
 
-  /* Flies plan { target, route } as a swim at `speed` m/s for desire d (or none); `station` holds her at the target.
-     Returns true, or why not; a launch the perch defers and that is then refused goes to refused(why) instead. */
+  /* Flies plan { target, route } at `speed` m/s for desire d; `station` holds her at the target. Returns true, or why not; a launch the perch defers and then refuses goes to refused(why). */
   start(plan, { speed = null, reason = 'swim', d = null, refused = null, offPerch = false, station = null } = {}) {
     const ready = this.ready(offPerch);
     if (ready !== true) return ready;
@@ -167,8 +163,7 @@ export class Swim {
     if (this.loco.perchMode?.defer(later)) return true;
     const k = this.knobs, v = Number.isFinite(speed) && speed > 0 ? speed : k.speedCalm, was = this.trip;
     const R = plan.route, target = plan.target, P = this.loco.pushMode;
-    // Off a face she pushes from the arms holding it, taken before the launch lets them go; a perch's feet never push,
-    // even on its deferred launch.
+    // Off a face she pushes from the arms holding it, taken before the launch lets them go; a perch's feet never push, even deferred.
     const holds = P?.on && !this.loco.perching && !offPerch ? P.prepare() : null;
     this._touched = false;
     this.trip = { target, points: R.points, idx: 1, off: [0, 0, 0], d, speed: v, maxT: this._expectT(R.points, v) * k.slack + k.launchT + (station ? this._holdT() : 0), replans: 0, ticks: 0, dir: station?.dir ? [...station.dir] : [0, 0, 0], bear: null, station, hold: null, face: [0, 0, 0] };
@@ -177,7 +172,6 @@ export class Swim {
     // The thrust axis's angle off her crown's plane as she sets off upright, so a level body aim keeps her belly-down.
     const ax = this.jet.axis, up = this.loco.mantle.up(this._up);
     this.trip.tilt = Math.asin(clamp(-(ax[0] * up[0] + ax[1] * up[1] + ax[2] * up[2]), -1, 1));
-    // Sealed arms she launches with let go; an arm gripping a toy keeps it.
     P?.begin(holds);
     for (let a = 0; a < this.jet.owned.length; a++) if (this.jet.owned[a] && !P?.holding(a)) this.loco.arms.releaseSeals?.(a);
     this.last = { reason, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(R.length), minClear: r3(R.minClear), startLeg: r3(R.startLeg), replans: 0, cut: null, landed: null };
@@ -185,8 +179,7 @@ export class Swim {
     return true;
   }
 
-  /* A swim to point p, priced against the crawl as a click's or a key's trip is: true once she sets off, false when the
-     trip isn't the swim's to price (the caller crawls), or why no way there reaches it, with no desire left behind. */
+  /* Priced against the crawl as a click's or key's trip is: true once she sets off, false when the crawl takes it, or why no way there reaches it, with no desire left behind. */
   ask(p, { urgency = 0.3, source = 'click' } = {}) {
     if (!this.on || !this.ensure()) return false;
     const L = this.loco, tk = L.wander?.travel?.knobs ?? TRAVEL_KNOBS, target = this.surfaceAt(p), jet = L.jetMode;
@@ -195,7 +188,7 @@ export class Swim {
     // The floor from the floor, and the glass low enough to climb, stay the crawl's, unless the straight way meets rock.
     const up = target.kind === 'top' ? target.p[1] >= this.knobs.minY : target.p[1] > tk.reachY;
     if (!up && !(c[1] >= tk.swimRise) && !L.tripMode?.blockedTo(target)) return false;
-    // Mid-swim she turns for the new place when it has a route from where she is and her breath covers it.
+    // Mid-swim she turns for the new place when it has a route and her breath covers it.
     const T = this.trip;
     if (T && jet.phase === 'thrust' && jet.guide === this.guide) {
       const r = this.route(c, target.a);
@@ -219,8 +212,7 @@ export class Swim {
     const price = priceTrip({ flat, rise: Math.max(0, p[1] - 0.05), energy: e, debt: jet.debt.debt, jet: 'asked to swim', swim }, { speedCalm: L.knobs.speedCalm, speedHurried: L.knobs.speedHurried, jetMeters: jet.k.jetMeters }, tk);
     const one = price.modes.one, best = one && price.best === 'one' ? (one.via === 'swim' ? 'swim' : 'crawl') : price.best;
     this.priced = { best, swim: price.modes.swim?.why ?? null, ...(one ? { one: one.via } : {}) };
-    // A refused launch falls back to the crawl, as Travel's does; a place the crawl can't reach either is no trip, a face
-    // included, though the chooser rules the crawl out only for perches.
+    // A refused launch falls back to the crawl; a place the crawl can't reach is no trip, a face included (the chooser rules the crawl out only for perches).
     const crawls = price.modes.crawl.ok && swim.crawl !== false;
     const r = best === 'swim' ? this.start(swim.plan, { speed: swim.speed, reason: source, d, refused: () => { if (!crawls) L.stop('no way there'); } }) : null;
     if (r === true) return true;
@@ -233,7 +225,7 @@ export class Swim {
   /* Draws from the perch stream only while swims are on. */
   perchCoin() { const s = this.knobs.perchShare; return this.on && s > 0 && this.rng.next() < s; }
 
-  /* A perch spot for Wander: a perch other than the one she is on, then a spot on it, both from the perch stream. */
+  /* A perch other than the one she is on, then a spot on it, both from the perch stream. */
   pickPerch(c) {
     if (!this.ensure()) return null;
     const near = (spots) => spots.some((s) => Math.hypot(s.p[0] - c[0], s.p[1] - c[1], s.p[2] - c[2]) < 0.15);
@@ -250,7 +242,7 @@ export class Swim {
 
   _landable() { return _landable.call(this); }
 
-  /* A hop's launch from her centroid toward floor spot p meets something in its first `run` m. */
+  /* A hop's launch toward floor spot p meets something in its first `run` m. */
   hopBlocked(p, run = 0.2) {
     if (!this.ensure()) return false;
     const c = massCentroid(this.loco.mantle, this._c), dx = p[0] - c[0], dz = p[2] - c[2], f = Math.hypot(dx, dz);
@@ -295,7 +287,6 @@ export class Swim {
     return 'let go';
   }
 
-  /* Hold where she is on the swim under way, then carry on; true, or why not. */
   pause({ look = null, why = 'pause' } = {}) {
     const T = this.trip, J = this.jet, k = this.knobs;
     if (!this.on || !k.hover) return 'hovers off';
@@ -307,8 +298,7 @@ export class Swim {
     return true;
   }
 
-  /* 'let go' drops her into the parachute; any other `why` ends the hold as its `then` says. On the way to a station, any
-     `why` lets go where she is. */
+  /* 'let go' drops her into the parachute; any other `why` ends the hold as its `then` says. On the way to a station, any `why` lets go where she is. */
   release(why = 'done') {
     const T = this.trip;
     if (T?.hold) T.hold.end = why;
@@ -317,7 +307,7 @@ export class Swim {
     return true;
   }
 
-  /* Hold station at p until released or winded, then let go into the parachute; true once she sets off, or why not. */
+  /* Holds station at p until released or winded, then lets go into the parachute; true once she sets off, or why not. */
   hover(p, { look = null, why = 'hover', d = null, speed = null, tag = null } = {}) {
     if (!this.on || !this.knobs.hover) return 'hovers off';
     if (!this.ensure()) return 'no world';
@@ -359,7 +349,7 @@ export class Swim {
     if (!T) return;
     // A plain jet or a hop started over this swim's glide ends the swim unscored.
     if (j.guide !== this.guide) { if (what === 'start') { if (this.last) this.last.cut ??= 'superseded'; this.trip = null; } return; }
-    // Her trailing arms hold onto nothing while she swims: a seal on the rock she threads past holds her back.
+    // Trailing arms hold onto nothing while she swims: a seal on passing rock holds her back.
     if (what === 'thrust') { const A = this.loco.arms, P = this.loco.pushMode; for (let a = 0; a < j.owned.length; a++) if (j.owned[a] && A.anchorCount?.[a] > 0 && !P?.holding(a)) A.releaseSeals?.(a); }
     if (what === 'end') {
       if (this.last) this.last.cut = j.last.ended;
@@ -369,11 +359,11 @@ export class Swim {
     }
     if (what !== 'land') return;
     const L = this.loco, c = j.c, p = T.target.p, n = T.target.n;
-    // A swim cut short to a place the crawl can't reach is no trip; one the crawl reaches is crawled the rest of the way.
+    // A swim cut short to a place the crawl can't reach is no trip; one the crawl reaches is crawled the rest.
     if (T.failed && T.d && L.desire === T.d && !reachable(T.d.point, TANK, L.wander?.travel?.knobs ?? TRAVEL_KNOBS)) L._finish(false, `swim ${T.failed}`);
     const rx = c[0] - p[0], ry = c[1] - p[1], rz = c[2] - p[2], rn = rx * n[0] + ry * n[1] + rz * n[2];
     let held = 0;
-    // Down on a face, the arms sealed there become stations, so the climb takes her from where she landed.
+    // Down on a face, arms sealed there become stations, so the climb takes her from where she landed.
     if (T.target.kind === 'face' && j.last.landed && !T.failed && L.canPlant) for (const [a, o] of this._faceHolds(n)) if (L.plantStation(a, o)) held++;
     if (this.last) Object.assign(this.last, { ...(T.letGo ? { letGo: true } : {}), landed: !!j.last.landed, failed: T.failed ?? null, off: r3(Math.hypot(rx - rn * n[0], ry - rn * n[1], rz - rn * n[2])), above: r3(rn), up: r3(L.mantle.up(this._up)[1]), held, glideT: j.last.glideT });
     if (L.knobs.go && T.d?.goPerch === T.target) {
@@ -394,7 +384,6 @@ export class Swim {
     this.stats.letGos++;
   }
 
-  // The first rock or sand straight under c.
   _below(c) {
     const t = this.loco.arms.phys?.terrain, sand = t?.field?.sample ? t.field.sample(c[0], c[2]) : 0, n = this._sp;
     let y = c[1];
@@ -418,7 +407,6 @@ export class Swim {
 const r3 = (v) => +(+v).toFixed(3);
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-/* Install beside the Jet: loco.swimMode, loco.swim(p, opts), and the panel's controls. */
 export function installSwim(loco, jet, { seed = 1 } = {}) {
   const swim = new Swim(loco, jet, { seed });
   loco.swimMode = swim;

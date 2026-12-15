@@ -2,16 +2,15 @@ import { segmentClearance, routeFoot, flatLength } from './swim-route-core.js';
 import { clamp } from './loco-travel-core.js';
 import { section } from '../../diag/panel.js';
 
-/* One route for a routed trip: the test that makes a trip routed, the crawl that follows the swim's route out from behind
-   rock, and the mantle's measured share of a swim's breath that prices the route. ?onetrip=0 (or ?hybrid=0) turns it off. */
+/* One route for a routed trip: the straight-crawl test, the crawl that follows the swim's route out from behind rock, and the mantle's measured share of a swim's breath that prices it. ?onetrip=0 (or ?hybrid=0) turns it off. */
 
 export const TRIP_KNOBS = {
   rise: 1,                // a route leg climbing more than this × its flat run is the climb's; the routed crawl hands over at its foot
-  check: 6,               // ticks between line checks: the straight way open, or the next waypoint in sight
-  tol: 0.01,              // m a straight line may dip under the rock clearance at either of its ends
-  replans: 3,             // fresh routes a stalled crawl may plan from where it stands
-  shareTau: 10,           // s the mantle's measured share of a swim's breath averages over
-  near: 0.35,             // m: a surface this near a stretch of route lets the crew help there (the contact reading's pull reach)
+  check: 6,               // ticks between line checks
+  tol: 0.01,              // m a straight line may dip under the rock clearance at either end
+  replans: 3,             // fresh routes a stalled crawl may plan
+  shareTau: 10,           // s the measured breath share averages over
+  near: 0.35,             // m: a surface this near a route stretch lets the crew help (the contact reading's pull reach)
 };
 
 const SOURCES = new Set(['wander', 'click', 'key', 'go', 'brain']);
@@ -40,8 +39,7 @@ export class Trip {
 
   _rock() { return this.loco.arms.phys?.rockwork?.field ?? null; }
 
-  /* The straight line from c to e keeps her girth off the rock, or as much as either end has; true with no rock field,
-     false with an end that isn't finite. */
+  /* Keeps her girth off the rock, or as much as either end has; true with no rock field, false for a non-finite end. */
   clear(c, e) {
     const f = this._rock();
     if (!f) return true;
@@ -51,7 +49,7 @@ export class Trip {
     return segmentClearance(sd, c, e, need) >= need;
   }
 
-  /* A leg from c to e keeps her girth off the rock, or what she has at c; unlike clear(), the end gets no allowance. */
+  /* Like clear(), but the end gets no allowance. */
   clearTo(c, e) {
     const f = this._rock();
     if (!f) return true;
@@ -67,7 +65,6 @@ export class Trip {
     return out;
   }
 
-  /* A straight crawl from her crown to target t meets rock. */
   blockedTo(t) {
     if (!this.on || !t || !this.swim.ensure()) return false;
     const b = !this.clear(this.loco.c, this.lift(t, this._e));
@@ -75,8 +72,7 @@ export class Trip {
     return b;
   }
 
-  /* The mantle's expected share of a swim's breath along route r: the crew's measured mean where a surface lies within
-     reach of the route, the open water's elsewhere. 1 while the crew is off. */
+  /* The mantle's share of a swim's breath along route r: the crew's measured mean where a surface lies within reach, the open water's elsewhere. 1 while the crew is off. */
   shareFor(r) {
     const s = this.share, k = this.loco.knobs;
     if (!r || !k.swimTouch || !(s.n > 0) || (s.near === 1 && s.open === 1)) return 1;
@@ -100,21 +96,20 @@ export class Trip {
     s.n++;
   }
 
-  /* The controller's waypoint hook, last in line: while a straight crawl to the trip's place meets rock, her travel is the
-     swim route's next waypoint, then the place's own again once the straight way opens or she stands at its climb's foot. */
+  /* The controller's waypoint hook, last in line: while a straight crawl meets rock, her travel is the swim route's next waypoint, then the place's own once the straight way opens or she stands at its climb's foot. */
   route(loco, d, T) {
     const now = loco.time, gap = now - this._at > 2.5 * (loco._dt > 0 ? loco._dt : 1 / 60);
     this._at = now;
     if (!this.on || !SOURCES.has(d.source) || loco.flipped) { this.d = null; this.plan = null; return; }
     const sq = loco.modes.get('squeeze');
     if (sq?.way && sq.desire === d) return;
-    // A hold (a swim handed back, a probe), a righting, or a Tip leaves her elsewhere: plan again from where she is.
+    // A hold, a righting, or a Tip leaves her elsewhere: plan again from where she is.
     if (d !== this.d || gap || this._moved !== loco.mantle.moved) this._plan(d, 0);
     let P = this.plan;
     if (!P) return;
     const k = this.knobs, c = loco.c, checked = this._tick++ % k.check === 0;
     if (P.done) {
-      // Stalled with the straight way shut again (_desire zeroes phase before this hook, so the stall clock is read).
+      // Stalled with the straight way shut again (_desire zeroes phase before this hook, so the stall clock reads).
       if (!(checked && this._stalled(loco, P) && P.replans < k.replans && !this.clear(c, P.e))) return;
       this._plan(d, P.replans + 1);
       P = this.plan;
@@ -127,7 +122,7 @@ export class Trip {
     // Past the foot of its first climb the route runs through water no crawl follows, so the climb takes the trip there.
     if (P.idx >= P.foot && this._near(P.pts[P.idx], c)) return this._hand(P, 'foot');
     if (checked || moved) {
-      // The farthest waypoint up to the foot with a clear leg from her; a waypoint dropped to her crown's height can sit in low rock.
+      // The farthest waypoint up to the foot with a clear leg; one dropped to her crown's height can sit in low rock.
       let j = P.foot;
       while (j >= P.idx && !this.clearTo(c, this._floor(P.pts[j], c, e))) j--;
       if (j < P.idx) return this._unstick(d, P, 'leg');
@@ -141,10 +136,8 @@ export class Trip {
     this.stats.followT += loco._dt > 0 ? loco._dt : 0;
   }
 
-  // Stalled at least a stall's onset since this plan began.
   _stalled(loco, P) { return loco.stall.t >= loco.knobs.stallT && loco.time - P.at >= loco.knobs.stallT; }
 
-  /* A route she can't follow from here: a fresh one from where she stands, or after `replans` the place's own travel. */
   _unstick(d, P, why) {
     if (P.replans < this.knobs.replans) this._plan(d, P.replans + 1);
     else this._hand(P, why);
@@ -173,10 +166,8 @@ export class Trip {
     if (!replans) this.stats.routed++;
   }
 
-  /* However the desire ends, its route goes with it. */
   finish() { this.d = null; this.plan = null; }
 
-  /* How the routed crawl went for desire d, for the probes. */
   lastFor(d) {
     const P = this.log.get(d);
     return P ? { routed: !!P.pts, ended: P.ended, followT: +P.followT.toFixed(2), replans: P.replans, flat: P.flat != null ? +P.flat.toFixed(3) : null } : null;
@@ -185,10 +176,18 @@ export class Trip {
   label() { return this.on ? `One trip: routed ${this.stats.routed}, followed ${this.stats.followT.toFixed(0)} s` : 'One trip: off'; }
 }
 
-/* Install beside the swim, after the climb and the squeeze, so this route hook runs last: loco.tripMode and its switch. */
+/* Install after the climb and the squeeze, so this route hook runs last. */
 export function installTrip(loco, swim) {
   const trip = new Trip(loco, swim);
   loco.tripMode = trip;
-  section('loco').add({ name: 'One trip', label: () => trip.label(), run: () => { loco.knobs.oneTrip = !loco.knobs.oneTrip; trip.finish(); } });
+  section('travel').add({
+    name: 'One trip',
+    switch: 'onetrip',
+    on: () => !!loco.knobs.oneTrip,
+    label: () => `One trip: ${loco.knobs.oneTrip ? 'on' : 'off'}`,
+    hint: 'Follows one route for the whole trip when hybrid crawl-swim is on.',
+    status: () => trip.label().slice('One trip: '.length),
+    run: () => { loco.knobs.oneTrip = !loco.knobs.oneTrip; trip.finish(); },
+  });
   return trip;
 }

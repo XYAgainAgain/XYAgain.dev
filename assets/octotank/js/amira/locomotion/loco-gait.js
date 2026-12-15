@@ -12,29 +12,26 @@ export function _arms(dt) {
   const up = m.up(this._f3), level = up[1] > 0.7;
   const eYaw = level ? wrap(pose.yawCmd - pose.yaw) : 0;
   const band = pose.knobs?.deadband ?? 0.3, turning = Math.abs(eYaw) > band * 0.3;
-  // Standing, she turns only when told to (pose.command), on stations planted from the arms sealed on the floor;
-  // attention and the idle drift leave the turning to her eyes, which keeps a resting body still.
+  // At rest, attention turns the eyes. Only pose.command recruits stations to turn the body.
   this._calmT = turning && (!k.stationCalmCmd || Number.isFinite(pose.command)) ? 0 : this._calmT + dt;
   if (!d && level && Number.isFinite(pose.command) && Math.abs(eYaw) > band * 0.3 && this.canPlant) { if (this.anchorDown() > 0) this.stanceOn = false; }
-  // The stance: with nowhere to go and nothing planted, each patch holds where she settled, until a stroke plants.
   if ((d ? st.planted > 0 : st.stations > 0) || this.perching) this.stanceOn = false;
   else if (!this.stanceOn && !d && !this.flipped && this.settleT >= k.stanceSettle) {
     for (let a = 0; a < this.n; a++) m.rootWorld(a, this._p3), this.stanceP.set(this._p3, a * 3);
     this.stanceOn = true;
     this._yield = k.restBrace && this._braceBore;
   }
-  // A stance formed out of a brace takes on the weight her bracing arms bore, and lets it down as they would.
+  // A stance inherits and gradually releases the brace load.
   if (!this.stanceOn) this._yield = false;
   else if (this._yield && k.restBrace && k.stanceYield > 0) this._yieldStance(dt);
   if (k.recruit) { this._modeTasks(); this._recruit(d, helpMin); }
   let planted = 0, seeking = 0, stations = 0;
-  // Only a commanded turn, on the stations it planted for the job, still turns her through their springs.
+  // A commanded turn uses the station springs to turn the body.
   const onFeet = k.feetCouple && (!!d || !Number.isFinite(pose.command));
   const ride = d?.source === 'squeeze' || !!this.modes.get('squeeze')?.carries?.(this, d);
   const perchHold = this.perching && this.perchHold && k.stanceFrame && !!m.armFrame;
   const rm = this.rightMode, righting = !!rm && (rm.on || rm.fadeT < rm.k.rightFade);
   if (righting) this._stood = false; else if (this.stanceOn) this._stood = true;
-  // At rest with no stance and nothing to turn her, her arms brace her; an eye's turn with no command never moves her body.
   const brace = k.restBrace && !!A.restBrace && this._canBrace() && !d && !this.stanceOn && !this.perching && !righting && !this.flipped && !Number.isFinite(pose.command) && !(st.stations > 0);
   if (!k.restBrace) this._braceBore = false;
   const still = k.restBrace ? this._braceRoles(brace, dt) : false;
@@ -45,7 +42,6 @@ export function _arms(dt) {
     if (g && !mine) {
       if (role !== BUSY) { if (role === PLANTED || role === STATION) st.releases.taken++; this._set(a, BUSY); }
     } else if (A.episodes?.[a]?.h) {
-      // A grip outranks a stroke: whatever this arm was doing for her gait, it lets go.
       if (role !== BUSY) { if (mine) this._release(a, 'taken'); this._set(a, BUSY); }
     } else if (role === BUSY) this._set(a, IDLE);
     else if ((role === SEEK || role === PLANTED || role === STATION) && !mine) {
@@ -53,7 +49,7 @@ export function _arms(dt) {
       this._set(a, role === SEEK ? COOL : RECOVER);
     }
     role = this.role[a];
-    if (role === IDLE && this.perching) { /* the perch mode plants her feet */ }
+    if (role === IDLE && this.perching) { /* Perch mode plants feet */ }
     else if (role === IDLE) {
       if (!k.recruit) this._idle(a, dt, d, helpMin, crowdF, widen);
       else { this._ready(a, dt, d, helpMin, active); if (this.role[a] === SEEK) active++; }
@@ -88,7 +84,7 @@ export function _arms(dt) {
       m.armCap[a] = k.stanceN;
       if (k.stanceFrame && m.armFrame) m.armFrame[a] = 1;
     } else if (turning && A.coupling && k.turnFreeCoupled > 0 && Number.isFinite(pose.command) && role !== BUSY && !A.episodes?.[a]?.h) {
-      // A commanded turn, sharing her arms' solve: every free arm's base pushes along it too, or their drag holds her back.
+      // Free-arm bases assist commanded turns against drag in the shared solve.
       const p = m.rootWorld(a, this._p3), y = yawTerm(p[0] - this.c[0], p[2] - this.c[2], eYaw, k, this._f3);
       m.armMode[a] = 1;
       m.armTarget[a * 3] = p[0] + y[0]; m.armTarget[a * 3 + 1] = p[1]; m.armTarget[a * 3 + 2] = p[2] + y[2];
@@ -96,7 +92,7 @@ export function _arms(dt) {
       m.armVel[a * 3] = 0; m.armVel[a * 3 + 1] = 0; m.armVel[a * 3 + 2] = 0;
       m.armCap[a] = Math.max(k.stationN, k.turnCap) * k.turnFreeCoupled;
     } else m.armCap[a] = Infinity;
-    // The stance's frame needs all eight arms, so the hold overrides a station's spring too.
+    // The perch stance frame needs all eight arms, including stations.
     if (perchHold) {
       m.armMode[a] = 1;
       m.armTarget[a * 3] = this.stanceP[a * 3]; m.armTarget[a * 3 + 1] = this.stanceP[a * 3 + 1]; m.armTarget[a * 3 + 2] = this.stanceP[a * 3 + 2];
@@ -105,11 +101,9 @@ export function _arms(dt) {
       m.armCap[a] = k.stanceN; m.armFrame[a] = 1;
     }
     if (role === SEEK) seeking++;
-    // An arm swinging to its next hold, and in a turn or a squeeze every arm nothing else holds, rides her (Arms.carried):
-    // their swing, drag, and contact fight the motion her springs make.
+    // One-way coupling keeps free-arm drag from opposing gait springs.
     if (A.carried && role !== BUSY && !A.episodes?.[a]?.h && (role === SEEK || (turning && !brace) || ride)) A.carried[a] = 1;
-    // A free arm's push back through the shared solve rocks her whole body while nothing holds her. Gripping arms, and every arm
-    // before a stance forms after a landing, a roll, or a stand-down (she settles on them), stay two-way.
+    // Before a stance forms, keep settling arms two-way so they can support the body.
     if (k.restRide && this._stood && A.carried && !d && !this.stanceOn && !this.perching && !righting && role !== BUSY && !A.episodes?.[a]?.h && part !== ANCHOR) A.carried[a] = 1;
     if (part === ANCHOR) A.restBrace[a] = this.braceHeld[a] ? 2 : 1;
     else if (part === FEEL && A.carried) A.carried[a] = 1;

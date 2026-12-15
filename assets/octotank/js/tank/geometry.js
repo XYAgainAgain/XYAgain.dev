@@ -3,7 +3,7 @@ import { TANK } from '../config.js';
 
 export function wallGeometry(body) {
   const size = body.size.map((half) => half * 2);
-  // Collision slabs overlap to seal the enclosure; visible slabs meet without duplicate faces.
+  // Collision slabs overlap to seal corners; visible walls meet flush.
   if (body.taste !== 'floor' && body.taste !== 'lid') {
     size[1] = TANK.h;
     if (body.pos[0] === 0) size[0] = TANK.w;

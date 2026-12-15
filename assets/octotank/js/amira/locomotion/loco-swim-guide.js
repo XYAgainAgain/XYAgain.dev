@@ -22,15 +22,13 @@ export function _course(c, out) {
   return pathLeft(T.points, T.idx, c);
 }
 
-/* Why thrust ends: she will coast onto the approach, her trip was dropped, or the way is blocked past replanning. */
 export function _cut(c, v) {
   const T = this.trip, k = this.knobs;
   if (!T) return 'no trip';
   if (T.d && this.loco.desire !== T.d) return 'dropped';
   if (T.hold) return this._holdTick(T);
   if (T.station?.end) return 'let go';
-  // Every sixth tick her line to the next waypoint, the approach included, keeps blockR off the rock (or her clearance
-  // if less), and again on the tick she commits to the coast, so a knock off the last leg can't coast her into a ledge.
+  // Every sixth tick and at the coast commit, the line to the next waypoint keeps blockR (or her clearance) off the rock.
   const checked = T.ticks++ % 6 === 0;
   if (checked) { const why = this._recheck(c); if (why) return why; }
   const P = T.points, last = P.length - 1;
@@ -38,7 +36,7 @@ export function _cut(c, v) {
     const w = P[last], left = Math.hypot(w[0] - c[0], w[1] - c[1], w[2] - c[2]);
     if (T.station) { if (left <= k.holdSlow) this._hold(T.target.p, { look: T.station.look, why: T.station.why }); return null; }
     const along = left > 1e-6 ? (v[0] * (w[0] - c[0]) + v[1] * (w[1] - c[1]) + v[2] * (w[2] - c[2])) / left : 0, E = this.jet.engine;
-    // A lifting swim's squeeze finishes its travel into the glide, so she coasts that much farther.
+    // A lifting swim's squeeze finishes its travel into the glide, so she coasts farther.
     const ahead = E.lift ? Math.max(0, along) + E.travelLeft() : Math.max(0, along);
     if (left - k.cutSlack <= ahead / Math.max(1e-3, this.loco.mantle.knobs.damping)) {
       if (checked) return 'coast';
@@ -49,7 +47,7 @@ export function _cut(c, v) {
   return null;
 }
 
-/* 'blocked' when her line to the next waypoint has lost its clearance past replanning; a replan swaps the route in. */
+/* 'blocked' past replanning; a replan swaps the route in. */
 export function _recheck(c) {
   const T = this.trip, k = this.knobs, need = Math.min(k.blockR, this.space(c[0], c[1], c[2]) - k.legTol);
   if (!(segmentClearance(this.space, c, T.points[T.idx], need) < need)) return null;
@@ -76,13 +74,12 @@ export function _pose(d, out) {
   return levelPose(d, this.knobs.pitchMax, out, T?.bear ?? null, 0.25, T?.tilt ?? 0);
 }
 
-/* m/s² on top of the speed hold: the spring back onto the route from her offset across it, and her speed shortfall's
-   leaky integral along course d, which outlasts a steady drag (an arm on the rock, a toy) the hold alone stalls under. */
+/* m/s² on top of the speed hold: the spring back onto the route plus a leaky integral of her speed shortfall along d, which beats a steady drag (an arm on rock, a toy). */
 export function _pull(out, c, v, d, dt) {
   const T = this.trip, k = this.knobs;
   out[0] = 0; out[1] = 0; out[2] = 0;
   if (!T) return out;
-  // Pulsing, each squeeze makes up her shortfall from her speed as it begins, so only the spring is left here.
+  // Pulsing, each squeeze makes up her shortfall at its start, so only the spring is left.
   if (this.jet.pulsing) {
     T.push = 0;
     for (let i = 0; i < 3; i++) out[i] = -k.trackK * T.off[i];
@@ -101,7 +98,6 @@ export function _liftAim() {
   return T ? -g * T.off[1] : 0;
 }
 
-/* Unit from c toward q; on the spot, level toward `look`, else her heading. */
 export function _stationDir(c, q, look) {
   const dx = q[0] - c[0], dy = q[1] - c[1], dz = q[2] - c[2], l = Math.hypot(dx, dy, dz);
   if (l > 1e-3) return [dx / l, dy / l, dz / l];
@@ -109,7 +105,7 @@ export function _stationDir(c, q, look) {
   return f > 1e-6 ? [fx / f, 0, fz / f] : [Math.cos(yaw), 0, Math.sin(yaw)];
 }
 
-/* Seconds to swim route pts at v m/s, slowed where it runs tight, sampled every 2 cm. */
+/* s to swim route pts at v m/s, slowed where it runs tight, sampled every 2 cm. */
 export function _expectT(pts, v) {
   const fast = this.knobs.fastRoute && !!this.lower, wide = this.clearances().wide;
   let t = 0;
@@ -127,20 +123,18 @@ export function _expectT(pts, v) {
   return t;
 }
 
-/* Her speed's share where the room around her is between the route's clearance and `wide`. */
 export function _slow(c) {
   const k = this.knobs, { clear, wide } = this.clearances(), room = this.space(c[0], c[1], c[2]);
   return clamp(k.slowMin + (1 - k.slowMin) * ((room - clear) / Math.max(1e-6, wide - clear)), k.slowMin, 1);
 }
 
-/* Where the room around her falls between the route's clearance (0) and `wide` (1). */
+/* 0–1: room between the route's clearance and `wide`. */
 export function _room(c) {
   const { clear, wide } = this.clearances();
   return clamp((this.space(c[0], c[1], c[2]) - clear) / Math.max(1e-6, wide - clear), 0, 1);
 }
 
-/* The parachute's reach for the perch: out along its surface and down into it, turning toward the spot as she nears it.
-   A trip cut short spreads her arms out and down, reaching for nothing. */
+/* The parachute's reach: along the perch surface and down into it, toward the spot as she nears; a cut-short trip reaches out and down. */
 export function _aim(arm, out) {
   const T = this._live(), c = this.jet.c, pk = this.para, o = this._aimK;
   if (!T) { out[0] = 0; out[1] = -1; out[2] = 0; return out; }
@@ -154,8 +148,7 @@ export function _aim(arm, out) {
   return out;
 }
 
-/* Down on a top once its rock lies straight under her centroid and her arms hold it or she has stopped (with ?land=0, once
-   her crown is near it, the Jet's own test); on a face once enough arms seal on it. Other rock under her misses the trip. */
+/* A top: rock straight under her centroid with her arms holding it or her stopped (?land=0: crown near it). A face: enough arms sealed. Other rock under her misses. */
 export function _touchdown(near) {
   const T = this._live();
   if (!T || T.failed) return near;
@@ -173,14 +166,12 @@ export function _landing() { const T = this.trip; return !!this.knobs.land && !!
 
 export function _facing() { const T = this.trip; return !!T && !T.failed && T.target.kind === 'face'; }
 
-/* The trip in flight; a desire dropped or replaced mid-glide cancels it, as a dropped thrust does. */
 export function _live() {
   const T = this.trip;
   if (T && !T.failed && T.d && this.jet.phase === 'glide' && this.loco.desire !== T.d) T.failed = 'dropped';
   return T;
 }
 
-/* The glide's push toward a landing with rock under her (landAim), or null. */
 export function _drift(c, v, out) {
   this._live();
   const T0 = this.trip;
@@ -192,7 +183,6 @@ export function _drift(c, v, out) {
   return out;
 }
 
-// Arms with an anchor on a surface facing like n, counted up to max.
 export function _faceCount(n, max) {
   const A = this.loco.arms;
   let k = 0;

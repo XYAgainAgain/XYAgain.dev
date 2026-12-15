@@ -1,7 +1,5 @@
 import { FAMILIES } from './brain-tuning-core.js';
 
-/* Moodlets and the mood read off them. A moodlet is a reason with a source, points, and an ending; a condition holds
-   while its condition does; mood is never stored, only read from the pile. */
 
 const soften = (x) => x / (1 + Math.abs(x));
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
@@ -9,11 +7,10 @@ const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 export class MoodPile {
   constructor(T) {
     this.T = T;
-    this.items = new Map();   // key `${reason}|${source}` → moodlet
+    this.items = new Map();
   }
 
-  /* The same reason and source refreshes at most once per refreshEvery, as a replacement with a new expiry, never an
-     extension. Returns the moodlet that stands, null for an unknown reason. */
+  // Refresh replaces the expiry for a reason/source pair, at most once per refreshEvery.
   add(reason, source, now, { points = null } = {}) {
     const R = this.T.reasons[reason];
     if (!R || R.condition) return null;
@@ -25,7 +22,6 @@ export class MoodPile {
     return m;
   }
 
-  /* A condition reason is on or off as its condition is; points may change with it (peckish past the hard line). */
   setCondition(reason, on, now, points = null, source = '') {
     const R = this.T.reasons[reason], key = `${reason}|${source}`;
     if (!R) return;
@@ -46,7 +42,6 @@ export class MoodPile {
     return false;
   }
 
-  /* Drops every event whose original expiry has passed, however long the gap since the last look. */
   expire(now) {
     let n = 0;
     for (const [k, m] of this.items) if (m.expires <= now) { this.items.delete(k); n++; }
@@ -55,7 +50,6 @@ export class MoodPile {
 
   clearLocal() { for (const [k, m] of this.items) if (m.scope === 'local') this.items.delete(k); }
 
-  /* Per family, the strongest source at full and the second at half, capped; ties by key so order never matters. */
   sources() {
     const T = this.T.mood, by = {};
     for (const [key, m] of this.items) (by[m.family] ??= []).push({ key, m });
@@ -72,8 +66,7 @@ export class MoodPile {
   }
 }
 
-/* The reading off the pile: valence and dominance −1–1, arousal 0–1, plus each family's effective points. A genuine
-   threat (alarmed at threatAlarm points, or `noxiousRecent`) cuts positive pleasantness; a red-line meter deepens the negative. */
+/* Returns { valence: −1–1, arousal: 0–1, dominance: −1–1, points, threat }. */
 export function readMood(pile, { noxiousRecent = false, redLine = false } = {}, T = pile.T) {
   const M = T.mood, points = {};
   const src = pile.sources();
@@ -96,8 +89,6 @@ export function readMood(pile, { noxiousRecent = false, redLine = false } = {}, 
   };
 }
 
-/* The displayed reading approaches the computed one: arousal settles settleShare of the way in settleArousal seconds,
-   valence and dominance in settleOther. It is local and never makes a moodlet. */
 export class MoodDisplay {
   constructor(T) {
     const M = T.mood, k = -Math.log(1 - M.settleShare);
@@ -120,8 +111,6 @@ export class MoodDisplay {
 
 const lerpTilt = (up, s) => 1 + (up - 1) * clamp(s, 0, 1);
 
-/* Mood's multiplier on a want family, before the daily rhythm. Family-driven tilts use effective points over the cap;
-   pleasantness and dominance use the reading itself; drowsiness is how far arousal sits under its background. */
 export function moodTilt(family, md, T) {
   const t = T.tilt, cap = T.mood.familyCap, p = md.points ?? {}, frac = (f) => Math.min(1, (p[f] ?? 0) / cap);
   let x = 1;
@@ -142,8 +131,6 @@ export function moodTilt(family, md, T) {
   return clamp(x, t.clamp[0], t.clamp[1]);
 }
 
-/* The caption: the strongest single source at `min` points or more, kept until a challenger leads by `lead` for
-   `leadFor` seconds; a word whose reasons have ended gives way at once. */
 export class MoodWord {
   constructor(T) { this.T = T; this.word = 'quietly alert'; this._rival = null; this._since = 0; }
 

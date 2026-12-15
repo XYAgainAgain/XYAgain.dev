@@ -21,7 +21,6 @@ export function exposeTank({ tank, bench, attention, carry, den, loco, water }) 
 }
 
 export function attachDiags({ tank, ctx, bench, armView, arms, loco, brain }) {
-  // Her intent chains stay hidden until asked for (O); the bench shows its ghost from the start.
   if (!bench) armView.ghost = false;
   if (bench) bench.view = armView;
   else if (arms._anyRod) tank.rods = ctx.rods = new RodDiag(arms, { view: () => armView });

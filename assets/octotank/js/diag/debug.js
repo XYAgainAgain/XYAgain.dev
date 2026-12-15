@@ -1,62 +1,67 @@
 import { penetration } from '../tank/layout.js';
 import { TANK } from '../config.js';
-import { runScenario, register, until, simWait } from './scenarios.js';
+import { runScenario, register } from './scenarios.js';
 import { createRng, deriveSeed, seedFromUrl } from '../../../pond/js/rng.js';
 
-/* window.tank: live knobs, step stats, scenarios, and the harness probe. This module also registers the lip, her own
-   passage through the rock wall's slot with the shell watched every tick. */
 
 export function attachDebug(ctx) {
   const { phys, mantle, arms, pose, panel, layoutKnobs } = ctx;
+  const send = (kind, value, run) => ctx.commands ? ctx.commands.send({ kind, value }, ({ value }) => run(value), { preview: true }) : run(value);
   const tank = {
+    commands: ctx.commands,
     phys, mantle, arms, pose, toys: ctx.toys, snails: ctx.snails ?? null,
-    knobs: { mantle: mantle.knobs, arms: arms.knobs, pose: pose?.knobs, layout: layoutKnobs, suckers: arms.suckerKnobs, rod: arms.rodKnobs, reflexes: arms.reflexes.knobs, blocked: arms.blocked.knobs },
+    knobs: { mantle: mantle.knobs, arms: arms.knobs, pose: pose?.knobs, layout: layoutKnobs, suckers: arms.suckerKnobs, rod: arms.rodKnobs, reflexes: arms.reflexes.knobs, stash: arms.stash.knobs, blocked: arms.blocked.knobs },
     get stats() { return { step: phys.stats(), sim: phys.time, verts: mantle.shell.count, drive: mantle.drive, iterations: mantle.knobs.iterations, backend: document.documentElement.dataset.backend }; },
     resetStats: () => phys.resetStats(),
-    setPressure: (pa) => mantle.setPressurePa(pa),
-    setIterations: (n) => mantle.setIterations(n),
-    setDrive: (mode) => mantle.setDrive(mode),
+    setPressure: (pa) => send('pressure', pa, (v) => mantle.setPressurePa(v)),
+    setIterations: (n) => send('iterations', n, (v) => mantle.setIterations(v)),
+    setDrive: (mode) => send('drive', mode, (v) => mantle.setDrive(v)),
     health: () => mantle.health(),
-    tip: (angle, axis) => { mantle.tip(angle, axis); arms?.handReset(); },
+    tip: (angle, axis) => send('tip', [angle, axis && [...axis]], ([a, dir]) => { mantle.tip(a, dir); arms?.handReset(); }),
     up: () => mantle.up(),
-    // What a sucker tastes on toy i, so food, spoiled, slick, and noxious (with a severity in (0, 1]) can be tried without new art.
+    // Noxious severity is in (0, 1].
     taste: (i, taste = 'toy', severity) => {
       const t = ctx.toys[i];
       if (!t) return null;
-      t.taste = String(taste);
-      if (severity !== undefined) t.severity = +severity;
-      return t.taste;
+      send('taste', [i, String(taste), severity], ([index, name, amount]) => {
+        ctx.toys[index].taste = name;
+        if (amount !== undefined) ctx.toys[index].severity = +amount;
+      });
+      return String(taste);
     },
     loco: ctx.loco ?? null,
-    scenario: (name, opts) => runScenario(name, ctx, opts),
+    scenario: (name, opts) => new Promise((resolve, reject) => {
+      const options = opts ? { ...opts } : {};
+      const start = () => runScenario(name, ctx, options).then(resolve, reject);
+      if (ctx.commands) ctx.commands.send({ kind: 'scenario', name, options }, start);
+      else start();
+    }),
     get scenarioPhase() { return ctx.phase ?? null; },
-    // One per-tick callback after the rest of the pre-step tick, for harness watches; null clears it.
+    // Probe runs at the end of pre-step. Null clears it.
     setProbe: (fn) => { ctx.probe = typeof fn === 'function' ? fn : null; },
   };
   if (ctx.loco) tank.knobs.loco = ctx.loco.knobs;
   if (ctx.snails) tank.knobs.snails = ctx.snails.knobs;
   if (ctx.brain) { tank.brain = ctx.brain; tank.knobs.brain = ctx.brain.knobs; }
-  // The passages fitted from the layout's squeeze zones, and a line per zone on what it held.
   tank.passages = ctx.rockwork?.passages ?? [];
   tank.passageNotes = ctx.rockwork?.notes ?? [];
   return tank;
 }
 
 export const LIP_KNOBS = {
-  lipRetryRest: 2,    // seconds she rests after a send ends short, before she is sent again
-  lipLimit: 120,      // seconds for the whole passage
-  armThrough: 0.5,    // share of an arm's arc length, root to tip, past the far face for it to count as through
+  lipRetryRest: 2,    // s
+  lipLimit: 120,      // s
+  armThrough: 0.5,    // Fraction of arc length beyond the far face.
   armsThrough: 3,
-  hold: 2,            // seconds the done condition holds unbroken; also the still wait before the end health
-  past: 0.35,         // the goal's distance beyond the far face
-  depth: 0.2,         // the goal's seeded depth, within ± this
-  rockClear: 0.12,    // a goal this close to a rock's footprint is rerolled
+  hold: 2,            // s, also the post-run health wait
+  past: 0.35,         // m
+  depth: 0.2,         // m, sampled within ± this
+  rockClear: 0.12,    // m
 };
 
 const STAGES = ['off', 'refused', 'approach', 'center', 'thread', 'haul', 'out'];
 const r3 = (v) => +(+v).toFixed(3);
 
-/* Share of a chain's arc length past the plane x = far on the dir side; the crossing segment counts its own part. */
 function sharePast(X, far, dir) {
   let all = 0, past = 0;
   for (let i = 3; i < X.length; i += 3) {
@@ -68,8 +73,7 @@ function sharePast(X, far, dir) {
   return all > 0 ? past / all : 0;
 }
 
-/* A floor point past the far face at a seeded depth, rerolled off any rock's footprint (the box past the wall sits in
-   the band). Its own stream off the run's seed, so nothing of hers draws differently. */
+/* Dedicated random stream keeps the goal draw independent of the simulation. */
 function lipGoal(ctx, dir, far, k, seed) {
   const rng = createRng(deriveSeed(seed, 0x11b)), x = far + dir * k.past;
   const clear = (z) => (ctx.rocks ?? []).every((r) => Math.hypot(x - r.pos[0], z - r.pos[2]) > (r.kind === 'sphere' ? r.size[0] : Math.hypot(r.size[0], r.size[2])) + k.rockClear);
@@ -78,14 +82,12 @@ function lipGoal(ctx, dir, far, k, seed) {
   return { goal: [x, 0, z], tries, clear: clear(z) };
 }
 
-/* The lip: from wherever she settled, one desire to a floor point past the rock wall, routed by her own modes; a send
-   that ends short rests and goes again. Done when her center of mass and three arms are through, held 2 s. */
 async function lip(ctx, opts = {}) {
   const k = { ...LIP_KNOBS, ...opts }, urgency = opts.urgency ?? 0.6;
   const { loco, mantle: m, arms, panel, layoutKnobs: L } = ctx, sq = loco.modes.get('squeeze'), att = ctx.attention?.knobs;
   if (!loco.canPlant) return { passed: false, failed: 'no plant support in the arms yet' };
   if (ctx.watch) throw new Error('lip: a watch is already running');
-  const seed = Number.isFinite(opts.seed) ? opts.seed | 0 : seedFromUrl();
+  const seed = Number.isFinite(opts.seed) ? opts.seed | 0 : ctx.seed ?? seedFromUrl();
   const n = m.shell.count, vm = m.vertexMass, nA = arms.bodies.length;
   let mass = 0;
   for (let i = 0; i < n; i++) mass += vm[i];
@@ -116,7 +118,7 @@ async function lip(ctx, opts = {}) {
       x += vm[i] * p[0];
       if ((p[0] - far) * dir > 0) past += vm[i];
     }
-    // Edge midpoints too: a face can bridge a lip with all three of its vertices clear.
+    // A shell face can bridge the lip even when its vertices are clear.
     for (const [a, b] of m.edges) {
       p[0] = (P[a * 3] + P[b * 3]) / 2 + o[0]; p[1] = (P[a * 3 + 1] + P[b * 3 + 1]) / 2 + o[1]; p[2] = (P[a * 3 + 2] + P[b * 3 + 2]) / 2 + o[2];
       w.edgePenetration = Math.max(w.edgePenetration, penetration(p, panel));
@@ -133,7 +135,7 @@ async function lip(ctx, opts = {}) {
     w.armsThroughBest = Math.max(w.armsThroughBest, through);
     if (sq) {
       w.stage = Math.max(w.stage, STAGES.indexOf(sq.stage));
-      // The one-way carry keys on the desire's own source; this records whether it ever applied to the passage.
+      // The one-way carry exception keys on the active desire's source.
       if (sq.active) { w.passageT += dt; if (loco.desire?.source === 'squeeze') w.exceptionT += dt; }
     }
     if (doneAt !== null) return;
@@ -142,30 +144,36 @@ async function lip(ctx, opts = {}) {
   const curious = att?.curious;
   if (att) att.curious = false;
   const ends = [];
-  let sends = 0, refusals = 0, quit = false;
+  let sends = 0, refusals = 0, desire = null, due = t0, finish = Infinity;
+  const send = () => {
+    desire = loco.want(goal, { urgency, source: 'lip' });
+    if (desire) sends++;
+    else { refusals++; due = loco.time + k.lipRetryRest; }
+  };
   try {
-    const stop = () => doneAt !== null;
-    let timedOut = false;
-    // quit, set on every exit, lets each wait's listener drop itself on the next tick even after a throw.
-    until(loco, () => quit || stop(), k.lipLimit).then((ok) => { timedOut = !ok; });
-    while (!stop() && !timedOut) {
-      const d = loco.want(goal, { urgency, source: 'lip' });
-      if (d) {
-        sends++;
-        let over = false;
-        const cut = until(loco, () => quit || over || stop() || timedOut).then(() => null);
-        const res = await Promise.race([d.done, cut]);
-        over = true;
-        if (res) ends.push({ arrived: res.arrived, failed: res.failed, t: r3(loco.time - t0) });
-      } else refusals++;
-      if (stop() || timedOut) break;
-      await until(loco, () => quit || stop() || timedOut, k.lipRetryRest);
-    }
-    judging = false;
-    loco.stop('scenario over');
-    await simWait(loco, k.hold);
+    await new Promise((resolve, reject) => {
+      const watch = ctx.watch;
+      send();
+      ctx.watch = () => {
+        try {
+          watch();
+          if (desire && loco.desire !== desire) {
+            ends.push({ arrived: desire.arrived, failed: desire.failed, t: r3(loco.time - t0) });
+            desire = null;
+            due = loco.time + k.lipRetryRest;
+          }
+          if (judging && (doneAt !== null || loco.time - t0 >= k.lipLimit)) {
+            judging = false;
+            desire = null;
+            loco.stop('scenario over');
+            finish = loco.time + k.hold;
+          }
+          if (judging && !desire && loco.time >= due) send();
+          if (loco.time >= finish) { ctx.watch = null; resolve(); }
+        } catch (err) { ctx.watch = null; reject(err); }
+      };
+    });
   } finally {
-    quit = true;
     ctx.watch = null;
     if (att) att.curious = curious;
   }

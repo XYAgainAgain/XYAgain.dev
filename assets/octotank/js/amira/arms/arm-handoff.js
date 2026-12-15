@@ -1,7 +1,6 @@
-/* Arms methods, called through forwarders in arms.js: each runs with the Arms as this. */
+/* Methods bound to Arms via forwarders in arms.js. */
 
-/* The most each rod arm's collision radius may be: clear of both neighbors' roots on her crown at rest by rootGap, two
-   rods side by side splitting the spacing. Her canon root is thicker than the authored arms beside it. */
+/* Max collision radius per rod root to stay rootGap clear of neighbors. */
 export function _rootCaps(rods) {
   const count = this.arms.length, caps = new Array(count).fill(Infinity), P = this.mantle.shell?.positions, R = this.mantle.roots, gap = this.rodKnobs.rootGap;
   if (count < 2 || !P) return caps;
@@ -16,19 +15,16 @@ export function _rootCaps(rods) {
   return caps;
 }
 
-/* Slot a's share of its rod's root push this tick, ramped toward 1 two-way and 0 one-way: a rod riding her holds a load
-   her spring bore, and handed over in one tick it all lands on her at once. F: its root force last tick (N), M: hers (kg). */
+/* 0–1 load-transfer weight for rod a (F in N, M in kg); ramps to avoid single-tick jolts. */
 export function _hand(a, one, dt, F, M, ramp) {
   const k = this.rodKnobs, w = this.handW[a], T = k.handRamp;
-  // A rod the brace held passes its share to the spring taking its patch over handRamp, owing nothing back; any other one-way rod lets go at once.
+  // Ramp down only for brace-held rods; other one-way rods release immediately.
   if (one) return (this.handW[a] = k.leaveRamp && ramp && T > 0 && w > 0 ? Math.max(0, w - dt / T) : 0);
-  // Only a load big enough to jolt her ramps; the rest goes over at once.
   const light = w === 0 && Math.hypot(F[0], F[1], F[2]) * dt < k.handOver * M;
   return (this.handW[a] = T > 0 && w < 1 && !light ? Math.min(1, w + dt / T) : 1);
 }
 
-/* Banks what each ramping rod held back this tick, in her momentum's units (sm, ss: the solve's ratios), and pays it
-   out over handRamp into _rel (impulse, then turn about her center c): her momentum over a ramp is the whole rod's. False when none is owed. */
+/* Banks withheld momentum and pays it into this._rel as linear impulse and angular impulse about c. False means nothing is owed. */
 export function _bank(list, dt, sm, ss, c) {
   const B = this.handBank, T = this.rodKnobs.handRamp, f = T > 0 ? Math.min(1, dt / T) : 1, rel = this._rel ??= [0, 0, 0, 0, 0, 0];
   for (const e of list) {
@@ -37,7 +33,7 @@ export function _bank(list, dt, sm, ss, c) {
     if (o < 0) continue;
     if (e.rod.failed) { this._handClear(o / 6); continue; }
     const P = e.hP, L = e.hL, px = P[0] * sm, py = P[1] * sm, pz = P[2] * sm;
-    // The turn is kept about the world origin: a push paid out after she moved acts about where she is then.
+    // Bank angular momentum about world origin so payout acts at current center c.
     B[o] += px; B[o + 1] += py; B[o + 2] += pz;
     B[o + 3] += L[0] * ss + c[1] * pz - c[2] * py; B[o + 4] += L[1] * ss + c[2] * px - c[0] * pz; B[o + 5] += L[2] * ss + c[0] * py - c[1] * px;
   }
@@ -57,17 +53,16 @@ export function _handClear(a) {
   this.handBank.fill(0, 6 * a, 6 * a + 6);
 }
 
-/* The brace's held shape lives in a chain-driven rest, and it bears her only through the shared solve. */
+/* True when rod can bear brace loads via shared solve and chain rest. */
 export function braceable(a) { return !!this.rods[a] && this.coupling && this.rodKnobs.rest === 'chain'; }
 
-/* Drops every ramp and what it owed her, as an explicit move of her body (Tip her) does to her owed momentum. */
+/* Clears banked momentum and resets ramps (e.g. on body teleport or tip). */
 export function handReset() {
   for (let a = 0; a < this.handW.length; a++) this.handW[a] = this.rodKnobs.leaveRamp && this._joinEntry[a].leave ? 0 : 1;
   this.handBank.fill(0);
 }
 
-/* Whether slot a's grip weighs on her through its rod's root, so a carry mustn't pull her patch with it too:
-   a rod in the shared solve whose patch hangs free, or the explicit wrench, which runs only while the solve is on. */
+/* True when grip load travels through rod root, so carries must not double-pull patch. */
 export function gripAtRoot(a) {
   if (!this.rods[a] || this.shadow || !this.rodKnobs.gripLoad) return false;
   if (this.joined[a]) return !(this.mantle.drive === 'force' && this.mantle.armMode[a] !== 0);

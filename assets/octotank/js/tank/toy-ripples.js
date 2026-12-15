@@ -100,7 +100,7 @@ export class Displacements {
           : toy.kind === 'capsule' ? toy.size[0] + toy.size[1] : Math.hypot(...toy.size);
         const high = Math.max(old[1], pose[1]) + radius, low = Math.min(old[1], pose[1]) - radius;
         const dy = pose[1] - old[1];
-        // A fast crossing can traverse the entire shallow band between two frames.
+        // Catch fast crossings that skip the shallow band in one frame.
         if ((old[1] - level) * (pose[1] - level) < 0 && Math.abs(old[1] - level) > radius && Math.abs(pose[1] - level) > radius) {
           const t = (level - old[1]) / dy;
           w.impulse(old[0] + (pose[0] - old[0]) * t, old[2] + (pose[2] - old[2]) * t,
@@ -117,7 +117,7 @@ export class Displacements {
             const p = j * w.nx + i;
             if (w.solid[p]) continue;
             let delta = 0;
-            // Subcell coverage keeps small toys from hopping between grid points.
+            // 2×2 subcell sampling avoids grid-stepping artifacts.
             for (const sx of SUBCELLS) for (const sz of SUBCELLS) {
               const x = (i + sx) * w.dx - w.width / 2, z = (j + sz) * w.dz - w.depth / 2;
               delta += submergedColumn(toy.kind, toy.size, old, x, z, level, band, this.interval)
@@ -127,7 +127,7 @@ export class Displacements {
             this.cells++;
             if (!delta) continue;
             active = true;
-            // Smooth through open neighbors only, so a wake cannot bleed through a divider.
+            // Distribute through open neighbors so wakes don't cross dividers.
             w.h[p] = clamp(w.h[p] + delta * 0.5, -0.012, 0.012);
             for (let q = 0; q < 4; q++) {
               const n = w.neighbors[p * 4 + q];

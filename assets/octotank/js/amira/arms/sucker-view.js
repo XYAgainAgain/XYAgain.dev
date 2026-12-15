@@ -7,7 +7,7 @@ export class SuckerView {
     this.arms = arms;
     const max = arms.layouts.reduce((n, L) => n + L.n, 0);
     this.mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.0022, 6, 4), new THREE.MeshBasicMaterial({ color: 0x7dffb0 }), max);
-    // Its bounds are the spawn pose's and never follow the arms, so culling would hide markers that are in view.
+    // Bounds stay at the spawn pose, so culling would hide visible markers
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
     this.mesh.count = 0;
@@ -15,14 +15,14 @@ export class SuckerView {
     scene.add(this.mesh);
     this._m = new THREE.Matrix4();
     this._p = [0, 0, 0];
-    // Per sucker, indexed by its place across all arms: the last two ticks' points and whether each was sealed.
+    // Per sucker, indexed across all arms: last two ticks' points and sealed flags
     this._interp = interp ? { prev: new Float32Array(max * 3), cur: new Float32Array(max * 3), had: new Uint8Array(max), has: new Uint8Array(max), list: new Int32Array(max), n: 0, layouts: [], live: false } : null;
   }
 
   get visible() { return this.mesh.visible; }
   set visible(v) { this.mesh.visible = !!v; }
 
-  /* Markers shown since the last tick start at the latest tick's seals. */
+  /* Markers shown since the last tick start at the latest seals */
   refreshShown() { if (this._interp && this.mesh.visible && !this._interp.live) this._capture('snap'); }
 
   update(mode) {
@@ -60,14 +60,14 @@ export class SuckerView {
         I.list[n++] = g;
       }
     }
-    // A re-laid arm (a fresh layout object) renumbers its suckers and every one after it.
+    // A re-laid arm renumbers its suckers and every one after
     let relaid = false;
     for (let a = 0; a < arms.layouts.length; a++) { relaid ||= arms.layouts[a] !== I.layouts[a]; I.layouts[a] = arms.layouts[a]; }
     if (mode !== 'shift' || !I.live || relaid) { I.prev.set(I.cur); I.had.set(I.has); }
     I.n = n; I.live = true;
   }
 
-  /* The markers a fraction t of the way from the previous tick to the latest; a newly sealed one sits at its latest. */
+  /* Markers a fraction t from the previous tick to the latest; a newly sealed one sits at its latest */
   draw(t) {
     const I = this._interp;
     if (!I || !this.mesh.visible || !I.live) return;

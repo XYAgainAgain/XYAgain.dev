@@ -3,13 +3,12 @@ import { SQUEEZE_KNOBS, passageFit, sigmaOf, sOfSigma, boreCounts, weightedAxis,
 import { passageTangent, passageProject, passageOut } from './loco-passage-core.js';
 import { until } from '../../diag/scenarios.js';
 
-// Her least volume inside a passage over her settled volume, the slot squeeze's on the low tunnel (0.73–0.82, median 0.79).
+// Least volume inside over settled; the low tunnel measures 0.73–0.82, median 0.79.
 export const TUNNEL_BAR = 0.8;
 
 const r3 = (v) => +(+v).toFixed(3);
 
-/* Through a squeeze zone's passage and, with legs 2, back. Per leg: all of her past the far mouth, her least volume inside
-   over settled, mantle and arm points in the rock, the time, and form along the centerline; `plain` crawls there instead. */
+/* Through a squeeze zone's passage and, with legs 2, back; `plain` crawls there instead. Per leg: all of her past the far mouth, least volume inside over settled, mantle and arm points in the rock, time, and form along the centerline. */
 export async function tunnel(ctx, { passage = 0, urgency = 0.6, limit = SQUEEZE_KNOBS.squeezeLimit, legs = 2, settle = 1, bar = TUNNEL_BAR, plain = false } = {}) {
   const { loco, arms } = ctx, sq = loco.modes.get('squeeze'), field = arms.phys.rockwork?.field;
   if (!sq) return { passed: false, failed: 'no squeeze mode registered' };
@@ -31,7 +30,6 @@ export async function tunnel(ctx, { passage = 0, urgency = 0.6, limit = SQUEEZE_
   return out;
 }
 
-/* One way through, from whichever mouth she is nearer. */
 async function tunnelLeg(ctx, sq, P, field, { urgency, limit, plain }) {
   const { loco, mantle: m, arms } = ctx, n = m.shell.count, k = sq.k, nrm = [0, 0, 0], pr = { s: 0, d: 0, i: 0 };
   const c0 = loco.c, d0 = P.mouths.map((q) => Math.hypot(c0[0] - q.p[0], c0[1] - q.p[1], c0[2] - q.p[2]));
@@ -104,7 +102,6 @@ async function tunnelLeg(ctx, sq, P, field, { urgency, limit, plain }) {
     const go = plain ? (loco.want(target, { urgency, source: 'scenario' })?.done ?? Promise.resolve({ failed: 'refused' })) : sq.go(target, { urgency, via: P });
     res = await Promise.race([go, done]);
     over = true;
-    // Through, she carries on a moment toward the target.
     if (w.lastOut !== null && loco.desire) await until(loco, () => !loco.desire, 3);
   } finally { over = true; loco.stop('leg over'); loco.listeners.delete(watch); }
   await until(loco, () => false, 1);

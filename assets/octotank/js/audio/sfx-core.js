@@ -1,5 +1,4 @@
-/* Engine-free picking for the tank's sounds: which take of a multi-take file plays next (cut points in
-   audio/sfx/slices.json), and which stretch of a long texture file plays as a one-shot. */
+/* Take indices follow the cut points in audio/sfx/slices.json. */
 
 export function takeBag(count, random = Math.random) {
   let order = [], last = -1;
@@ -10,7 +9,7 @@ export function takeBag(count, random = Math.random) {
         const j = Math.floor(random() * (i + 1));
         [order[i], order[j]] = [order[j], order[i]];
       }
-      // Takes come off the end, so a fresh shuffle must not end on the take that just played.
+      // Popping from the end means the last shuffled take must differ from the previous play.
       const end = order.length - 1;
       if (end > 0 && order[end] === last) [order[0], order[end]] = [order[end], order[0]];
     }

@@ -1,22 +1,21 @@
-/* The tank's solids as the arm chains probe them, THREE-free. */
+/* Tank solids as arm chains probe them; THREE-free */
 
 import { len3, finite3, len2 } from './arm-chain-core.js';
 
-// A bounded field is sampled along a segment no coarser than SCAN_STEP (m), its grid pitch; SCAN_MAX caps a runaway segment.
+// SCAN_STEP (m) is the grid pitch a bounded field is sampled at; SCAN_MAX caps a runaway segment
 const GOLDEN = (Math.sqrt(5) - 1) / 2, SEG_ITERS = 16, SCAN_STEP = 0.01, SCAN_MAX = 64, SCAN_ITERS = 10;
 
-/* Signed-distance world over boxes, spheres, capsules (local +Y axis, as Jolt's), planes, and world-space fields; a field
-   `bounded` by finite lo/hi is a solid of any shape. collide() returns a sphere's deepest penetration and outward normal. */
+/* SDF world over boxes, spheres, capsules (local +Y, as Jolt's), planes, and world-space fields; a field `bounded` by finite lo/hi is a solid of any shape */
 export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
   const ax = [0, 0, 0], ay = [0, 0, 0], az = [0, 0, 0];
-  // Pose a primitive and its world-space bounds, so a probe far from it costs six compares.
+  // Posed primitive plus world bounds: a far probe costs six compares
   const place = (p, c, q) => {
     p.c[0] = c[0]; p.c[1] = c[1]; p.c[2] = c[2];
     p.q[0] = q[0]; p.q[1] = q[1]; p.q[2] = q[2]; p.q[3] = q[3];
     p.flat = Math.abs(q[0]) + Math.abs(q[1]) + Math.abs(q[2]) < 1e-9;
     if (p.type === 'plane' || p.type === 'field') return;
     rot(q, 1, 0, 0, ax); rot(q, 0, 1, 0, ay); rot(q, 0, 0, 1, az);
-    // World up in the primitive's own axes, so a loose box knows which of its faces look down.
+    // World up in the primitive's axes: which box faces look down
     if (p.up) { p.up[0] = ax[1]; p.up[1] = ay[1]; p.up[2] = az[1]; }
     for (let i = 0; i < 3; i++) {
       const e = p.type === 'box' ? Math.abs(ax[i]) * p.h[0] + Math.abs(ay[i]) * p.h[1] + Math.abs(az[i]) * p.h[2] : p.type === 'capsule' ? Math.abs(ay[i]) * p.hh + p.r : p.r;
@@ -26,23 +25,22 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
   const P = prims.map((p, i) => {
     const o = { ...p, q: [0, 0, 0, 1], c: [0, 0, 0], flat: true, lo: [-Infinity, -Infinity, -Infinity], hi: [Infinity, Infinity, Infinity], sealed: null, loose: i >= fixed, up: [0, 1, 0] };
     const field = p.type === 'field' && p.bounded === true && finite3(p.lo) && finite3(p.hi);
-    // A bounded solid: a segment can cut it between two points clear of it, where a half-space or the sand can't be cut.
+    // Bounded: a segment can cut it between two clear points, unlike a half-space or the sand
     o.solid = i < fixed && (p.type === 'box' || p.type === 'capsule' || p.type === 'sphere' || field);
-    // Its field is at least the distance to this box outside it, which distance()'s cull relies on.
+    // Field ≥ distance to this box outside it; distance()'s cull relies on that
     if (field) { o.lo = [p.lo[0], p.lo[1], p.lo[2]]; o.hi = [p.hi[0], p.hi[1], p.hi[2]]; }
     place(o, p.c ?? [0, 0, 0], p.q ?? [0, 0, 0, 1]);
     return o;
   });
   const loc = [0, 0, 0], g = [0, 0, 0];
-  // A loose thing rests on the floor, so it never pushes an arm down into it: a push that way turns sideways.
+  // A loose thing rests on the floor, so never pushes an arm down; the push turns sideways
   const noDown = () => {
     if (g[1] >= -0.3) return;
     g[1] = 0;
     const l = len2(g[0], g[2]);
     if (l > 1e-6) { g[0] /= l; g[2] /= l; } else { g[0] = 1; g[2] = 0; }
   };
-  // Distance from primitive p to (x, y, z), its world gradient written to g; raw drops the contact heuristics (sealed
-  // faces and caps, a loose thing's no-down) for the plain shape.
+  // Distance from p to (x, y, z), world gradient into g; raw drops the contact heuristics (sealed faces and caps, no-down) for the plain shape
   const sdf = (p, x, y, z, raw = false) => {
     if (p.type === 'field') return p.distance(x, y, z, g);
     if (p.type === 'plane') {
@@ -66,8 +64,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
         d = out;
         g[0] = (loc[0] < 0 ? -ox : ox) / out; g[1] = (loc[1] < 0 ? -oy : oy) / out; g[2] = (loc[2] < 0 ? -oz : oz) / out;
       } else {
-        // Inside: leave by the nearest face that isn't sealed against another solid (a panel standing on the floor
-        // must not push a point down into it, where the floor pushes it straight back).
+        // Inside: leave by the nearest face not sealed against another solid (a panel on the floor never pushes down)
         d = -Infinity;
         for (let k = 0; k < 3; k++) {
           for (let s = -1; s <= 1; s += 2) {
@@ -85,7 +82,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
         }
       }
     } else {
-      // Past an end cap that butts against another solid the capsule is a plain cylinder: leave sideways, never into it.
+      // Past a butted end cap the capsule is a plain cylinder: leave sideways
       const cy = !raw && ((loc[1] > p.hh && p.sealed?.[1]) || (loc[1] < -p.hh && p.sealed?.[0])) ? loc[1] : Math.max(-p.hh, Math.min(p.hh, loc[1]));
       const vx = loc[0], vy = loc[1] - cy, vz = loc[2];
       const l = len3(vx, vy, vz);
@@ -96,8 +93,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     if (p.loose && !raw) noDown();
     return d;
   };
-  // A box face, or a capsule's end cap, is sealed when the point just past its center lies inside another primitive.
-  // Only the first `fixed` primitives seal or are sealed; the rest move.
+  // A box face or capsule end cap is sealed when the point just past its center is inside another primitive; only the first `fixed` primitives seal or are sealed
   const face = [0, 0, 0], F = P.slice(0, fixed);
   for (const p of F) {
     if (p.type === 'capsule') {
@@ -120,11 +116,9 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       }
     }
   }
-  // The primitives a probe looks at: all of them, or those near one arm after focus().
   const act = Int32Array.from(P, (_, i) => i);
   let nAct = P.length;
-  // A tapered capsule's depth into solid p at t along it, concave in t on a convex shape: a plain box or sphere, and a capsule
-  // whose end cap butting into another solid runs on as a cylinder, as collide() has it (a lip running into the glass).
+  // Tapered capsule's depth into solid p at t; concave in t on a convex shape, a butted-cap capsule included, as collide() has it
   const seg = { ax: 0, ay: 0, az: 0, dx: 0, dy: 0, dz: 0, ra: 0, dr: 0, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
   const solidDist = (p, x, y, z) => sdf(p, x, y, z, p.type !== 'capsule');
   const segDepth = (p, t) => seg.ra + seg.dr * t - solidDist(p, seg.ax + seg.dx * t, seg.ay + seg.dy * t, seg.az + seg.dz * t);
@@ -136,7 +130,6 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
   };
   const near = (p) => !(seg.x1 < p.lo[0] || seg.x0 > p.hi[0] || seg.y1 < p.lo[1] || seg.y0 > p.hi[1] || seg.z1 < p.lo[2] || seg.z0 > p.hi[2]);
   const seek = { t: 0, v: 0, f0: 0, f1: 0 }, top = { t: 0, v: 0 };
-  // The deepest t in lo..hi by golden section, into top.
   const golden = (p, lo, hi, iters) => {
     const w = hi - lo;
     let c = hi - GOLDEN * w, d = lo + GOLDEN * w, fc = segDepth(p, c), fd = segDepth(p, d);
@@ -147,8 +140,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     top.t = fc >= fd ? c : d; top.v = Math.max(fc, fd);
   };
   const FS = new Float64Array(SCAN_MAX + 1);
-  // A field's depth may peak anywhere: samples, then golden section in each gap whose Lipschitz bound (depth moves at most
-  // L + |dr| per unit t) could beat the best so far.
+  // A field may peak anywhere: samples, then golden section in each gap whose Lipschitz bound (≤ L + |dr| per unit t) could beat the best
   const scan = (p, tol) => {
     const L = len3(seg.dx, seg.dy, seg.dz), n = L > SCAN_STEP ? Math.min(SCAN_MAX, Math.ceil(L / SCAN_STEP)) : 1;
     let t = 0, v = (FS[0] = segDepth(p, 0));
@@ -156,7 +148,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     // cut() needs only a peak more than tol above both ends and zero.
     const floor = tol === null ? -Infinity : Math.max(0, FS[0], FS[n]) + tol;
     const slack = (L + Math.abs(seg.dr)) / (2 * n), kb = Math.round(t * n);
-    // The two gaps beside the deepest sample first, so the bound prunes the rest.
+    // Gaps beside the deepest sample first, so the bound prunes the rest
     for (let pass = 0; pass < 2; pass++) {
       for (let k = 1; k <= n; k++) {
         if ((pass === 0) !== (k === kb || k === kb + 1)) continue;
@@ -167,7 +159,6 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     }
     seek.t = t; seek.v = v; seek.f0 = FS[0]; seek.f1 = FS[n];
   };
-  // A convex depth peaks once inside or at an end.
   const deepest = (p, tol = null) => {
     if (p.type === 'field') { scan(p, tol); return; }
     golden(p, 0, 1, SEG_ITERS);
@@ -180,12 +171,11 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
   const api = {
     prims: P,
     hit: -1,
-    skip: -1,              // one primitive collide() ignores, such as the toy the probing arm holds.
-    skipLo: 0, skipHi: Infinity, // for probes of these arm points only (a probe naming no point always skips it)
-    segHit: -1, segT: 0,   // cut()'s solid and where along the segment it cuts deepest
-    /* Move primitive i, one past the fixed ones, to its pose this tick. */
+    skip: -1,              // one primitive collide() ignores, e.g. a held toy
+    skipLo: 0, skipHi: Infinity, // skip applies to these arm points only; a probe naming none always skips
+    segHit: -1, segT: 0,   // cut()'s solid and deepest t
     move(i, c, q) { place(P[i], c, q); },
-    /* Narrow every collide() to the primitives whose bounds meet the box lo..hi, until the next focus or unfocus. */
+    /* Narrows collide() to primitives whose bounds meet lo..hi until the next focus or unfocus */
     focus(lo, hi) {
       nAct = 0;
       for (let i = 0; i < P.length; i++) {
@@ -194,8 +184,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       }
     },
     unfocus() { nAct = P.length; for (let i = 0; i < P.length; i++) act[i] = i; },
-    /* Deepest penetration of a sphere and its outward normal; `hit` is left on the primitive it came from, or -1. `pt`
-       is the arm point probing, if any, for skip's range. */
+    /* Deepest sphere penetration, normal out; `hit` is the source primitive or -1; `pt` is the probing arm point, for skip's range */
     collide(x, y, z, r, out, pt) {
       let best = 0, bi = -1;
       const skip = pt === undefined || (pt >= api.skipLo && pt <= api.skipHi) ? api.skip : -1;
@@ -209,16 +198,14 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       api.hit = bi;
       return best;
     },
-    /* How far a tapered capsule a (radius ra) to b (rb) cuts a bounded solid past what its end spheres sink in; -Infinity when none is near.
-       The deepest cut's outward normal goes into out, its solid into segHit, and its place along the segment into segT. A
-       field's cut no deeper than tol may read short. */
+    /* Depth a tapered capsule a (ra) to b (rb) cuts a bounded solid past its end spheres; -Infinity when none near. Normal into out, solid into segHit, place into segT; a field's cut under tol may read short */
     cut(ax, ay, az, bx, by, bz, ra, rb, out, tol = 0) {
       setSeg(ax, ay, az, bx, by, bz, ra, rb);
       let best = -Infinity, bi = -1, bt = 0;
       for (let i = 0; i < P.length; i++) {
         const p = P[i];
         if (!p.solid || !near(p)) continue;
-        // A field's box can span the tank; the middle's distance less half the length culls it instead.
+        // A field's box can span the tank; cull by middle distance less half the length
         if (p.type === 'field' && solidDist(p, ax + seg.dx / 2, ay + seg.dy / 2, az + seg.dz / 2) - len3(seg.dx, seg.dy, seg.dz) / 2 > Math.max(ra, rb)) continue;
         deepest(p, tol > 0 ? tol : 0);
         const e = seek.v - Math.max(0, seek.f0, seek.f1);
@@ -227,8 +214,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       api.segHit = bi; api.segT = bt;
       return best;
     },
-    /* Bounded solid i's signed depth along such a capsule wherever it lies (negative: a gap), and its outward normal at
-       the deepest or nearest point into out. */
+    /* Bounded solid i's signed depth along that capsule (negative: a gap), normal at the deepest or nearest point into out */
     depthTo(i, ax, ay, az, bx, by, bz, ra, rb, out) {
       const p = P[i];
       if (!p?.solid) return -Infinity;
@@ -238,7 +224,6 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       out[0] = g[0]; out[1] = g[1]; out[2] = g[2];
       return seek.v;
     },
-    /* How far the point lies from the nearest bounded solid, R when none is within R. */
     gap(x, y, z, R) {
       let best = R;
       setSeg(x, y, z, x, y, z, R, R);
@@ -264,7 +249,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       }
       return best;
     },
-    /* One primitive's plain signed distance and outward normal, whatever is nearer: a seal's own surface. */
+    /* Plain signed distance and normal of one primitive, for a seal's surface */
     distanceTo(i, x, y, z, out) {
       const p = P[i];
       if (!p) return NaN;

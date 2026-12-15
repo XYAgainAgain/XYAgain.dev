@@ -1,8 +1,5 @@
-/* How a sealed arm lets go (Gracefulness Plan, item 2), THREE-free: the two stretch measures, the emergency release's
-   timing, the tip-first ripple's order, and drag relax's per-segment lengthening. arms.js drives the rod's peel with them. */
 
-/* Anatomical elongation: the chain X's arc from the root to point i over that span's unextended rest length, the 1.5×
-   anyone watching sees. 1 when degenerate. */
+/* Arc ratio of X[0..i] over rest length len0 (1 if degenerate). */
 export function anatStretch(X, len0, i) {
   let x = 0, r = 0;
   for (let j = 0, p = 0; j < i; j++, p += 3) {
@@ -13,7 +10,6 @@ export function anatStretch(X, len0, i) {
   return r > 1e-9 && Number.isFinite(s) ? s : 1;
 }
 
-/* anatStretch at every point i of an n-point chain into out, in one pass. */
 export function anatSpans(X, len0, n, out) {
   let x = 0, r = 0;
   out[0] = 1;
@@ -25,9 +21,7 @@ export function anatSpans(X, len0, n, out) {
   return out;
 }
 
-/* Both measures at the far point of every segment j whose sealed[j] is set, the worst of each, in one pass: unexpected
-   strain (arc over the intent chain I's, so a commanded elongation cancels) into out[0], anatomical into out[1], and the
-   segment of the worst anatomical span into out[2] (-1 with none). */
+/* Writes [worstIntentStrain, worstAnatStretch, worstAnatSeg] to out. Intent arc cancels commanded stretch and segment −1 means no seal. */
 export function worstStretches(X, I, len0, sealed, S, out, base = null) {
   let x = 0, y = 0, r = 0, ws = 1, wa = 1, ja = -1;
   for (let j = 0, p = 0; j < S; j++, p += 3) {
@@ -37,7 +31,7 @@ export function worstStretches(X, I, len0, sealed, S, out, base = null) {
     if (!sealed[j]) continue;
     if (y > 1e-6) {
       let s = x / y;
-      // base[j] keeps the least strain since this seal formed; the strain counts from it, never from under 1.
+      // Measure strain relative to minimum seen since seal birth (floored at 1).
       if (base) { if (s < base[j]) base[j] = s; s /= Math.max(1, base[j]); }
       if (s > ws) ws = s;
     }
@@ -47,8 +41,7 @@ export function worstStretches(X, I, len0, sealed, S, out, base = null) {
   return out;
 }
 
-/* The worst over sealed segments of the lesser of unexpected strain and anatomical elongation at each far point, so a
-   pop past both is judged seal by seal. 1 with none; a degenerate span is skipped. */
+/* Each seal must exceed both stretch measures on its own. Returns 1 if none qualify for measurement. */
 export function worstBoth(X, I, len0, sealed, S) {
   let x = 0, y = 0, r = 0, worst = 1;
   for (let j = 0, p = 0; j < S; j++, p += 3) {
@@ -60,16 +53,14 @@ export function worstBoth(X, I, len0, sealed, S) {
   return worst;
 }
 
-/* The emergency release's peel time (s) at unexpected strain s rising at rate (per second): gone by halfway to popStretch
-   at this pace, never slower than peelTime, never faster than peelFast ticks of dt. */
+/* s; time to reach halfway to popStretch at `rate` (1/s), clamped to [peelFast·dt, peelTime]. */
 export function emergencyTime(s, rate, dt, k) {
   const fast = Math.max(1, k.peelFast) * dt;
   const t = rate > 0 ? (0.5 * (k.popStretch - s)) / rate : Infinity;
   return Math.max(fast, Math.min(k.peelTime, t));
 }
 
-/* A group of segments letting go together, tip first: each one's start after t0, peelStagger apart by rank from the
-   tip. segs (length n) is reordered in place, starts land in at (indexed like segs). */
+/* Sorts segs[0..n) descending (tip-first) in place and writes staggered start times into at. */
 export function rippleOrder(segs, n, t0, stagger, at) {
   for (let a = 1; a < n; a++) {
     const v = segs[a];
@@ -81,8 +72,6 @@ export function rippleOrder(segs, n, t0, stagger, at) {
   return segs;
 }
 
-/* One tick of drag relax on relaxGoal R: segments 0..hi rise at dragRate while rise holds, each no farther than its
-   lamMax can use; every other segment, and all of them once nothing drags, falls at dragRecover. True while any is up. */
 export function relaxStep(R, lamMax, hi, rise, dt, k) {
   let on = false;
   const up = Math.max(0, k.dragRate) * dt, down = Math.max(0, k.dragRecover) * dt;
@@ -94,7 +83,6 @@ export function relaxStep(R, lamMax, hi, rise, dt, k) {
   return on;
 }
 
-/* The commanded elongation of the span to point i: segment stretches lam over their rest lengths. */
 export function commandedStretch(lam, len0, i) {
   let x = 0, r = 0;
   for (let j = 0; j < i; j++) { x += len0[j] * lam[j]; r += len0[j]; }

@@ -1,6 +1,6 @@
 import { METERS } from '../amira/brain/brain-tuning-core.js';
 
-/* DOM nodes are built once in mount(); update() only patches their text and bar widths. */
+/* `mount()` creates nodes once for `update()` to reuse. */
 
 const HISTORY_MAX = 8;
 const LOW_METER = 0.35;
@@ -85,7 +85,6 @@ function formatStep(goMode, step, goal, act) {
   const parts = [];
   const acting = !!act?.knobs?.on;
   if (acting) parts.push(act.describe());
-  // Under the coordinator, the travel choice shows only while one of its trips runs.
   const travel = !acting || !!act.trip || !!goMode?.queued;
   if (travel && goMode?.queued) {
     parts.push(`waiting: ${goMode.queued.why ?? 'looking'}${goMode.queued.h?.purpose ? ` (${goMode.queued.h.purpose})` : ''}`);
@@ -140,7 +139,6 @@ function switchReason(goal, ex) {
   return bits.join(' · ');
 }
 
-/* Every kind she has an opinion of, best first; with keep on, favorites marked, then her collection and where each piece is. */
 function formatOpinions(brain, nowT, keep = true) {
   const K = brain?.know;
   if (!K?.kinds) return ['none yet'];
@@ -168,7 +166,7 @@ export class BrainDiag {
     this._dom = null;
   }
 
-  /* Records a goal switch without touching the DOM; explain() runs only when the goal changes. */
+  /* Safe to call with the panel hidden; no DOM writes. */
   track() {
     const host = this.tank?.brain, brain = host?.brain;
     const g = host?.goal ?? brain?.goal ?? null;

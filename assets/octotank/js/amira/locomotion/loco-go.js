@@ -9,8 +9,6 @@ import { TANK } from '../../config.js';
 import { section } from '../../diag/panel.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 
-/* loco.go(target, { urgency, purpose, source, ways }): a place, a thing, or a perch spot, by the way that prices cheapest. Her eye
-   goes first; a command waits to land, end a stroke, and put things down. Nothing is wired until the first call. */
 
 const { seek: SEEK, planted: PLANTED } = ROLE;
 const r2 = (v) => (Number.isFinite(v) ? +v.toFixed(2) : null);
@@ -23,8 +21,8 @@ export class Go {
     this.knobs = { ...GO_KNOBS };
     this.last = null;
     this.log = [];
-    this.queued = null;       // the call waiting to set off
-    this.trip = null;         // a swim onto a perch, whose landing ends its desire
+    this.queued = null;
+    this.trip = null;         // Perch swim whose landing ends the desire
     this._wired = false;
     this._cm = [0, 0, 0];
   }
@@ -37,8 +35,7 @@ export class Go {
     this.loco.listeners.add(this._listen);
   }
 
-  /* A goal, as a pending handle { done, desire, arrived, failed, ... } whose done resolves as loco.want's desire's does;
-     with no look and no wait (a retreat) the desire itself; or why not, as a string. */
+  /* Returns a pending handle, an immediate desire on launch, or a refusal string. */
   go(target, { urgency = null, purpose = 'approach', source = 'go', ways = null } = {}) {
     const L = this.loco;
     if (!L.knobs.go) return 'getting there off';
@@ -55,17 +52,16 @@ export class Go {
     let resolve;
     const h = { pending: true, raw: target, t, point: t.point, purpose, urgency: u, source, ways: Array.isArray(ways) ? ways : null, rec, t0: L.time, desire: null, arrived: false, failed: null, done: new Promise((r) => { resolve = r; }) };
     h.resolve = resolve;
-    // The look leads everything she does on purpose; a retreat goes at once.
     this._look(h);
     const q = { h, command: purpose === 'command', at: L.time, lead: purpose === 'retreat' ? 0 : this.knobs.lookLead, stageAt: {}, strokesDone: false, why: null };
     this.queued = q;
-    // From the call on, no new stroke starts: one begun before the first wait would outlast the command's stroke wait.
+    // Block new strokes as soon as the command queues, before its stroke wait.
     if (q.command) L.strokesHeld = true;
     if (!(q.lead > 0) && !replaced) return this._tick() ?? h.failed ?? h;
     return h;
   }
 
-  /* A perch spot ({ p, n, ... } from swim.pickPerch or findPerches), or anything loco.want resolves. */
+  /* Accepts a perch spot { p, n } or any loco.want target. */
   _resolve(target) {
     if (target && !Array.isArray(target) && Array.isArray(target.p) && Array.isArray(target.n)) {
       const p = [+target.p[0], +target.p[1], +target.p[2]];
@@ -79,8 +75,6 @@ export class Go {
 
   _unlook(h) { const P = this.loco.pose; if (P.focus?.point === h.point) P.attend(null); }
 
-  /* Why a queued call isn't ready to set off, or null. A command waits, each step at most its cap, on her waking, her
-     landing, the strokes under way, a righting, and a reel or haul; then puts things down. Every call waits out the look. */
   _wait(q) {
     const L = this.loco, k = this.knobs, now = L.time, h = q.h;
     const held = (stage, cap, on) => {
@@ -89,7 +83,6 @@ export class Go {
       return now - q.stageAt[stage] < cap;
     };
     if (q.command) {
-      // The brain's hook: true while it wakes her (grumpily, if she slept).
       const waking = !!L.beforeCommand?.(h.raw, { purpose: h.purpose, urgency: h.urgency, source: h.source });
       if (this.queued !== q) return null;
       if (this._probeHeld()) { this._drop(q, 'held by a probe'); return null; }
@@ -136,7 +129,7 @@ export class Go {
     if (!L.knobs.go) return this.cancel('getting there off');
     if (this._probeHeld()) return this._drop(q, 'held by a probe');
     if (q.h.t.entry && !L._entryPoint(q.h.t.entry, q.h.point).every(Number.isFinite)) return this._drop(q, 'lost target');
-    // Wander would start a trip between the call and the launch.
+    // Defer wandering until the queued trip launches.
     const W = L.wander;
     if (W) W.next = Math.max(W.next, W.time + 0.5);
     q.why = this._wait(q);
@@ -148,7 +141,7 @@ export class Go {
     return this._launch(q.h);
   }
 
-  /* The queued call, dropped: its handle resolves with `why`. */
+  /* Resolve the queued handle with `why`. */
   cancel(why = 'cancelled') {
     if (this.queued) this._drop(this.queued, why);
   }
@@ -168,7 +161,6 @@ export class Go {
     h.resolve(r);
   }
 
-  /* Prices every way there from where she stands, starts the cheapest, and records why. The desire, or null. */
   _launch(h) {
     const L = this.loco, rec = h.rec;
     rec.waited = r2(L.time - h.t0);
@@ -196,7 +188,7 @@ export class Go {
     if (h.t.spot) d.perch = h.t.spot;
     if (g.input.perch) d.goPerch = g.perch;
     if (best.means === 'squeeze' && g.via) d.via = g.via;
-    // Her look moves onto the desire's point, which _finish clears by identity.
+    // Transfer attention to the desire's point so _finish can clear it by identity.
     if (L.pose.focus?.point === h.point) L.pose.attend(d.point);
     h.desire = d;
     d.goFinish = (r) => {
@@ -204,8 +196,6 @@ export class Go {
       rec.outcome = { arrived: r.arrived, failed: r.failed, t: r.t, perched: r.arrived && !!L.perchMode?.active };
       this._settle(h, { ...r, t: r3(L.time - h.t0) });
     };
-    // A live toggle can disable the finish hook while the desire is still running.
-    d.done.then((r) => { if (h.pending) { d.goFinish(r); d.goFinish = null; } });
     let r = true;
     if (best.means === 'swim') {
       if (d.goPerch) this.trip = { d };
@@ -218,7 +208,6 @@ export class Go {
     return d;
   }
 
-  /* A launch refused at once or once a perch let go: the desire is crawled when a crawling way gets there. */
   _refused(h, d, price, why) {
     const L = this.loco, crawl = price.rows.find((r) => r.ok && r.means !== 'swim' && r.means !== 'hop');
     if (this.trip?.d === d) this.trip = null;
@@ -227,7 +216,6 @@ export class Go {
     if (!crawl && L.desire === d) L._finish(false, 'no way there');
   }
 
-  /* Everything priceGo reads, and the plan that launches each way. */
   _gather(h) {
     const L = this.loco, k = this.knobs, jet = this.jet, tk = L.wander?.travel?.knobs ?? TRAVEL_KNOBS;
     const S = L.swimMode?.ensure() ? L.swimMode : null, sk = S?.knobs ?? SWIM_KNOBS;
@@ -236,7 +224,6 @@ export class Go {
     const c = L.c, cm = massCentroid(L.mantle, this._cm), e = clamp(+(L.getEnergy?.() ?? 0.5) || 0, 0, 1), u = h.urgency;
     const flat = Math.hypot(p[0] - c[0], p[2] - c[2]), foot = Math.max(0, cm[1] - PARA_KNOBS.restH);
     const at = S ? S.surfaceAt(spot?.p ?? p) : null, y = at ? at.p[1] : p[1];
-    // Rock too steep for a top and too shallow for a face reads as no surface: climbed at, as a click without go tries.
     const surface = spot ? 'top' : at?.kind === 'top' ? (y >= sk.minY ? 'top' : 'floor') : at?.kind === 'face' || y > foot + k.faceRise ? 'face' : 'floor';
     const perch = !!spot || (surface === 'top' && t.kind === 'place');
     const rise = Math.max(0, y - Math.max(0.05, foot)), drop = Math.max(0, foot - Math.max(0, y));
@@ -250,7 +237,6 @@ export class Go {
       const o = S.offer({ point: p, perch: spot }, e, u, false);
       if (o?.routed && Number.isFinite(o.flatR)) input.route = { flat: o.flatR };
       if (o && surface === 'face') {
-        // A face's foot: the floor out from it, swum to when far, then climbed from.
         const f = [at.p[0] + at.n[0] * k.footWall, 0, at.p[2] + at.n[2] * k.footWall], ft = S.surfaceAt(f), ready = S.ready();
         const far = Math.hypot(f[0] - c[0], f[2] - c[2]);
         const ok = ready !== true ? ready : !ft || ft.kind !== 'top' ? 'no foot' : far < k.swimFloorMin ? 'short' : !clearOfRock(phys, f, reach) ? 'foot in rock' : true;
@@ -261,7 +247,7 @@ export class Go {
         input.swim = { ok: o.ready === true && !o.plan ? 'no route' : o.ready, length: o.length, share: o.share };
         if (o.plan) out.swim = { plan: perch ? { ...o.plan, target: at } : o.plan, speed: o.speed };
       } else if (o) {
-        // An open floor trip: Swim.offer routes only off the floor, so a long one is routed here.
+        // Swim.offer leaves routing of open floor trips to this caller.
         const ok = o.ready !== true ? o.ready : !perch && flat < k.swimFloorMin ? 'short' : true;
         const r = ok === true ? S.route(cm, at.a) : null;
         input.swim = { ok: ok === true && !r ? 'no route' : ok, length: r?.length ?? null };
@@ -285,7 +271,6 @@ export class Go {
     return out;
   }
 
-  // Across the divider the slot; through the rock, a fitted passage whose far mouth is the target's side.
   _squeeze(input, out, c, p) {
     const L = this.loco, W = L.wander;
     if (W && W.panelX != null) {
@@ -302,8 +287,7 @@ export class Go {
     }
   }
 
-  /* Shift: no waiting, no choosing. A queued command goes, a thrust ends into its glide, and she crawls there hurried.
-     The brain's hook wakes her; only its wait is skipped. */
+  /* Shift calls the wake hook and skips the wait. */
   override(p) {
     const L = this.loco;
     L.beforeCommand?.(p, { purpose: 'command', urgency: 0.9, source: 'click' });
@@ -323,7 +307,6 @@ export class Go {
 
   label() { return this.loco.knobs.go ? 'Getting there: chooses the way' : 'Getting there: off (clicks as before)'; }
 
-  /* The panel's line: what a queued call waits on, or the last choice's ways and costs. */
   describe() {
     const q = this.queued, R = this.last;
     if (!this.loco.knobs.go) return 'off';
@@ -334,7 +317,7 @@ export class Go {
   }
 }
 
-/* loco.go and the brain's hooks: getEnergy (0–1, low preferring the crawl) and beforeCommand (true while it wakes her). */
+/* `getEnergy` returns 0–1. `beforeCommand` returns true while waking. */
 export function installGo(loco, jet) {
   loco.knobs.go ??= true;
   const go = new Go(loco, jet);
@@ -344,8 +327,14 @@ export function installGo(loco, jet) {
   Object.defineProperty(loco, 'goLog', { get: () => go.log, configurable: true });
   loco.getEnergy = () => loco.wander?.travel?.energy.value ?? 0.5;
   loco.beforeCommand = null;
-  const loc = section('loco');
-  loc.add({ name: 'Getting there', label: () => go.label(), run: () => { if (loco.knobs.go) go.cancel('getting there off'); loco.knobs.go = !loco.knobs.go; } });
-  loc.add({ name: 'Why that way', label: () => `Why: ${go.last ? `${go.last.pick ?? 'none'}, ${go.last.reason}` : '–'}`, run: () => console.log('go', go.last) });
+  const loc = section('travel');
+  loc.add({
+    name: 'Getting there',
+    switch: 'go',
+    on: () => !!loco.knobs.go,
+    label: () => `Getting there: ${loco.knobs.go ? 'on' : 'off'}`,
+    hint: 'Chooses how she reaches a goal.',
+    run: () => { if (loco.knobs.go) go.cancel('getting there off'); loco.knobs.go = !loco.knobs.go; },
+  });
   return go;
 }

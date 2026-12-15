@@ -3,8 +3,6 @@ import { PUSH } from './locomotion.js';
 import { FEW_KNOBS, overlapHolds } from './loco-jet-core.js';
 import { register, until } from '../../diag/scenarios.js';
 
-/* Walking short of arms. Two free arms alternate push strokes, each holding its plant until the other has planted, and an arm busy at attention may
-   dab down for balance; one arm hops (a hard hurried push, a glide, another plant). With none she sets down the least interesting thing she holds, or jets if hurried enough. */
 
 const { planted: PLANTED, station: STATION, idle: IDLE } = ROLE;
 const FREE_OWNERS = new Set(['idle', 'stroke']);
@@ -19,7 +17,7 @@ export class Few {
     const n = loco.n;
     this.free = [];
     this.active = false;
-    this.bound = new Map();     // arm → the tier it was bound at
+    this.bound = new Map();     // Arm → claim tier
     this.held = new Uint8Array(n);
     this.dab = null;            // { arm, phase: 'seek' | 'down', t }
     this.stats = { hops: 0, vetoes: 0, dabs: 0, setDown: 0, jets: 0 };
@@ -30,7 +28,6 @@ export class Few {
     loco.listeners.add(this._listen);
   }
 
-  /* Free arms this tick: owned by nobody stronger than a stroke, with no one else's goal and no grip. */
   _refresh() {
     const L = this.loco, A = L.arms;
     if (this._at === L.time) return;
@@ -44,7 +41,6 @@ export class Few {
     this.active = !!L.desire && this.free.length >= 1 && this.free.length <= 2;
   }
 
-  // The controller's hooks: a free arm walking short-handed strokes as 'few'.
   choose(loco, a) { this._refresh(); return this.active && this.free.includes(a) ? this : undefined; }
 
   usefulness(loco, a, n) { return Math.max(PUSH.usefulness(loco, a, n), loco.knobs.helpMin) * this.k.fewHaste; }
@@ -55,7 +51,6 @@ export class Few {
 
   max(loco, a) { return PUSH.max(loco, a); }
 
-  /* A lone arm pushes at the hurried rate whatever the urgency; one waiting on its partner holds still at full stretch. */
   rate(loco, a, u) {
     this._refresh();
     if (this.held[a] || loco.ell[a] >= loco.max[a]) return 0;
@@ -80,10 +75,9 @@ export class Few {
     return why;
   }
 
-  /* A dab holds its touch as a real spring for dabTime; the controller's passive station rule takes it after. */
+  /* A dab holds a spring until the passive station rule takes over. */
   holdStation(loco, a) { return this.dab?.arm === a && this.dab.phase === 'down' && this.dab.t < this.k.dabTime; }
 
-  /* A lone arm hops at the hurried cap whatever the urgency, within what its hold bears. */
   cap(loco, a, cap) {
     if (this.free.length !== 1 || loco.strokeMode[a] !== this || loco.role[a] !== PLANTED) return undefined;
     return Math.min(loco.knobs.capHurried, loco.knobs.anchorSafety * Math.max(0, loco.holdF[a]));
@@ -91,7 +85,6 @@ export class Few {
 
   finish() { this.held.fill(0); }
 
-  /* After every tick: the dab, and the case of no free arms at all. */
   _tick(dt) {
     const L = this.loco, st = L.state.mode;
     if (!(dt > 0) || st === 'off' || st === 'held' || st.startsWith('rigid')) return;
@@ -109,7 +102,7 @@ export class Few {
         const list = A.anchorList?.[D.arm], cnt = A.anchorCount?.[D.arm] ?? 0;
         let o = null;
         for (let i = 0; i < cnt; i++) if (list[i].n[1] > k.floorCos) { o = list[i]; break; }
-        // The reach lets go first; the controller sees the arm idle on its next tick, and only then can it plant.
+        // Release the reach a tick before planting so the gait sees an idle arm.
         if (o && A.arms[D.arm].goal) A.arms[D.arm].idle();
         else if (o && L.role[D.arm] === IDLE) {
           if (L.plantStation(D.arm, o)) { D.phase = 'down'; D.t = 0; this.stats.dabs++; } else this._endDab();
@@ -120,7 +113,6 @@ export class Few {
     if (!this.active || this.free.length !== 2) return;
     const up = m3up(L.mantle, this._up);
     if (Math.acos(Math.max(-1, Math.min(1, up[1]))) <= k.dabTilt) return;
-    // The arm at attention whose root sits lowest, on the side she is tipping toward.
     let best = -1, low = Infinity;
     for (let a = 0; a < L.n; a++) {
       if (A.owner?.[a] !== 'attend' || this.bound.get(a) === 'held' || A.episodes?.[a]?.h) continue;
@@ -146,12 +138,11 @@ export class Few {
     this.dab = null;
     if (!D) return;
     A.unclaim(D.arm, 'stroke');
-    // A bound arm goes back under her; without a goal its claim would settle to idle and it would walk.
+    // Keep a goal on a bound arm to prevent its claim from reverting to idle.
     const tier = this.bound.get(D.arm);
     if (tier && this.loco.role[D.arm] !== STATION) { A.tuck(D.arm); A.claim(D.arm, tier); }
   }
 
-  /* No free arm: put down the least interesting thing held, or jet if hurried and able. */
   _noArms() {
     const L = this.loco, A = L.arms, d = L.desire, k = this.k;
     if (d.urgency >= (k.jetUrgency ?? Infinity) && typeof L.jet === 'function' && L.jet({ to: d.point, urgency: d.urgency, reason: 'no arms' }) === true) { this.stats.jets++; return; }
@@ -168,7 +159,7 @@ export class Few {
     this.stats.setDown++;
   }
 
-  /* Hold arms out of the gait, curled under her, at `tier` ('held', or 'attend' for an arm that may dab). */
+  /* Use the 'attend' tier to let a bound arm dab. */
   bind(list, tier = 'held') {
     const A = this.loco.arms;
     for (const i of list) {
@@ -197,7 +188,6 @@ export class Few {
     this._at = -1;
   }
 
-  /* A scenario's setup or teardown: every bound arm back, any dab over. */
   reset() {
     if (this.dab) { const a = this.dab.arm; if (this.loco.arms.arms[a].goal && this.dab.phase === 'seek') this.loco.arms.arms[a].idle(); this._endDab(); }
     this.held.fill(0);
@@ -221,8 +211,6 @@ export function installFew(loco, opts = {}) {
 
 const r3 = (v) => +(+v).toFixed(3);
 
-/* A spot `dist` m along the way the free arms push (back through her body from their bases), nudged around until it
-   lies clear of the furniture. */
 function aheadOf(loco, arms, dist) {
   const m = loco.mantle, c = m.ring().c, rf = { p: [0, 0, 0], n: [0, 0, 0], t: [0, 0, 0] };
   let dx = 0, dz = 0;
@@ -231,15 +219,13 @@ function aheadOf(loco, arms, dist) {
   sdf?.unfocus?.();
   for (const off of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2]) {
     const p = [c[0] + dist * Math.cos(base + off), 0, c[2] + dist * Math.sin(base + off)];
-    // Sampled 12 cm over the ground here, sand included, so only walls, rocks, and the panel count against a spot.
+    // Sample above the bed far enough to exclude it from the clearance check.
     const y = (ground?.sample(p[0], p[2]) ?? 0) + 0.12;
     if (!sdf || sdf.distance(p[0], y, p[2], nrm) > 0.1) return p;
   }
   return null;
 }
 
-/* Few arms: six bound, a 0.3 m walk on arms 3 and 4 alone within 60 s; variant 'hop' binds seven for a 0.2 m hop
-   with at least three hops; variant 'dab' leaves arm 2 at attention to dab (report only). */
 export async function fewScenario(ctx, { variant = null, urgency = 0.3, limit = 60 } = {}) {
   const { loco } = ctx, few = loco.fewMode;
   if (!few) return { passed: false, failed: 'no few-arm mode installed' };

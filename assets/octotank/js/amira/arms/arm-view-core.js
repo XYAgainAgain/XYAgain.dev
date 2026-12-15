@@ -1,27 +1,25 @@
-/* The arm look without THREE: a smooth tube over each solved chain (centripetal Catmull-Rom, rotation-minimizing
-   frames rolled onto the sucker side), the sucker cups' frames on it, and the web between neighboring arms. */
+/* Arm tube and web geometry without THREE */
 
 export const VIEW_KNOBS = {
-  girth: 1,              // scale on the drawn radii
-  previewRoot: 0,        // m: draw the arms on a candidate taper with this root radius (0 off)
-  previewPow: 0,         // and this exponent (0 keeps the arm's own)
+  girth: 1,
+  previewRoot: 0,        // m root radius of a candidate taper; 0 off
+  previewPow: 0,         // taper exponent; 0 keeps the arm's own
   sub: 4,                // rings per chain segment
-  sides: 16,             // vertices around each ring
-  capRings: 4,           // rings rounding the tip, apex included
-  rootSink: 1.3,         // root radii the first ring sinks into her along the root's inward direction
-  rowAngle: Math.atan2(0.4, 0.9),   // rad either side of the sucker line, where suckerPoint puts the two rows
-  cupSink: 0.15,         // cup radii a cup's base sits under the skin
-  webDeep: 0.175,        // deepest sector (C) over the longest arm, mouth to margin along its midline
-  webOrder: { A: 0.6, B: 0.84, C: 1, D: 0.92, E: 0.72 },   // every sector's depth over C's
-  scallop: 0.3,          // how far the free edge's middle rides up toward the mouth, over the depth on the arms
-  fullness: 1,           // the web's rest width over a flat star's chord at the same depth
-  webInset: 0.75,        // tube radii from the arm's axis where the web joins it, inside the skin
-  webU: 8,               // web quads across a sector, and along it; read once, when the view is built
+  sides: 16,
+  capRings: 4,           // apex included
+  rootSink: 1.3,         // root radii the first ring sinks inward
+  rowAngle: Math.atan2(0.4, 0.9),   // rad either side of the sucker line, per row
+  cupSink: 0.15,         // cup radii under the skin
+  webDeep: 0.175,        // deepest sector (C), over the longest arm
+  webOrder: { A: 0.6, B: 0.84, C: 1, D: 0.92, E: 0.72 },   // depth over C's
+  scallop: 0.3,          // free edge middle's rise toward the mouth, over arm depth
+  fullness: 1,           // rest width over a flat star's chord
+  webInset: 0.75,        // tube radii from the arm axis at the web join
+  webU: 8,               // quads across a sector, webV along; read at build
   webV: 8,
 };
 
-/* Sector letter between roots r and r + 1 (mod count) in Jereb et al.'s scheme: A between the dorsal pair, then B, C, D
-   down each side, E between the ventral pair. Roots run 0 front-right round her right side to 7 front-left. */
+/* Sector letter between roots r and r + 1 (Jereb et al.): A dorsal pair, B–D down each side, E ventral pair; roots run 0 front-right to 7 front-left */
 export function sectorName(r, count = 8) {
   const half = count / 2, b = (r + 1) % count;
   if (r === count - 1 && b === 0) return 'A';
@@ -30,14 +28,12 @@ export function sectorName(r, count = 8) {
   return 'BCD'[k] ?? 'D';
 }
 
-/* Square root of the distance between two points, floored so repeated points still give a usable knot. */
 function knot(A, i, j) {
   const x = A[j] - A[i], y = A[j + 1] - A[i + 1], z = A[j + 2] - A[i + 2];
   return Math.sqrt(Math.sqrt(Math.max(1e-20, x * x + y * y + z * z)));
 }
 
-/* Centripetal Catmull-Rom (Barry and Goldman's pyramid) between P1 and P2 at f in [0, 1]; P0 and P3 are the neighbors.
-   Reads and writes flat xyz arrays at the given offsets. */
+/* Centripetal Catmull-Rom (Barry–Goldman pyramid) between P1 and P2 at f in [0, 1]; P0, P3 neighbors; flat xyz arrays at offsets */
 export function centripetal(A, i0, i1, i2, i3, f, out, o) {
   const d01 = knot(A, i0, i1), d12 = knot(A, i1, i2), d23 = knot(A, i2, i3);
   const t1 = d01, t2 = t1 + d12, t3 = t2 + d23, t = t1 + f * d12;
@@ -52,8 +48,7 @@ export function centripetal(A, i0, i1, i2, i3, f, out, o) {
   }
 }
 
-/* Segment j's posed sucker side carried by the shortest rotation from its posed direction D onto (tx, ty, tz). Squaring the
-   side off the solved direction alone would flip it once contact turns the segment past its own sucker side. */
+/* Segment j's posed sucker side carried by the shortest rotation from D onto (tx, ty, tz); squaring off the direction alone flips it past the sucker side */
 function carrySide(SK, D, j, tx, ty, tz, out) {
   const i = j * 3;
   let sx = SK[i], sy = SK[i + 1], sz = SK[i + 2];
@@ -76,7 +71,6 @@ function cross(ax, ay, az, bx, by, bz, out, o) {
   out[o] = ay * bz - az * by; out[o + 1] = az * bx - ax * bz; out[o + 2] = ax * by - ay * bx;
 }
 
-/* Any unit vector square to unit t, written to out[o..]. */
 function anyPerp(t, ti, out, o) {
   const x = t[ti], y = t[ti + 1], z = t[ti + 2];
   const ax = Math.abs(x) < 0.6 ? 1 : 0, ay = ax ? 0 : 1;
@@ -86,8 +80,7 @@ function anyPerp(t, ti, out, o) {
   out[o] = px / l; out[o + 1] = py / l; out[o + 2] = pz / l;
 }
 
-/* One arm's tube: ring centers C, unit tangents T, unit sucker directions O, the cross direction B = T × O, and the
-   drawn radius per ring. Body rings run k = 0..S·sub, ring k = j·sub + i sitting at fraction i/sub of segment j. */
+/* Per ring: center C, tangent T, sucker direction O, B = T × O, radius; body ring k = j·sub + i sits at i/sub of segment j */
 export class ArmTube {
   constructor(points, knobs = VIEW_KNOBS) {
     this.n = points;
@@ -100,20 +93,18 @@ export class ArmTube {
     this.O = new Float64Array(R * 3);
     this.B = new Float64Array(R * 3);
     this.r = new Float64Array(R);
-    this.ds = new Float64Array(R);     // the radius's slope along the arc, for the normals
-    this.ref = new Float64Array(R * 3); // the rotation-minimizing reference
-    this.phi = new Float64Array(S);    // roll from that reference onto the sucker side, at each segment's middle
-    this.ext = new Float64Array(points * 3 + 6); // the chain with a mirrored phantom point at each end
+    this.ds = new Float64Array(R);
+    this.ref = new Float64Array(R * 3);
+    this.phi = new Float64Array(S);    // roll onto the sucker side, per segment middle
+    this.ext = new Float64Array(points * 3 + 6); // chain plus a mirrored phantom point at each end
     this.valid = false;
   }
 
-  /* Vertices this tube writes: a disc closing the sunk root, the sunk root ring, a ring a radius back along the arm,
-     the body rings, and the cap rings (the last of them the apex). */
+  /* Vertices written: root disc, sunk root ring, a ring a radius back, body rings, cap rings (last is the apex) */
   get ringCount() { return this.rings + this.capRings + 3; }
   get vertexCount() { return this.ringCount * this.sides; }
 
-  /* Rebuild from the chain X, its radii, the posed sucker sides SK and directions D, and the twist after each segment;
-     `root` stands in for the first point. False, with nothing touched, if the chain isn't finite. */
+  /* Rebuilds from chain X, radii, sucker sides SK, directions D, per-segment twist; root replaces the first point. False, nothing touched, if X isn't finite */
   update(X, rad, SK, girth = 1, root = null, D = null, twist = null) {
     const n = this.n, S = n - 1, sub = this.sub, R = this.rings, E = this.ext, C = this.C, T = this.T;
     let sum = 0;
@@ -121,7 +112,7 @@ export class ArmTube {
     for (let i = 0; i < n; i++) sum += rad[i];
     if (!Number.isFinite(sum) || !Number.isFinite(girth)) return (this.valid = false);
     for (let i = 0; i < n * 3; i++) E[i + 3] = X[i];
-    // The root as her skin is drawn this frame, which can be a physics step on from the chain's.
+    // Root as drawn this frame; can be a physics step past the chain's
     if (root && Number.isFinite(root[0] + root[1] + root[2])) { E[3] = root[0]; E[4] = root[1]; E[5] = root[2]; }
     for (let c = 0; c < 3; c++) {
       E[c] = 2 * E[3 + c] - E[6 + c];
@@ -132,7 +123,7 @@ export class ArmTube {
       for (let i = 0; i < sub; i++) centripetal(E, i0, i1, i2, i3, i / sub, C, (j * sub + i) * 3);
     }
     C[(R - 1) * 3] = X[S * 3]; C[(R - 1) * 3 + 1] = X[S * 3 + 1]; C[(R - 1) * 3 + 2] = X[S * 3 + 2];
-    // Radius: uniform Catmull-Rom on the per-point radii, ends clamped, never under a tenth of a millimeter.
+    // Radius: uniform Catmull-Rom on per-point radii, ends clamped, floor 0.1 mm
     for (let k = 0; k < R; k++) {
       const j = Math.min(S - 1, Math.floor(k / sub)), f = k / sub - j;
       const r0 = rad[Math.max(0, j - 1)], r1 = rad[j], r2 = rad[j + 1], r3 = rad[Math.min(S, j + 2)];
@@ -140,7 +131,7 @@ export class ArmTube {
       const r = 0.5 * (2 * r1 + (r2 - r0) * f + (2 * r0 - 5 * r1 + 4 * r2 - r3) * f2 + (3 * r1 - r0 - 3 * r2 + r3) * f3);
       this.r[k] = Math.max(1e-4, r * girth);
     }
-    // Tangents by central differences; a zero-length stretch keeps its neighbor's.
+    // Central differences; a zero-length stretch keeps its neighbor's
     for (let k = 0; k < R; k++) {
       const a = Math.max(0, k - 1) * 3, b = Math.min(R - 1, k + 1) * 3;
       let tx = C[b] - C[a], ty = C[b + 1] - C[a + 1], tz = C[b + 2] - C[a + 2];
@@ -155,8 +146,7 @@ export class ArmTube {
     return (this.valid = true);
   }
 
-  /* Double-reflection frames (Wang et al. 2008) seeded from the root's sucker side, rolled per segment by the summed
-     twist: the posed frame bends by shortest rotations too, so only its twist turns it. Without twists, it's measured. */
+  /* Double-reflection frames (Wang et al. 2008) seeded from the root's sucker side, rolled by the summed twist; measured when there are no twists */
   _frames(SK, D, twist) {
     const R = this.rings, S = this.n - 1, sub = this.sub, C = this.C, T = this.T, F = this.ref, O = this.O, B = this.B, phi = this.phi, q = this._q ??= [0, 0, 0];
     carrySide(SK, D, 0, T[0], T[1], T[2], q);
@@ -179,7 +169,7 @@ export class ArmTube {
         const k2 = (2 / c2) * (v2x * rx + v2y * ry + v2z * rz);
         rx -= k2 * v2x; ry -= k2 * v2y; rz -= k2 * v2z;
       }
-      // Squared back onto the plane of the next tangent, so rounding never lets the reference drift into it.
+      // Re-squared to the next tangent's plane against rounding drift
       d = rx * T[b] + ry * T[b + 1] + rz * T[b + 2];
       rx -= d * T[b]; ry -= d * T[b + 1]; rz -= d * T[b + 2];
       l = len3(rx, ry, rz);
@@ -191,7 +181,6 @@ export class ArmTube {
       phi[0] = 0;
       for (let j = 1; j < S; j++) phi[j] = phi[j - 1] + (Number.isFinite(twist[j - 1]) ? twist[j - 1] : 0);
     }
-    // Measured roll at each segment's middle: the posed side carried onto the solved direction, then squared off it.
     for (let j = 0; j < S && !twist; j++) {
       const k = Math.min(R - 1, j * sub + km0), a = k * 3;
       let tx = T[a], ty = T[a + 1], tz = T[a + 2];
@@ -219,19 +208,18 @@ export class ArmTube {
     }
   }
 
-  /* Write this tube's vertices and unit normals into pos and nor from vertex v0. Angle 0 of every ring is the sucker
-     line, so the ring's vertex m sits at 2πm/sides round from it toward B. */
+  /* Writes vertices and unit normals into pos and nor from v0; ring angle 0 is the sucker line, vertex m at 2πm/sides toward B */
   write(pos, nor, v0, sink = 1.3, inward = null) {
     const R = this.rings, K = this.capRings, C = this.C, T = this.T, M = this.sides;
     this._cs ??= Float64Array.from({ length: M }, (_, m) => Math.cos((2 * Math.PI * m) / M));
     this._sn ??= Float64Array.from({ length: M }, (_, m) => Math.sin((2 * Math.PI * m) / M));
     let v = v0 * 3;
-    // Sunk straight into her, not back along the arm: an arm leaving along her skin would pull its root ring out of it.
+    // Sunk straight in, not back along the arm: a skin-grazing arm would pull the ring out
     const s = sink * this.r[0], ix = inward ? inward[0] : -T[0], iy = inward ? inward[1] : -T[1], iz = inward ? inward[2] : -T[2];
     const sx = C[0] + ix * s, sy = C[1] + iy * s, sz = C[2] + iz * s;
     v = this._ring(pos, nor, v, 0, sx, sy, sz, 0, 0, 1);
     v = this._ring(pos, nor, v, 0, sx, sy, sz, this.r[0], 1, 0);
-    // A ring straight back along the arm, so the root's own neighborhood stays inside the tube however steeply the sink turns.
+    // Ring straight back along the arm keeps the root's neighborhood inside the tube
     const r0 = this.r[0];
     v = this._ring(pos, nor, v, 0, C[0] - T[0] * r0, C[1] - T[1] * r0, C[2] - T[2] * r0, r0, 1, 0);
     for (let k = 0; k < R; k++) v = this._ring(pos, nor, v, k, C[k * 3], C[k * 3 + 1], C[k * 3 + 2], this.r[k], 1, this.ds[k]);
@@ -245,8 +233,7 @@ export class ArmTube {
 
   _ring(pos, nor, v, k, cx, cy, cz, r, along, slope) {
     const M = this.sides, cs = this._cs, sn = this._sn, T = this.T, O = this.O, B = this.B, a = k * 3;
-    // A radial direction leaned back along the arc by the radius's slope (or forward over the cap): the true normal.
-    // The radial part is unit and square to the tangent, so every normal on a ring has the same length.
+    // Radial direction leaned along the arc by the radius slope (forward over the cap): the true normal
     const il = 1 / (Math.sqrt(along * along + slope * slope) || 1), al = along * il, tx = T[a] * slope * il, ty = T[a + 1] * slope * il, tz = T[a + 2] * slope * il;
     for (let m = 0; m < M; m++) {
       const nx = cs[m] * O[a] + sn[m] * B[a], ny = cs[m] * O[a + 1] + sn[m] * B[a + 1], nz = cs[m] * O[a + 2] + sn[m] * B[a + 2];
@@ -257,7 +244,6 @@ export class ArmTube {
     return v;
   }
 
-  /* Frame at fractional body ring u: center, unit tangent t, unit sucker direction o, b = t × o, and radius. */
   frameAt(u, out) {
     const R = this.rings, k0 = Math.max(0, Math.min(R - 1, Math.floor(u))), k1 = Math.min(R - 1, k0 + 1);
     const f = Math.max(0, Math.min(1, u - k0)), a = k0 * 3, b = k1 * 3, C = this.C, T = this.T, O = this.O;
@@ -283,7 +269,7 @@ export class ArmTube {
 
 export function newFrame() { return { c: [0, 0, 0], t: [0, 0, 0], o: [0, 0, 0], b: [0, 0, 0], r: 0 }; }
 
-/* Fractional body ring at rest arc s along an arm with rest lengths len0 and arcs arc0 (the skin rides the stretch). */
+/* Fractional body ring at rest arc s (the skin rides the stretch) */
 export function ringAtArc(s, len0, arc0, sub) {
   const S = len0.length;
   if (!(s > 0)) return 0;
@@ -293,7 +279,6 @@ export function ringAtArc(s, len0, arc0, sub) {
   return (j + f) * sub;
 }
 
-/* Triangle indices for tubes laid end to end, each `rings` rings of `sides` vertices; wound so faces point out. */
 export function tubeIndex(tubes, rings, sides) {
   const out = new Uint32Array(tubes * (rings - 1) * sides * 6);
   let w = 0;
@@ -310,7 +295,6 @@ export function tubeIndex(tubes, rings, sides) {
   return out;
 }
 
-/* Grid indices for `count` patches of (U + 1) × (V + 1) vertices. */
 export function gridIndex(count, U, V) {
   const out = new Uint32Array(count * U * V * 6);
   let w = 0;
@@ -325,29 +309,25 @@ export function gridIndex(count, U, V) {
   return out;
 }
 
-/* Fold sag of a sheet of rest width w0 pinned at points w apart: two straight halves meeting at the middle, so it
-   is flat once stretched and hangs half its width when the points meet. */
+/* Fold sag of a sheet of rest width w0 pinned w apart: flat when stretched, half w0 when the points meet */
 export function foldSag(w0, w) { return w >= w0 ? 0 : 0.5 * Math.sqrt(w0 * w0 - w * w); }
 
-/* Depth along the arms of a sector's web, from its midline depth measured at the mouth: the margin's middle sits
-   `scallop` higher than where it meets the arms, and the arms start `mouthGap` out from the mouth. */
+/* Web depth along the arms from its midline depth at the mouth; the margin's middle sits `scallop` higher than at the arms, which start `mouthGap` out */
 export function webArmDepth(midFromMouth, mouthGap, scallop) {
   return Math.max(0, midFromMouth - mouthGap) / Math.max(0.05, 1 - scallop);
 }
 
-/* The web between two tubes. Each vertex (i, j) is a fiber across the sector at arm depth s = j/V · depth · scallop
-   profile, i/U of the way from arm a to arm b, sagging toward the oral side by how slack its rest width leaves it. */
+/* Web between two tubes: vertex (i, j) is i/U from arm a to arm b at depth s = j/V · depth · scallop profile, sagging oral-ward by its slack */
 export class WebSector {
   constructor(U, V) {
     this.U = U; this.V = V;
-    this.ua = new Float64Array((U + 1) * (V + 1));   // fractional body ring on each arm, per vertex
+    this.ua = new Float64Array((U + 1) * (V + 1));
     this.ub = new Float64Array((U + 1) * (V + 1));
-    this.s = new Float64Array((U + 1) * (V + 1));    // arm depth per vertex, m of rest arc
-    this.dir = new Float64Array((U + 1) * 3);        // last good across direction per column, carried when arms touch
+    this.s = new Float64Array((U + 1) * (V + 1));
+    this.dir = new Float64Array((U + 1) * 3);        // last good across direction per column
     this.fa = newFrame(); this.fb = newFrame();
   }
 
-  /* Rest-arc depths and ring params for this sector's two arms. */
   layout(depth, scallop, armA, armB, sub) {
     const U = this.U, V = this.V;
     for (let j = 0; j <= V; j++) for (let i = 0; i <= U; i++) {
@@ -359,8 +339,7 @@ export class WebSector {
     this.depth = depth;
   }
 
-  /* Write positions and normals from vertex v0. `count` arms around her set the flat-star spread; `down` is her
-     oral direction, the fallback for the sag. */
+  /* Writes from v0; `count` arms set the flat-star spread; `down` (oral) is the sag fallback */
   write(ta, tb, pos, nor, v0, { inset = 0.75, fullness = 1, count = 8, down = [0, -1, 0] } = {}) {
     const U = this.U, V = this.V, fa = this.fa, fb = this.fb, dir = this.dir, spread = 2 * Math.sin(Math.PI / count);
     let chord = 0;
@@ -370,14 +349,14 @@ export class WebSector {
         const w = j * (U + 1) + i, x = i / U;
         ta.frameAt(this.ua[w], fa); tb.frameAt(this.ub[w], fb);
         let dx = fb.c[0] - fa.c[0], dy = fb.c[1] - fa.c[1], dz = fb.c[2] - fa.c[2];
-        // Across direction squared off arm a's tangent; arms lying together have none, so the column keeps its last.
+        // Across direction squared off arm a's tangent; lying together, the column keeps its last
         const da = dx * fa.t[0] + dy * fa.t[1] + dz * fa.t[2];
         let ax = dx - da * fa.t[0], ay = dy - da * fa.t[1], az = dz - da * fa.t[2];
         let al = len3(ax, ay, az);
         if (al > 1e-4) { ax /= al; ay /= al; az /= al; dir[i * 3] = ax; dir[i * 3 + 1] = ay; dir[i * 3 + 2] = az; }
         else if (j > 0) { ax = dir[i * 3]; ay = dir[i * 3 + 1]; az = dir[i * 3 + 2]; }
         else { ax = fa.b[0]; ay = fa.b[1]; az = fa.b[2]; dir[i * 3] = ax; dir[i * 3 + 1] = ay; dir[i * 3 + 2] = az; }
-        // Arm b's rail mirrors arm a's: back across toward a, squared off b's own tangent.
+        // Arm b's rail mirrors a's, squared off b's tangent
         const db = -(dx * fb.t[0] + dy * fb.t[1] + dz * fb.t[2]);
         let bx = -dx - db * fb.t[0], by = -dy - db * fb.t[1], bz = -dz - db * fb.t[2];
         const bl = len3(bx, by, bz);
@@ -391,7 +370,6 @@ export class WebSector {
         const h = foldSag(rest, width) * 4 * x * (1 - x);
         if (h > this.sag) this.sag = h;
         if (j === V && i === U >> 1) this.stretch = width / Math.max(1e-9, rest);
-        // Sag toward the two arms' sucker side, squared off the fiber.
         let gx = fa.o[0] + fb.o[0], gy = fa.o[1] + fb.o[1], gz = fa.o[2] + fb.o[2];
         if (width > 1e-6) { const g = (gx * wx + gy * wy + gz * wz) / (width * width); gx -= g * wx; gy -= g * wy; gz -= g * wz; }
         let gl = len3(gx, gy, gz);
@@ -402,7 +380,6 @@ export class WebSector {
         pos[p + 2] = Az + wz * x + (gz / gl) * h;
       }
     }
-    // Normals from the grid's own differences: one-sided at the borders.
     for (let j = 0; j <= V; j++) for (let i = 0; i <= U; i++) {
       const w = v0 + j * (U + 1) + i, iu0 = v0 + j * (U + 1) + Math.max(0, i - 1), iu1 = v0 + j * (U + 1) + Math.min(U, i + 1);
       const iv0 = v0 + Math.max(0, j - 1) * (U + 1) + i, iv1 = v0 + Math.min(V, j + 1) * (U + 1) + i;

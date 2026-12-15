@@ -1,21 +1,22 @@
-/* The tank page: one canvas, the dev panel, a status line. */
 html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); overflow: hidden; }
 #tank-canvas { display: block; width: 100vw; height: 100vh; }
 #status { position: fixed; left: 12px; bottom: 10px; margin: 0; font-size: 0.9rem; color: var(--ink-strong); }
 #status:empty { display: none; }
 .no-renderer #tank-canvas { display: none; }
 
-/* Dev panel */
 #panel {
   --mono: 0.75rem/1.45 ui-monospace, Consolas, monospace;
   position: fixed; inset-inline-start: 12px; inset-block-start: 10px; box-sizing: border-box;
   inline-size: min(34rem, 100vw - 24px);
   max-block-size: calc(100dvh - 56px);
-  overflow: hidden; display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px;
+  overflow: hidden auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px;
   background: oklch(12% 0.02 260 / 0.82); border: 1px solid var(--glass-edge); border-radius: 8px;
   backdrop-filter: blur(6px);
   font-family: var(--font-body); font-size: 0.85rem; color: var(--ink-strong);
+  color-scheme: dark;
 }
+/* The browser’s default [hidden] style loses to explicit .btn and flex display rules. */
+#panel [hidden] { display: none !important; }
 #panel .btn { padding: 2px 8px; font-size: 0.8rem; gap: 5px; backdrop-filter: none; transition: none; }
 #panel .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 #panel kbd {
@@ -24,9 +25,14 @@ html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); ov
 }
 .panel-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .panel-fps { font-variant-numeric: tabular-nums; font-weight: 600; }
+.panel-fps abbr { text-decoration: none; }
+.panel-paused { font-weight: 700; letter-spacing: 0.04em; color: oklch(80% 0.14 75); }
+#panel .panel-changed { color: var(--accent); }
+#panel-strip { flex: none; margin: 0; font: var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+#panel-strip:empty { display: none; }
 .panel-title { margin: 0 auto 0 0; font-weight: 700; letter-spacing: 0.02em; }
-/* Only the controls scroll, so the tabs and the readout stay in view while tuning. */
-#controls { flex: 0 1 auto; min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* Pins tabs and readouts while controls scroll; min-block-size shifts scroll to #panel on short screens. */
+#controls { flex: 0 1 auto; min-block-size: min(9rem, 30dvh); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 #panel .readouts { flex: none; }
 .panel-tabs { flex: none; display: flex; flex-wrap: wrap; gap: 2px; border-block-end: 1px solid var(--glass-edge); }
 .panel-tabs [role="tab"] {
@@ -43,6 +49,22 @@ html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); ov
 #panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-block: 3px; }
 #panel .row:empty { display: none; }
 #panel .row-label { font-size: 0.75rem; color: var(--ink); }
+#panel .sw-bar { display: flex; gap: 6px; padding-block: 4px; }
+#panel .sw-rows { display: grid; gap: 2px; padding-block: 3px; }
+#panel .sw-row { display: grid; grid-template-columns: 1rem minmax(0, 1fr); align-items: start; gap: 0 6px; padding-inline-start: calc(var(--depth, 0) * 1.25rem); }
+#panel .sw-row > input[type="checkbox"] { margin: 0.2em 0 0; accent-color: var(--accent); }
+#panel .sw-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-inline-size: 0; }
+#panel .sw-label { cursor: pointer; }
+#panel .sw-row select { font: inherit; font-size: 0.8rem; color: var(--ink-strong); background: oklch(17% 0.02 260); border: 1px solid var(--glass-edge); border-radius: 4px; }
+/* Opaque for native Windows select popups. */
+#panel .sw-row option { color: var(--ink-strong); background: oklch(17% 0.02 260); }
+#panel .sw-row output { font: var(--mono); }
+#panel .sw-key { font: var(--mono); font-size: 0.7rem; color: var(--ink); }
+#panel .sw-tag { padding: 0 4px; font-size: 0.7rem; color: var(--ink); border: 1px solid var(--glass-edge); border-radius: 4px; }
+#panel .sw-mark { font-size: 0.7rem; font-weight: 700; color: var(--accent); }
+#panel .sw-dim { opacity: 0.5; }
+#panel .sw-also { margin: 4px 0 2px; font-size: 0.8rem; color: var(--ink); overflow-wrap: anywhere; }
+#panel .sw-also code { font: var(--mono); color: var(--ink-strong); }
 #hud { margin: 2px 0 0; max-block-size: 45dvh; font: var(--mono); color: var(--ink-strong); white-space: pre; overflow: auto; }
 #hud:empty { display: none; }
 #panel-keys { flex: 0 1 auto; min-block-size: 0; max-block-size: 40dvh; overflow: auto; padding: 4px 6px; border: 1px solid var(--glass-edge); border-radius: 6px; font-size: 0.8rem; }
@@ -63,11 +85,15 @@ html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); ov
 .brain-meter-val { text-align: end; }
 .brain-lines { margin: 2px 0 4px; font: var(--mono); font-size: 0.8rem; color: var(--ink-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+@media (height <= 560px) {
+  #panel { max-block-size: calc(100dvh - 12px); inset-block-start: 6px; }
+  #hud { max-block-size: 20dvh; }
+}
+/* Last so narrow+short viewports keep the smaller readout. */
 @media (width <= 600px) {
-  #panel { max-block-size: 40dvh; font-size: 0.8rem; inset-inline-start: 6px; inset-block-start: 6px; inline-size: calc(100vw - 12px); }
+  #panel { font-size: 0.8rem; inset-inline-start: 6px; inset-block-start: 6px; inline-size: calc(100vw - 12px); }
   #panel.collapsed { inline-size: auto; }
   #panel-keys dl { grid-template-columns: minmax(0, 1fr); }
   #hud { max-block-size: 12dvh; }
 }
-/* The readout never shrinks, so on a short screen it must leave the controls room to scroll. */
-@media (height <= 560px) { #hud { max-block-size: 20dvh; } }
+@media (width <= 600px) and (height > 560px) { #panel { max-block-size: 40dvh; } }

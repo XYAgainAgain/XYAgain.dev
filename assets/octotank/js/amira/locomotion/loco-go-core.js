@@ -1,5 +1,3 @@
-/* Getting there without THREE or Jolt: a goal's ways of travel (crawl, climb, routed crawl, swim, hop, squeeze) priced in
-   one table, and the pick. Urgency weighs seconds; her energy weighs effort and breath. loco-go.js gathers and launches. */
 import { TRAVEL_KNOBS, clamp, lerp } from './loco-travel-core.js';
 
 export const PURPOSE_URGENCY = { approach: 0.3, fetch: 0.55, retreat: 0.85, patrol: null, command: 0.3 };
@@ -9,33 +7,32 @@ export function goPurpose(purpose) {
 }
 
 export const GO_KNOBS = {
-  lookLead: 0.4,          // s her eye is on the target before she sets off, every purpose but retreat
-  swimFloorMin: 0.6,      // m: an open floor trip longer than this may swim
-  hopMin: 0.5,            // m: a floor trip shorter than this never hops
-  timeLow: 0.3,           // weight on a trip's seconds at urgency 0, rising geometrically to timeHigh at 1
+  lookLead: 0.4,          // s (retreat skips the lead)
+  swimFloorMin: 0.6,      // m
+  hopMin: 0.5,            // m
+  timeLow: 0.3,           // Time weight at urgency 0. Rises geometrically to timeHigh at 1
   timeHigh: 12,
-  effortTired: 4,         // weight on effort at energy 0 and 1
+  effortTired: 4,
   effortFresh: 1,
-  breathTired: 60,        // s a full oxygen debt is worth at energy 0 and 1
+  breathTired: 60,        // s per full oxygen debt
   breathFresh: 10,
-  crawlEffort: 1,         // effort per m crawled
-  climbEffort: 4,         // effort per m risen, crawling or climbing
-  swimEffort: 3,          // effort per m swum, on top of its breath
-  hopEffort: 6,           // effort per m of hop path, on top of its breath
-  squeezeEffort: 3,       // effort of threading one passage or slot
-  faceRise: 0.05,         // m above her footing a target on a face must sit for the climb to replace the crawl
-  climbMax: 0.7,          // m: no climb to a face higher than this (TRAVEL_KNOBS.climbY)
-  overhangY: -Math.SQRT1_2, // outward normal Y below this is an overhang, 45° past vertical
-  footWall: 0.15,         // m off a face a swim to its foot lands (TRAVEL_KNOBS.wallOff)
-  wakeWait: 10,           // s a command waits at most on each step: her waking, a landing, a stroke, a righting, a reel or haul
+  crawlEffort: 1,         // Effort/m
+  climbEffort: 4,         // Effort/m of rise
+  swimEffort: 3,          // Effort/m
+  hopEffort: 6,           // Effort/m of hop path
+  squeezeEffort: 3,       // Effort per passage or slot
+  faceRise: 0.05,         // m above footing
+  climbMax: 0.7,          // m. Matches TRAVEL_KNOBS.climbY
+  overhangY: -Math.SQRT1_2, // Normal Y at 45° past vertical
+  footWall: 0.15,         // m. Matches TRAVEL_KNOBS.wallOff
+  wakeWait: 10,           // s, the most a command waits for waking; the waits below cap its other steps
   jetWait: 30,
   strokeWait: 1.2,
   carryWait: 2,
   rightWait: 6,
-  ring: 12,               // recent choices kept
+  ring: 12,
 };
 
-/* The weights at urgency u and energy e: seconds, effort, and a full oxygen debt (in seconds). */
 export function goWeights(u, e, k = GO_KNOBS) {
   const lo = Math.max(1e-6, k.timeLow);
   return { time: lo * (Math.max(lo, k.timeHigh) / lo) ** clamp(u, 0, 1), effort: lerp(k.effortTired, k.effortFresh, clamp(e, 0, 1)), breath: lerp(k.breathTired, k.breathFresh, clamp(e, 0, 1)) };
@@ -47,7 +44,7 @@ export function overhangAlong(from, to, reach, field, minY = GO_KNOBS.overhangY)
   if (!(reach > 0) || !Number.isFinite(reach) || !Number.isFinite(span)) return false;
   const steps = Math.max(1, Math.ceil(span / (reach / 2)));
   const normal = [0, 0, 0];
-  // Samples sit 2 reach above the course, where a pull would lift her crown.
+  // Probe at crown height during a pull.
   for (let i = 0; i <= steps; i++) {
     const t = i / steps, y = from[1] + dy * t + 2 * reach;
     const d = field.distance(from[0] + dx * t, y, from[2] + dz * t, normal);
@@ -56,10 +53,8 @@ export function overhangAlong(from, to, reach, field, minY = GO_KNOBS.overhangY)
   return false;
 }
 
-/* Every way to a target, priced, and the cheapest; a passage only when nothing else gets there. Input in m, s, and 0–1:
-   flat, rise, drop, y, urgency, energy, debt, surface ('floor', 'top', 'face'), perch, reach, blocked, route { flat }, overhang,
-   lift and start (the higher of her and the target, and her height), swim { ok: true or why, length, share, foot },
-   hop (true or why), squeeze { ok: true or why, slot or via }, ways (the means allowed; null for all). Rows are { means, label, t, effort, breath, cost, ok, why }. */
+/* Distances in m, times in s, urgency/energy/debt in 0–1, and `ways: null` allows all means.
+Each `ok` is true or a refusal string. Rows are { means, label, t, effort, breath, cost, ok, why }. */
 export function priceGo(input, speeds, k = GO_KNOBS, tk = TRAVEL_KNOBS) {
   const { flat = 0, rise = 0, drop = 0, y = 0, urgency = 0.3, energy = 0.5, debt = 0, surface = 'floor', perch = false, reach = true, blocked = false,
     route = null, overhang = false, lift = 0, start = 0, swim = null, hop = 'not asked', squeeze = null, ways = null } = input;
@@ -79,7 +74,6 @@ export function priceGo(input, speeds, k = GO_KNOBS, tk = TRAVEL_KNOBS) {
     return r;
   };
   const crawlT = flat / vC + up + down, crawlE = k.crawlEffort * flat + k.climbEffort * Math.max(0, rise);
-  // Across the divider the crawl is the slot's squeeze; up a face it is the climb.
   if (slot) row('squeeze', 'squeeze', crawlT + tk.slotTime / Math.max(0.05, tk.slotOdds), crawlE + k.squeezeEffort, 0, squeeze.ok === true ? null : String(squeeze.ok));
   else if (face) row('climb', 'climb', crawlT, crawlE, 0, climbRefusal ?? directRefusal);
   else row('crawl', rise > 0.05 ? 'crawl up' : 'crawl', crawlT, crawlE, 0, !reach ? 'unreachable' : directRefusal);
@@ -104,7 +98,7 @@ export function priceGo(input, speeds, k = GO_KNOBS, tk = TRAVEL_KNOBS) {
     row('hop', face ? 'hop, climb' : 'hop', tk.hopLaunch + path / Math.max(1e-3, tk.hopSpeed) + tk.hopSettle + up, k.hopEffort * path + k.climbEffort * Math.max(0, rise), breath, why);
   }
   if (squeeze && !slot) row('squeeze', 'squeeze', crawlT + tk.tunnelTime / Math.max(0.05, tk.tunnelOdds), crawlE + k.squeezeEffort, 0, squeeze.ok === true ? null : String(squeeze.ok));
-  // A crawl that meets rock with no route around stays as the last resort, below a passage that leads there.
+  // A fitted passage outranks a blind crawl or climb.
   const blind = (r) => (r.means === 'crawl' || r.means === 'climb') && blocked && !route;
   const only = !rows.some((r) => r.ok && r.means !== 'squeeze' && !blind(r));
   const pick = rows.filter((r) => r.ok && !blind(r) && (r.means !== 'squeeze' || slot || only)).reduce((b, r) => (!b || r.cost < b.cost ? r : b), null)

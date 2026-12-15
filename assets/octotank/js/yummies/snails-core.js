@@ -42,7 +42,7 @@ export const SNAIL_KNOBS = {
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-/* Distance inside the four vertical glass panes; `out` receives the inward unit normal. */
+// Signed distance inside vertical glass panes; writes inward normal to `out`.
 export function glassDistance(x, y, z, tank = TANK, out = null) {
   const hw = tank.w / 2, hd = tank.d / 2;
   const dL = x + hw, dR = hw - x, dB = z + hd, dF = hd - z;
@@ -63,7 +63,7 @@ export function snapToGlass(p, n, tank = TANK) {
   return p;
 }
 
-/* Damped Newton projection onto a positive offset outside the rock zero-isosurface so a foot never tests as inside rock. */
+// Projects onto positive rock offset so foot stays outside isosurface.
 export function projectRock(x, y, z, rockDist, k = SNAIL_KNOBS, outP = [0, 0, 0], outN = [0, 1, 0]) {
   if (!rockDist) return false;
   let px = x, py = y, pz = z;
@@ -101,7 +101,7 @@ function anyTangent(n, out) {
   return out;
 }
 
-/* Minimal-arc parallel transport of tangent `dir` from `n0` to `n1` so 90° edges never collapse the heading to zero. */
+// Parallel transport of `dir` from `n0` to `n1`; avoids 90° edge collapse.
 export function transportTangent(dir, n0, n1, out = [0, 0, 1]) {
   const c = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
   let vx = dir[0], vy = dir[1], vz = dir[2];
@@ -131,7 +131,7 @@ export function turnTangent(dir, n, angle, out = [0, 0, 1]) {
   return out;
 }
 
-/* Unit quaternion orienting local +Y to surface normal `n` and local +Z to crawl heading `dir`. */
+// Unit quaternion: local +Y → `n`, local +Z → `dir`.
 export function snailQuat(n, dir, out = [0, 0, 0, 1]) {
   const yx = n[0], yy = n[1], yz = n[2];
   let zx = dir[0], zy = dir[1], zz = dir[2];
@@ -176,7 +176,6 @@ function quatVec(q, vx, vy, vz, out) {
   out[2] = vz + qw * tz + qx * ty - qy * tx;
 }
 
-/* Signed distance to the divider world's panel and boulders when no baked rockwork grid is loaded. */
 export function primitiveRockDistance(prims) {
   if (!prims?.length) return null;
   const loc = [0, 0, 0], g = [0, 1, 0];
@@ -310,7 +309,7 @@ export class SnailsCore {
       if (n[1] < Math.max(k.minRockUp, -0.1)) continue;
       if (glassDistance(p[0], p[1], p[2], this.tank) < 0.02) continue;
       if (!this._validBounds(p[0], p[1], p[2])) continue;
-      // Require open water outside the shell so a snail never spawns wedged inside a millimeter crevice.
+      // Require 1.5 cm open water outside shell to avoid crevice spawns.
       if (this.rockDist(p[0] + n[0] * 0.022, p[1] + n[1] * 0.022, p[2] + n[2] * 0.022, this._tN) < 0.015) continue;
       if (!this._clearOfCrowd(p[0], p[1], p[2], relax)) continue;
       return { p: [p[0], p[1], p[2]], n: [n[0], n[1], n[2]], surface: 'rock' };
@@ -389,14 +388,13 @@ export class SnailsCore {
     return entry ? (this.list.find((s) => s.entry === entry) ?? null) : null;
   }
 
-  /* Commits a step only when all surface, rock, sand, and water invariants hold on the destination point. */
   _tryStep(s, dir, ds, rescueClearance) {
     const k = this.knobs, tank = this.tank, hw = tank.w / 2, hd = tank.d / 2;
     const rP = this._rP, rN = this._rN, gN = this._gN, tN = this._tN, nextDir = this._d;
     if (s.surface === 'glass') {
       let qx = s.p[0] + dir[0] * ds, qy = s.p[1] + dir[1] * ds, qz = s.p[2] + dir[2] * ds;
       let nx = s.n[0], nz = s.n[2];
-      // Crossing an aquarium corner turns the snail onto the meeting pane by the remaining arc length.
+      // Wrap remaining step arc onto the adjacent glass pane at corners.
       if (nz !== 0 && Math.abs(qx) > hw) {
         const over = Math.abs(qx) - hw;
         nx = qx > 0 ? -1 : 1; qx = qx > 0 ? hw : -hw;
@@ -433,7 +431,7 @@ export class SnailsCore {
       return true;
     }
 
-    // Flat tangent steps stall on a sharp convex lip; dipping slightly inward wraps the foot onto the meeting top.
+    // Dip inward when flat projection stalls on sharp convex rock lips.
     let ok = projectRock(s.p[0] + dir[0] * ds, s.p[1] + dir[1] * ds, s.p[2] + dir[2] * ds, this.rockDist, k, rP, rN);
     if (!ok || Math.hypot(rP[0] - s.p[0], rP[1] - s.p[1], rP[2] - s.p[2]) < 0.2 * ds) {
       ok = projectRock(
@@ -471,14 +469,13 @@ export class SnailsCore {
 
   _stepSnail(s, dt) {
     const k = this.knobs;
-    // If sand rose beneath a resting snail, slide it upward before normal grazing resumes.
     const bed = this.floorAt(s.p[0], s.p[2]);
     const floorMin = bed + k.sandMargin;
     if (s.p[1] < floorMin) {
       const clearance = s.p[1] - bed;
       const up = turnTangent([0, 1, 0], s.n, 0, this._up);
       if (this._tryStep(s, up, k.sandRescueStep, clearance)) return;
-      // A flat rock top can gain clearance by crawling toward thinner sand.
+      // Sidestep toward thinner sand if upward escape fails.
       for (const angle of [Math.PI / 2, -Math.PI / 2, Math.PI]) {
         turnTangent(up, s.n, angle, this._cand);
         if (this._tryStep(s, this._cand, k.sandRescueStep, clearance)) return;
@@ -552,7 +549,7 @@ export class SnailsCore {
   }
 }
 
-// Model units are shell diameters, angles radians, times seconds.
+// Units: shell diameters, radians, seconds.
 export const SNAIL_MOVE_KNOBS = {
   rippleSide: 0.05,
   rippleLift: 0.02,
@@ -578,14 +575,14 @@ export const SNAIL_MOVE_KNOBS = {
   shellRock: 0.025,
 };
 
-// Measured off the model's right tentacle; the left mirrors it in x.
+// Right tentacle in model units; left mirrors in x.
 export const SNAIL_STALK = { base: [0.08, 0.195, 0.47], tip: [0.27, 0.236, 0.725], reach: 0.035 };
 export const SNAIL_NECK = [0, 0.1, 0.32];
 export const SNAIL_SHELL_PIVOT = [0, 0.1, -0.1];
 
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-/* Per vertex: side-signed foot weight, left stalk, right stalk, head. A pure function of rest position, so the unwelded seams move together. */
+// Returns [signedFoot, leftStalk, rightStalk, head] from rest position so unwelded seams move together.
 export function snailMoveWeights(pos) {
   const n = pos.length / 3, out = new Float32Array(n * 4);
   const [bx, by, bz] = SNAIL_STALK.base, [tx, ty, tz] = SNAIL_STALK.tip;
@@ -615,12 +612,12 @@ export function snailMoveState(seed) {
   return m;
 }
 
-/* `speed` in shell diameters per second over the surface; `touched` while an arm is on it or holds it. Draws nothing from the core's generator. */
+// Speed is shell diameters/s; touched includes active holds, and animation never advances the core RNG.
 export function stepSnailMove(m, dt, speed, touched, k = SNAIL_MOVE_KNOBS) {
   if (!(dt > 0)) return m;
   const TAU = Math.PI * 2;
   m.glide += (clamp(speed / k.glideFull, 0, 1) - m.glide) * (1 - Math.exp(-dt / k.glideEase));
-  // Half-wave shell rock reads the phase too, hence the 2-turn wrap.
+  // Wrap at 2τ because half-wave shell rock reads wave / 2.
   m.wave = (m.wave + dt * TAU * speed * k.rippleRatio / k.rippleLength) % (2 * TAU);
   const want = touched ? 1 : 0;
   m.retract += (want - m.retract) * (1 - Math.exp(-dt / (m.retract < want ? k.flinchIn : k.flinchOut)));

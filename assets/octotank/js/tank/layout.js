@@ -1,14 +1,13 @@
 import { TANK, WALL, LAYERS } from '../config.js';
 
-/* The fixed furniture: six tank panels, a rock wall with a slot, and two rocks, all plain Jolt shapes (the toys are
-   in enrichment/toys.js). `tag` is what a piece is to the code; `taste` is what a sucker reports touching it, and can change. */
+// `tag` identifies the piece in code; `taste` is what suckers report and can change.
 
 export const LAYOUT_KNOBS = {
-  panelX: 0.1,        // where the rock wall stands
-  gapH: 0.07,         // the slot's height, under the mantle's 0.12 m resting diameter
-  gapY: 0.32,         // slot center height
+  panelX: 0.1,
+  gapH: 0.07,         // m; under 0.12 m resting mantle
+  gapY: 0.32,
   panelT: 0.06,
-  bullnose: true,     // round the slot's lips; a hard box corner snags shell vertices on the way through
+  bullnose: true,     // round slot lips so shell vertices don't snag
 };
 
 export function buildTank(phys) {
@@ -28,8 +27,7 @@ export function buildTank(phys) {
   return walls;
 }
 
-/* A rock wall across the tank split by a horizontal slot the full depth of the tank, so the glass sees the squeeze.
-   With the bullnose on, each lip is a capsule lying along z whose surface sits exactly on the slot's edge. */
+// Bullnose capsules sit one radius past yTop/yBot so their surfaces meet the slot edges.
 export function buildPanel(phys, k = LAYOUT_KNOBS) {
   const hd = TANK.d / 2, ht = k.panelT / 2;
   const opts = { motion: 'static', layer: LAYERS.NON_MOVING, friction: 0.5 };
@@ -48,8 +46,6 @@ export function buildPanel(phys, k = LAYOUT_KNOBS) {
   return parts;
 }
 
-/* The holes she can pass through, for the squeeze's route: the slot's middle, its normal, half its height and width,
-   and the panel's thickness. A function of the knobs, so ?gap= reaches it. */
 export function apertures(k = LAYOUT_KNOBS) {
   return [{ center: [k.panelX, k.gapY, 0], normal: [1, 0, 0], halfH: k.gapH / 2, halfW: TANK.d / 2, thick: k.panelT }];
 }
@@ -69,7 +65,7 @@ export function axisAngle(x, y, z, angle) {
   return [x / l * s, y / l * s, z / l * s, Math.cos(angle / 2)];
 }
 
-/* Depth of a world point inside the panel's pieces: axis-aligned boxes, and capsules lying along z. */
+// Depth inside panel pieces; assumes axis-aligned boxes and z-aligned capsules.
 export function penetration(point, parts) {
   let worst = 0;
   for (const b of parts) {

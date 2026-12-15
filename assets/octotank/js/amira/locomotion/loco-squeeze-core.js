@@ -1,60 +1,58 @@
 import { neutralizeAccel } from '../body/mantle-core.js';
 import { passageAt, passageTangent, passageValue, passageProject, passageOut } from './loco-passage-core.js';
 
-/* The squeeze without THREE or Jolt: whether she fits a slot or a passage, the route through either, which arms thread
-   it, where its holds land, and the lengthening muscle field. loco-squeeze.js runs it on her body. */
+/* Squeeze without THREE or Jolt: fit, route, which arms thread, where holds land, and the lengthening field. loco-squeeze.js runs it on her body. */
 
 export const SQUEEZE_KNOBS = {
-  eyeD: 0.017,            // m, measured 15–20 mm (Hanke and Kelber 2020); eyes lie along a horizontal slot's width
-  capsuleD: 0.020,        // m, the brain capsule (design: unmeasured for a 1 kg O. vulgaris)
-  beakD: 0.012,           // m (design: unmeasured here)
-  skinMin: 0.003,         // m of soft tissue kept over a hard part on each side (design)
-  approachOff: 0.02,      // m off the near face she climbs to: on the face's plane the climb's reaches find rock (design)
-  approachR: 0.04,        // m: centered over the slot when her crown is this close to it in the face's plane (design)
-  haulLead: 0.25,         // m past the exit point her travel aims while she hauls, about her length, so it never arrives early (design)
-  exitOff: 0.08,          // m past the far face the first reaches aim for (design)
-  edgeMargin: 0.1,        // m kept from the slot's ends across its width (design)
-  alignCos: 0.921,        // cos 0.4: her mantle trails straight back from the slot once mantleAxis · −normal passes this (design)
-  nearHoldsMin: 3,        // holds on the near face before threading starts (design)
-  centerMax: 8,           // s she waits to line up before threading anyway (design)
-  turnK: 20,               // 1/s² per radian turning her mantle onto the slot's line, only while two arms hold (design)
-  turnDamp: 3,            // 1/s on her spin about that turn (design)
+  eyeD: 0.017,            // m, measured 15–20 mm (Hanke and Kelber 2020)
+  capsuleD: 0.020,        // m, brain capsule (unmeasured for a 1 kg O. vulgaris)
+  beakD: 0.012,           // m (unmeasured)
+  skinMin: 0.003,         // m of soft tissue over a hard part, each side
+  approachOff: 0.02,      // m off the near face she climbs to; on its plane the climb's reaches find rock
+  approachR: 0.04,        // m: centered over the slot when her crown is this close in the face's plane
+  haulLead: 0.25,         // m past the exit her travel aims at while hauling, about her length
+  exitOff: 0.08,          // m past the far face for first reaches
+  edgeMargin: 0.1,        // m kept from the slot's ends
+  alignCos: 0.921,        // cos 0.4: mantle trails straight back once mantleAxis · −normal passes this
+  nearHoldsMin: 3,        // holds on the near face before threading
+  centerMax: 8,           // s she waits to line up before threading anyway
+  turnK: 20,               // 1/s² per radian turning her mantle onto the slot's line, only while two arms hold
+  turnDamp: 3,            // 1/s on her spin about that turn
   threadMax: 4,           // arms through the slot at once: 3–4 fit a 70 mm slot at the 14 mm root (derived)
-  threadMin: -0.2,        // an arm whose bearing scores under this never threads (design)
-  farHoldsMin: 2,         // far holds planted before she exhales and hauls (design)
-  farDrop: 0.07,          // m below the slot's lower edge a re-reach lands on the far face (design)
-  lipArc: 1.15,           // a first reach's contact sits this many chords out along the arm, so it bows over the lip (design)
-  lipAngle: 0.7,          // rad from the lower lip's top toward the far side where a first reach lands (design)
-  faceOff: 0.01,          // m off the far face a re-reach aims, about an arm's radius, so the target never sits in rock (design)
-  nearDrop: 0.05,         // m outside the slot's band a near-face hold lands (design)
-  farTol: 0.0,            // m past the slot's center plane a hold must lie to count as far (design)
-  cavityShare: 0.06,      // of her volume the full exhale sends out (design: a breath moves 3–4%, the cavity is unmeasured)
-  lengthenTarget: 1.2,    // her length along the slot, over rest, while inside (design; thins her to 0.91× across, derived)
-  lengthenK: 150,         // 1/s² at full drive (design, tuned by measurement)
-  capHaul: 14,            // N a far hold hauls with (design: the visible stretch that recovers, Body Rework Report)
-  threadSpread: 0.1,      // m across the slot's width each threading arm's target leads its root by, along its bearing (design)
-  squeezeLimit: 90,       // s the scenario allows for the whole passage (design)
-  tunnels: true,          // passages fitted from the layout's squeeze zones route a desire that asks for one
-  fitKeep: 0.8,           // share of her settled volume a passage's narrowest section must let her keep (KEEP_TABLE)
-  easyKeep: 0.95,         // a section that keeps this much asks no exhale and no lengthening of her
+  threadMin: -0.2,        // a bearing score under this never threads
+  farHoldsMin: 2,         // far holds planted before she exhales and hauls
+  farDrop: 0.07,          // m below the slot's lower edge a re-reach lands
+  lipArc: 1.15,           // first reach contact, in chords out along the arm, so it bows over the lip
+  lipAngle: 0.7,          // rad from the lower lip's top toward the far side where a first reach lands
+  faceOff: 0.01,          // m off the far face a re-reach aims, about an arm's radius
+  nearDrop: 0.05,         // m outside the slot's band a near-face hold lands
+  farTol: 0.0,            // m past the slot's center plane for a far hold
+  cavityShare: 0.06,      // share of her volume a full exhale sends out (a breath moves 3–4%; the cavity is unmeasured)
+  lengthenTarget: 1.2,    // her length along the slot over rest while inside (thins her to 0.91× across, derived)
+  lengthenK: 150,         // 1/s² at full drive (tuned by measurement)
+  capHaul: 14,            // N a far hold hauls with (the visible stretch that recovers, Body Rework Report)
+  threadSpread: 0.1,      // m across the width each threading arm's target leads its root, along its bearing
+  squeezeLimit: 90,       // s the scenario allows for the whole passage
+  tunnels: true,          // route desires through passages fitted from squeeze zones
+  fitKeep: 0.8,           // share of her settled volume a passage's narrowest section must keep (KEEP_TABLE)
+  easyKeep: 0.95,         // a section keeping this much asks no exhale or lengthening
   tunnelBack: 0.12,       // m outside the entry mouth along the centerline she lines up at, about half her length
   tunnelR: 0.05,          // m from that point that counts as there
-  tunnelTurn: 0.2,        // m from it she starts turning onto the line on her feet
-  tunnelSide: 0.15,       // m her crown may lie off the line at a mouth to thread from there (low tunnel: 0.097 measured)
-  reachIn: 0.08,          // m into the bore a first reach lands, ahead of her crown
-  reachAhead: 0.1,        // m ahead of her crown a re-reach lands while she hauls
-  exitPast: 0.1,          // m past the exit mouth her haul aims, along the centerline
+  tunnelTurn: 0.2,        // m from it she starts turning onto the line
+  tunnelSide: 0.15,       // m her crown may lie off the line at a mouth to thread (low tunnel: 0.097 measured)
+  reachIn: 0.08,          // m into the bore a first reach lands
+  reachAhead: 0.1,        // m ahead of her crown a re-reach lands while hauling
+  exitPast: 0.1,          // m past the exit mouth her haul aims
   holdFace: 0.012,        // m off the rock a tunnel hold aims, about an arm's radius
-  alignMax: 6,            // s she turns onto the line on her first holds before hauling anyway
+  alignMax: 6,            // s turning onto the line on first holds before hauling anyway
   tunnelTurnK: 40,        // 1/s² per radian turning her onto a passage's line
-  farAhead: 0.01,         // m ahead of her crown along the centerline a tunnel hold must lie to haul
-  pushMax: 2,             // trailing arms pushing her along a bore from behind while she hauls
-  pushBack: 0.05,         // m behind her crown along the centerline a push lands
-  capEasy: 3,             // N a hold hauls with through a passage that asks nothing of her; capHaul at its tightest
+  farAhead: 0.01,         // m ahead of her crown a tunnel hold must lie to haul
+  pushMax: 2,             // trailing arms pushing her along a bore while hauling
+  pushBack: 0.05,         // m behind her crown a push lands
+  capEasy: 3,             // N a hold hauls with through an easy passage; capHaul at the tightest
 };
 
-/* Her kept share of settled volume hauled through a hole 14 cm long, by the hole's area over her rest section across her
-   head-to-mantle line (Node, 488 vertices, round holes 5–11 cm and 12 × 9 cm boxes, 2–14 N). */
+/* Kept share of settled volume hauled through a hole 14 cm long, by hole area over her rest section (Node, 488 vertices; round holes 5–11 cm, 12 × 9 cm boxes; 2–14 N). */
 export const KEEP_TABLE = [[0.25, 0.36], [0.37, 0.49], [0.5, 0.59], [0.65, 0.77], [0.83, 0.9], [1.02, 0.96], [1.24, 0.965]];
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -70,7 +68,7 @@ export function keepShare(ratio, table = KEEP_TABLE) {
   return table[table.length - 1][1];
 }
 
-/* The area of her silhouette across `axis`: the convex hull of the points projected on the plane normal to it, m². */
+/* m²: hull of the points projected onto the plane normal to axis. */
 export function restSection(P, n, axis) {
   let b = [0, 1, 0];
   const d = dot(b, axis);
@@ -90,8 +88,7 @@ export function restSection(P, n, axis) {
   return Math.abs(A) / 2;
 }
 
-/* Whether she can pass a passage honestly: its narrowest section by area keeps fitKeep of her volume and its narrowest
-   ball clears her hard parts. `tight` (0–1) is how much exhale and lengthening it asks of her. */
+/* Fits when the narrowest section keeps fitKeep of her volume and the narrowest ball clears her hard parts. `tight` (0–1): exhale and lengthening asked. */
 export function passageFit(P, section, k = SQUEEZE_KNOBS) {
   const ratio = P.narrow.area / Math.max(1e-9, section), keep = keepShare(ratio);
   const hard = hardFit(2 * P.narrow.r, k), fits = hard && keep >= k.fitKeep;
@@ -99,19 +96,16 @@ export function passageFit(P, section, k = SQUEEZE_KNOBS) {
   return { fits, keep, ratio, tight, why: fits ? null : !hard ? 'too small for her hard parts' : `keeps ${keep.toFixed(2)} of her volume` };
 }
 
-/* The widest hard part plus skin on both sides, against the slot's height. A 1e-9 m slack keeps 26 mm exactly passing. */
+/* Widest hard part plus skin on both sides, against the slot's height; 1e-9 m slack keeps 26 mm exactly passing. */
 export function hardMin(k = SQUEEZE_KNOBS) { return Math.max(k.eyeD, k.capsuleD, k.beakD) + 2 * k.skinMin; }
 export function hardFit(gapH, k = SQUEEZE_KNOBS) { return Number.isFinite(gapH) && hardMin(k) <= gapH + 1e-9; }
 
-/* Signed distance of p from an aperture's center plane along its normal. */
 export function planeSide(p, ap) {
   const c = ap.center, n = ap.normal;
   return (p[0] - c[0]) * n[0] + (p[1] - c[1]) * n[1] + (p[2] - c[2]) * n[2];
 }
 
-/* The route from her crown c to target t when they lie on opposite sides of a full-span panel: the nearest aperture,
-   the travel normal `dir` (its normal, signed toward t), and the waypoints at her own spot across the slot's width.
-   `near` is where she climbs to, `center` the slot's middle there, `exit` just past the far face. Null with none. */
+/* Null with none. dir: the nearest aperture's normal signed toward t; near: where she climbs to; center: the slot's middle there; exit: just past the far face. */
 export function routeThrough(c, t, apertures, k = SQUEEZE_KNOBS) {
   let best = null, bd = Infinity;
   for (const ap of apertures ?? []) {
@@ -123,7 +117,7 @@ export function routeThrough(c, t, apertures, k = SQUEEZE_KNOBS) {
   if (!best) return null;
   const s = planeSide(t, best) > 0 ? 1 : -1, n = best.normal, ctr = best.center;
   const dir = [n[0] * s + 0, n[1] * s + 0, n[2] * s + 0];
-  // Across the slot's width (horizontal, perpendicular to the normal) she keeps her own place, short of its ends.
+  // Across the width she keeps her own place, short of the ends.
   const wx = -n[2], wz = n[0], wl = Math.hypot(wx, wz) || 1, w = [wx / wl, 0, wz / wl];
   const off = clamp((c[0] - ctr[0]) * w[0] + (c[2] - ctr[2]) * w[2], -best.halfW + k.edgeMargin, best.halfW - k.edgeMargin);
   const center = [ctr[0] + w[0] * off, ctr[1], ctr[2] + w[2] * off];
@@ -131,10 +125,9 @@ export function routeThrough(c, t, apertures, k = SQUEEZE_KNOBS) {
   return { ap: best, dir, width: w, center, near: at(-(best.thick / 2 + k.approachOff)), exit: at(best.thick / 2 + k.exitOff), fits: hardFit(2 * best.halfH, k) };
 }
 
-/* How well an arm with outward bearing n threads a slot: along the travel, never across the lips (height axis h). */
+/* Along the travel, never across the lips (height axis h). */
 export function threadScore(n, dir, h = [0, 1, 0]) { return dot(n, dir) - Math.abs(dot(n, h)); }
 
-/* The arms that thread: the best `count` scores at or over threadMin, among those `free` allows. */
 export function pickThreaders(scores, free, count, k = SQUEEZE_KNOBS) {
   const idx = [];
   for (let a = 0; a < scores.length; a++) if (free[a] && scores[a] >= k.threadMin && Number.isFinite(scores[a])) idx.push(a);
@@ -142,8 +135,7 @@ export function pickThreaders(scores, free, count, k = SQUEEZE_KNOBS) {
   return idx.slice(0, Math.max(0, count));
 }
 
-/* A first reach: the exit point at the root's own place across the width, led along the arm's bearing so threading
-   arms fan out instead of piling up. */
+/* A first reach: the exit point at the root's place across the width, led along the arm's bearing so threading arms fan out. */
 export function threadTarget(route, root, n, k, out) {
   const w = route.width, half = route.ap.halfW - k.edgeMargin;
   const off = clamp((root[0] - route.center[0]) * w[0] + (root[2] - route.center[2]) * w[2] + dot(n, w) * k.threadSpread, -half, half);
@@ -151,8 +143,7 @@ export function threadTarget(route, root, n, k, out) {
   return out;
 }
 
-/* A first reach: the far shoulder of the slot's lower lip, at the root's place across the width; the arm lies along the
-   slot's floor and its suckers seal over the lip's far side. The lip is the bullnose round of the panel's half thickness. */
+/* The far shoulder of the lower lip, a bullnose round of half the panel's thickness; the arm lies along the slot's floor and seals over it. */
 export function lipPoint(route, root, k, out) {
   threadTarget(route, root, [0, 0, 0], k, out);
   const r = route.ap.thick / 2, R = r + k.faceOff, s = Math.sin(k.lipAngle), c = Math.cos(k.lipAngle), back = route.ap.thick / 2 + k.exitOff;
@@ -160,7 +151,6 @@ export function lipPoint(route, root, k, out) {
   return out;
 }
 
-/* A re-reach: on the far face below the slot at that same place across the width, so the haul runs through and down. */
 export function farHoldPoint(route, root, k, out) {
   threadTarget(route, root, [0, 0, 0], k, out);
   const m = k.faceOff - k.exitOff;
@@ -168,8 +158,7 @@ export function farHoldPoint(route, root, k, out) {
   return out;
 }
 
-/* A hold on the near face to line up on: the root's own spot carried along its bearing, kept off the slot's band so it
-   lands on rock, not in the gap. */
+/* Kept off the slot's band so it lands on rock, not in the gap. */
 export function nearHoldPoint(route, root, n, k, out) {
   const w = route.width, half = route.ap.halfW - k.edgeMargin, m = -(route.ap.thick / 2 + k.faceOff);
   const off = clamp((root[0] - route.center[0]) * w[0] + (root[2] - route.center[2]) * w[2] + dot(n, w) * k.threadSpread, -half, half);
@@ -180,17 +169,14 @@ export function nearHoldPoint(route, root, n, k, out) {
   return out;
 }
 
-/* A hold on the near face, whose outward normal faces back against the travel. */
 export function isNearHold(nrm, route, cos = 0.7) { return -dot(nrm, route.dir) > cos; }
 
-/* A hold counts as far once it lies past the slot's center plane along the travel. */
 export function isFarHold(p, route, tol = 0) {
   const c = route.center, d = route.dir;
   return (p[0] - c[0]) * d[0] + (p[1] - c[1]) * d[1] + (p[2] - c[2]) * d[2] > tol;
 }
 
-/* Shell vertices (local positions P plus origin) behind the near face and past the far face along dir, and `lead`, how
-   far her foremost vertex lies past the near face (negative while she is all behind it). */
+/* Counts behind the near face and past the far face along dir; `lead`: how far her foremost vertex lies past the near face (negative while she is all behind it). */
 export function faceCounts(P, origin, n, route, out = { behind: 0, past: 0, inside: 0, lead: 0 }) {
   const c = route.center, d = route.dir, h = route.ap.thick / 2;
   out.behind = 0; out.past = 0; out.inside = 0;
@@ -204,7 +190,7 @@ export function faceCounts(P, origin, n, route, out = { behind: 0, past: 0, insi
   return out;
 }
 
-/* The unit axis between two weightings of the same points (from wFrom's centroid to wTo's), as mantleAxis derives it. */
+/* Unit axis from wFrom's centroid to wTo's, as mantleAxis derives it. */
 export function weightedAxis(P, wFrom, wTo, n, out = [0, 0, 0]) {
   let ax = 0, ay = 0, az = 0, A = 0, bx = 0, by = 0, bz = 0, B = 0;
   for (let i = 0; i < n; i++) {
@@ -218,8 +204,7 @@ export function weightedAxis(P, wFrom, wTo, n, out = [0, 0, 0]) {
   return out;
 }
 
-/* Her length along an axis, two ways: the full extent (max − min) and the mass-weighted RMS spread, which a few stray
-   vertices can't jolt. */
+/* Full extent (max − min) and mass-weighted RMS spread, which stray vertices can't jolt. */
 export function lengthAlong(P, m, n, axis, out = { extent: 0, rms: 0 }) {
   let M = 0, s1 = 0;
   for (let i = 0; i < n; i++) { M += m[i]; s1 += m[i] * (P[i * 3] * axis[0] + P[i * 3 + 1] * axis[1] + P[i * 3 + 2] * axis[2]); }
@@ -234,15 +219,13 @@ export function lengthAlong(P, m, n, axis, out = { extent: 0, rms: 0 }) {
   return out;
 }
 
-/* The lengthening drive: full until she is half way to lengthenTarget, easing to none at it. ratio is length over rest. */
+/* Full until half way to lengthenTarget, easing to none at it; ratio is length over rest. */
 export function lengthenGain(ratio, k = SQUEEZE_KNOBS) {
   const span = Math.max(1e-6, k.lengthenTarget - 1);
   return k.lengthenK * clamp(2 * (k.lengthenTarget - ratio) / span, 0, 1);
 }
 
-/* The lengthening muscle: outward along the axis in proportion to each vertex's offset along it, inward across it at
-   half the rate, about the mass centroid. Axial strain ε with two transverse −ε/2 sums to zero, so the field has no
-   divergence and moves no volume to first order; neutralized, it carries no net force or torque either. */
+/* Outward along the axis by each vertex's offset, inward across it at half the rate, about the mass centroid: divergence-free, so no volume moves to first order; neutralized, no net force or torque. */
 export function lengthenField(P, m, n, axis, K, out, neutral = true) {
   let M = 0, cx = 0, cy = 0, cz = 0;
   for (let i = 0; i < n; i++) { M += m[i]; cx += m[i] * P[i * 3]; cy += m[i] * P[i * 3 + 1]; cz += m[i] * P[i * 3 + 2]; }
@@ -256,9 +239,7 @@ export function lengthenField(P, m, n, axis, K, out, neutral = true) {
   return neutral ? neutralizeAccel(out, P, m, n, 'both') : out;
 }
 
-/* A turn about her mass centroid carrying her mantle axis toward `want` at K per radian, less `damp` times her spin about
-   that same line (`spin`, rad/s); with per-vertex weights w only those parts swing (her mantle on her neck), and the
-   caller takes the net force out. A stand-in for her holding arms and her own muscles turning her. */
+/* Turns her mantle axis toward `want` at K per radian, less damp × spin (rad/s) about that line; weights w limit it to those parts, and the caller takes out net force. */
 export function turnField(P, m, n, axis, want, K, damp, spin, out, w = null) {
   out.fill(0, 0, n * 3);
   const kx = axis[1] * want[2] - axis[2] * want[1], ky = axis[2] * want[0] - axis[0] * want[2], kz = axis[0] * want[1] - axis[1] * want[0];
@@ -278,12 +259,10 @@ export function turnField(P, m, n, axis, want, K, damp, spin, out, w = null) {
   return out;
 }
 
-/* The breath held at a full exhale: depth is a breath's peak-to-peak swing, and a full exhale holds half of it below
-   the middle, so emptying cavityShare from rest takes twice that depth (derived from the breath's calibration). */
+/* depth is a breath's peak-to-peak swing and a full exhale holds half of it below the middle, so emptying cavityShare takes twice that (derived from the breath's calibration). */
 export function cavityHold(k = SQUEEZE_KNOBS) { return { exhale: 1, depth: 2 * k.cavityShare, outflow: 0 }; }
 
-/* The route through passage P from crown c to target t; null when both share a side or, from outside, t lies in the bore.
-   Inside, out the way `head` points along the line at c (else toward t). sigma(s) is how far past the entry mouth. */
+/* Null when both share a side or, from outside, t lies in the bore. Inside, out the way `head` points (else toward t). sigma(s) is how far past the entry mouth. */
 export function tunnelRoute(c, t, P, k = SQUEEZE_KNOBS, head = null) {
   const m0 = P.mouths[0], m1 = P.mouths[1], pc = passageProject(P, c), pt = passageProject(P, t);
   const within = (q) => q.s > m0.s && q.s < m1.s && q.d < passageValue(P, 'reach', q.s) + 0.02;
@@ -300,8 +279,7 @@ export function tunnelRoute(c, t, P, k = SQUEEZE_KNOBS, head = null) {
 export function sigmaOf(way, s) { return way.sign * (s - way.s0); }
 export function sOfSigma(way, sig) { return way.s0 + way.sign * sig; }
 
-/* A tunnel hold: from the centerline at s, out across the section along dir's part across it, to holdFace off the first
-   surface dist(x, y, z, n) finds within range. Writes the point and the surface's outward normal; false with none. */
+/* From the centerline at s, out along dir's part across it to holdFace off the first surface dist finds within range. Writes the point and the surface's outward normal; false with none. */
 export function boreHold(P, s, dir, dist, k, out, nrm, range = 0.15) {
   const c = passageAt(P, s, [0, 0, 0]), t = passageTangent(P, s, [0, 0, 0]);
   let d = dir ? [dir[0], dir[1], dir[2]] : [0, -1, 0], a = dot(d, t);
@@ -321,8 +299,7 @@ export function boreHold(P, s, dir, dist, k, out, nrm, range = 0.15) {
   return Number.isFinite(out[0] + out[1] + out[2]);
 }
 
-/* Shell vertices behind the entry mouth, inside the bore, and past the exit mouth along the travel, and `lead`, the
-   farthest any lies past the entry; each vertex projected near the last one's place. */
+/* Counts behind the entry mouth, in the bore, and past the exit mouth; `lead`: the farthest past the entry. Each vertex projects near the last one's place. */
 export function boreCounts(X, P, origin, n, way, out = { behind: 0, past: 0, inside: 0, lead: 0 }) {
   const q = [0, 0, 0], pr = { s: 0, d: 0, i: 0 };
   out.behind = 0; out.past = 0; out.inside = 0;
@@ -330,7 +307,7 @@ export function boreCounts(X, P, origin, n, way, out = { behind: 0, past: 0, ins
   for (let i = 0; i < n; i++) {
     q[0] = X[i * 3] + origin[0]; q[1] = X[i * 3 + 1] + origin[1]; q[2] = X[i * 3 + 2] + origin[2];
     passageProject(P, q, pr, hint);
-    // A vertex far along the shell from the last may sit far along the line too: a miss at the window's edge rescans.
+    // A far vertex along the shell may sit far along the line: a miss at the window's edge rescans.
     if (hint >= 0 && (pr.i === Math.max(0, hint - 6) || pr.i === Math.min(P.points.length - 2, hint + 5))) passageProject(P, q, pr);
     hint = pr.i;
     const sg = sigmaOf(way, pr.s);

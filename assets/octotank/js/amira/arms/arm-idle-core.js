@@ -1,9 +1,8 @@
 import { len2, len3, normalize3 } from './arm-chain-core.js';
 import { smoothstep } from './arm-reach-core.js';
 
-/* The exported functions run with the Arm as `this`; arm-core.js forwards its methods here. */
+/* Methods bound to Arm via forwarders in arm-core.js. */
 
-/* A bend of magnitude c toward direction (du, dv) in the root frame, at joint j. */
 export function _push(j, out, du, dv, c) { out[j * 2] += du * c; out[j * 2 + 1] += dv * c; }
 
 export function _curl(j, out, scale) {
@@ -11,7 +10,6 @@ export function _curl(j, out, scale) {
   this._push(j, out, F.cu, F.cv, (k.curlBase + k.curlTip * Math.pow(s, k.curlPow)) * scale);
 }
 
-/* Awake bends pick a direction around the arm, the sucker side least often (oralShare of picks). */
 export function _pickAwake() {
   const k = this.knobs, F = this.frame, r = this.rng();
   const center = r < k.oralShare ? 0 : Math.PI / 2 * (1 + Math.floor(this.rng() * 3));
@@ -20,13 +18,11 @@ export function _pickAwake() {
   this.awakePick[0] = F.cu * c - F.cv * s; this.awakePick[1] = F.cu * s + F.cv * c;
 }
 
-/* A clean calm for a new scenario: none asked, none applied, and no pick the calm put off past wanderMax. */
 export function calmReset() {
   this.calm = 0; this.calmW = 0;
   if (this.wanderAt > this.time + this.knobs.wanderMax) this.wanderAt = this.time + this.knobs.wanderMax;
 }
 
-/* calmW toward calm: in over calmIn, out at the rest pace; waking, a pick the calm put off comes due within wanderMax. */
 export function _calmStep(dt) {
   const k = this.knobs, want = Math.max(0, Math.min(1, this.calm || 0)), was = this.calmW;
   const rate = dt / Math.max(1e-3, want > was ? k.calmIn : k.restTau);
@@ -41,8 +37,7 @@ export function _idleTargets(dt, world) {
   const A = this.awake, Ap = this.awakePick;
   if (!this.started) { this._pickAwake(); A[0] = Ap[0]; A[1] = Ap[1]; }
   A[0] += (Ap[0] - A[0]) * f; A[1] += (Ap[1] - A[1]) * f;
-  // The lean off a crowded side (arm-crowd.js), across the arm in the root frame and never toward the suckers (from her crown,
-  // down and in under her, where nothing has room); it fades under a program. A pick into it mirrors to the open side.
+  // Project crowd lean off sucker side (under-crown) and mirror awakePick away from crowd.
   let lu = 0, lv = 0, mirror = 0;
   if (k.crowd) {
     const p = this.crowd.push, L = this.crowd.lean, on = this._program ? 0 : 1, fc = this.started ? 1 - Math.exp(-dt / Math.max(1e-3, k.crowdTau)) : 1;
@@ -53,14 +48,13 @@ export function _idleTargets(dt, world) {
     if (so > 0) { lu -= so * F.cu; lv -= so * F.cv; }
     const ll = len2(lu, lv);
     if (ll > 1e-9 && !this._program) mirror = 2 * Math.min(1, ll * k.crowdWander) / (ll * ll);
-    // The awake pick, every tick: the bend follows it at its own pace, so a curl into a neighbor swings off it, never whips.
     const q = mirror * Math.min(0, Ap[0] * lu + Ap[1] * lv);
     Ap[0] -= q * lu; Ap[1] -= q * lv;
   }
   T.fill(0);
   for (let j = 0; j < S; j++) {
     const s = j / (S - 1);
-    // In muscle mode the resting curl is the sucker side contracting, so the girth shapes it; the root turn stays authored.
+    // In muscle mode, joint 0 stays authored while distal curl uses actIdle.
     if (k.muscle) this.actIdle[j] = rw * k.curlAct * Math.pow((this.arc0[j] + this.len0[j] / 2) / this._length, k.curlActPow);
     if (!k.muscle || j === 0) this._curl(j, T, rw);
     this._push(j, T, A[0], A[1], (k.awakeBase + k.awakeTip * Math.pow(s, k.curlPow)) * (1 - rw));
@@ -68,10 +62,8 @@ export function _idleTargets(dt, world) {
     const amp = noise * (0.4 + s);
     T[j * 2] += amp * (Math.sin(2 * Math.PI * k.noiseHz * t + ph[0] - w) + 0.6 * Math.sin(2 * Math.PI * k.noiseHz2 * t + ph[1] - 1.7 * w));
     T[j * 2 + 1] += amp * (Math.sin(2 * Math.PI * k.noiseHz * 1.13 * t + ph[2] - w) + 0.6 * Math.sin(2 * Math.PI * k.noiseHz2 * 0.87 * t + ph[3] - 1.3 * w));
-    // Twist lives in the middle and far end of the arm, never at the base.
     this.twistIdle[j] = k.twistAmp * smoothstep(0.2, 0.5, s) * Math.sin(2 * Math.PI * k.noiseHz * 0.7 * t + ph[4] - 0.8 * w) * (1 - rw * (1 - k.restNoise)) * quiet;
   }
-  // The exploration target: a fresh pick every few seconds, pulled onto a nearby surface, followed smoothly.
   if (this.time >= this.wanderAt || !this.started) {
     const ini = cw > 0 ? this.initiative * (1 - cw * (1 - k.calmRate)) : this.initiative, low = ini !== 1;
     if (!low) this.wanderAt = this.time + k.wanderMin + this.rng() * (k.wanderMax - k.wanderMin);
@@ -82,7 +74,6 @@ export function _idleTargets(dt, world) {
     if (mirror > 0) { const q = mirror * Math.min(0, a * lu + b * lv); a -= q * lu; b -= q * lv; }
     const V = this.avoid;
     if (V) {
-      // A pick heading where the arm shouldn't go (her travel, the crew's arms) mirrors off it, as far as that weighs.
       const vu = V[0] * F.u[0] + V[1] * F.u[1] + V[2] * F.u[2], vv = V[0] * F.v[0] + V[1] * F.v[1] + V[2] * F.v[2], vl = len2(vu, vv);
       const into = vl > 1e-6 ? (a * vu + b * vv) / vl : 0;
       if (into > 0) { const s = (2 * into * Math.min(1, vl)) / vl; a -= s * vu; b -= s * vv; }

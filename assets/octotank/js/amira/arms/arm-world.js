@@ -2,8 +2,7 @@ import { makeSdfWorld } from './arm-core.js';
 
 /* Arms methods, called through forwarders in arms.js: each runs with the Arms as this. */
 
-/* The static furniture as signed-distance primitives, read once from the bodies Jolt already holds. The tank's
-   walls become half-spaces on their inner faces: an arm segment is longer than a wall is half thick. */
+/* Static furniture as SDF primitives, read once from Jolt's bodies; walls become inner-face half-spaces since an arm segment is longer than a wall is half thick */
 export function _buildWorld(exclude = null) {
   const prims = [], mid = [0, 0, 0];
   this.primEntry = [];
@@ -27,46 +26,45 @@ export function _buildWorld(exclude = null) {
     prims.push({ type: 'field', distance: (x, y, z, out) => this.phys.terrain.distance(x, y, z, out) });
     this.primEntry.push(this.phys.terrain.entry);
   }
-  // After the sand, so every index before it stands as in a world without the rockwork.
+  // After the sand: earlier indices match a world without the rockwork
   if (rock?.field && rock.entry) {
     const f = rock.field;
     prims.push({ type: 'field', bounded: true, lo: f.lo, hi: f.hi, distance: (x, y, z, out) => f.distance(x, y, z, out) });
     this.primEntry.push(rock.entry);
   }
-  // Loose things go in after the furniture, posed from Jolt each tick: an arm lies over a toy rather than through it.
-  // `sdf` (the furniture alone) is what health() measures against.
+  // Loose things follow the furniture, posed from Jolt each tick; `sdf` (furniture alone) is what health() measures
   this.loose = this.phys.rigid.filter((e) => e !== exclude && (e.tag === 'toy' || e.tag === 'food'));
   const lp = this.loose.map((e) => (e.kind === 'box' ? { type: 'box', h: e.size } : e.kind === 'sphere' ? { type: 'sphere', r: e.size[0] } : { type: 'capsule', hh: e.size[0], r: e.size[1] }));
   this.sdf = makeSdfWorld(prims);
   const all = this.allSdf = makeSdfWorld(prims.concat(lp), { fixed: prims.length });
   this._looseAt = prims.length;
   this._primAt = new Map(this.primEntry.map((e, i) => [e, i]));
-  // The loose things at rest at the origin: a toy seal's surface as it stood at the pose its anchor was issued at.
+  // Loose things at rest at the origin: a toy seal's surface at its anchor's issue pose
   this.looseLocal = makeSdfWorld(lp, { fixed: 0 });
   this._makeSurface();
   const phys = this.phys, knobs = this.knobs, sdf = this.sdf;
   this._berth = false;
-  this._berthN = [0, 0, 0];
+  this._berthN = [0, 0, 0]; this._stashN = [0, 0, 0];
   this.world = {
     collide: (x, y, z, r, out, pt) => {
       const jolt = knobs.collider === 'jolt', w = knobs.looseContact ? all : sdf;
       this.world.berthHit = false;
       let pen = jolt ? phys.collideStaticSphere(x, y, z, r, out) : w.collide(x, y, z, r, out, pt);
       if (jolt && !(pen > 0)) pen = 0;
-      // A thing that has stung her enough wears a berth every arm keeps out of, yielding into it as into any loose
-      // thing; it pushes no toy (no toy push is recorded), and her touches and tastes still read the real shape.
-      if (this._berth && this.reflexes?.berths.length) {
-        const B = this._berthN, pb = this.reflexes.berth(x, y, z, r, B);
+      // Latched and kept things wear berths the arm yields into like a loose thing, deepest winning; a berth pushes no toy, and touches and tastes read the real shape
+      if (this._berth) {
+        const B = this._berthN, S = this._stashN;
+        let pb = this.reflexes?.berths.length ? this.reflexes.berth(x, y, z, r, B) : 0;
+        const ps = this.stash?.list.length ? this.stash.berth(this._berthArm, x, y, z, r, S) : 0;
+        if (ps > pb) { pb = ps; B[0] = S[0]; B[1] = S[1]; B[2] = S[2]; }
         if (pb > pen) { out[0] = B[0]; out[1] = B[1]; out[2] = B[2]; this.world.loose = true; this.world.berthHit = true; return pb; }
       }
       if (!jolt) {
-        // The arm yields to a loose thing over a few ticks rather than being thrown out of it in one; a rod pushing by
-        // momentum takes the whole push-out, which splitPush then shares with the toy.
+        // The arm yields over a few ticks; a rod pushing by momentum takes the whole push-out, which splitPush shares with the toy
         this.world.loose = pen > 0 && w === all && all.hit >= this._looseAt && !(this._rec >= 0 && this.rodToy[this._rec] && this.rodKnobs.toyPush === 'rod');
-        // How far the arm meant to go into a loose thing is how hard it pushes it, once the solve is done.
         if (pen > 0 && this._rec >= 0 && w === all && all.hit >= this._looseAt) {
           this._recordPush(all.hit - this._looseAt, pen, out, x, y, z, r);
-          // A rod's node remembers its deepest loose hit, so settle can split that push-out from the furniture's.
+          // A rod node remembers its deepest loose hit so settle can split it from the furniture's
           const T = this.rodKnobs.toyPush === 'rod' ? this.rodToy[this._rec] : null;
           if (T && pt >= 0 && pt < T.length && pen > this.rodToyPen[this._rec][pt]) {
             T[pt] = all.hit - this._looseAt + 1; this.rodToyPen[this._rec][pt] = pen;
@@ -82,13 +80,12 @@ export function _buildWorld(exclude = null) {
     distance: sdf.distance,
     focus: (lo, hi) => { if (knobs.collider !== 'jolt') (knobs.looseContact ? all : sdf).focus(lo, hi); },
     unfocus: () => { all.unfocus(); sdf.unfocus(); },
-    // The furniture whose bounded solids a whole segment is checked against (arm-clear-core.js).
+    // Furniture whose bounded solids a whole segment is checked against (arm-clear-core.js)
     solids: sdf,
   };
 }
 
-/* A seal's own surface as reprojectSeal reads it: allSdf primitive _surfAt, a toy's under the pose at
-   _surfPose[_surfO..+7] rather than where it stands now; the last distance is kept in _surfD. */
+/* A seal's surface as reprojectSeal reads it: allSdf primitive _surfAt, a toy's at the pose _surfPose[_surfO..+7], not where it stands; last distance in _surfD */
 export function _makeSurface() {
   const loc = [0, 0, 0], nl = [0, 0, 0];
   this._surfAt = -1; this._surfPose = null; this._surfO = 0; this._surfD = NaN;
@@ -115,7 +112,6 @@ export function _poseLoose() {
   }
 }
 
-/* Rebuilds the loose-contact distance list and buffers when food bodies spawn or are eaten. */
 export function syncLoose(exclude = null) {
   const count = this.arms.length;
   this._buildWorld(exclude);
@@ -139,7 +135,6 @@ export function syncLoose(exclude = null) {
       if (st.kind[j] !== 2) continue;
       st.prim[j] = this._primOf(st.toy[j]);
       if (st.prim[j] >= 0) continue;
-      // A departing body cannot take a seal reaction or carry a peel into the next tick.
       this.rods[a]?.rod?.unseal(j + 1);
       st.kind[j] = 0;
       st.toy[j] = null;
@@ -150,15 +145,13 @@ export function syncLoose(exclude = null) {
   this._poseLoose();
 }
 
-/* An arm lies over toys but not over the patch that grips one: pushed out of what follows it, it would chase its own
-   toy. The rest of the arm still lies over it, or it sinks in and pops out when the grip ends. */
+/* The gripping patch is exempt from lying over its toy (pushing out would chase it); the rest of the arm still lies over it, or it sinks in and pops out when the grip ends */
 export function _skipHeld(a) {
   const ep = this.episodes?.[a], w = this.allSdf;
   w.skip = ep?.h ? this._looseAt + this.loose.indexOf(ep.toy) : -1;
   if (ep?.h) { const j = this._segAt(this.arms[a], ep.arc); w.skipLo = j - this.knobs.gripSkip; w.skipHi = j + 1 + this.knobs.gripSkip; }
 }
 
-/* The allSdf primitive a collider entry is (furniture, the sand, or a loose thing), or -1. */
 export function _primOf(entry) {
   if (!entry) return -1;
   const i = this._primAt.get(entry);
@@ -167,7 +160,7 @@ export function _primOf(entry) {
   return l >= 0 ? this._looseAt + l : -1;
 }
 
-/* Vector v turned by the unit quaternion (x, y, z, w), into out at o. */
+/* v rotated by unit quaternion (x, y, z, w), into out at o */
 function rotate(x, y, z, w, vx, vy, vz, out, o) {
   const tx = 2 * (y * vz - z * vy), ty = 2 * (z * vx - x * vz), tz = 2 * (x * vy - y * vx);
   out[o] = vx + w * tx + y * tz - z * ty; out[o + 1] = vy + w * ty + z * tx - x * tz; out[o + 2] = vz + w * tz + x * ty - y * tx;

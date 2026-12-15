@@ -35,14 +35,13 @@ function makeToy(phys, kind, size, pos, rot, material) {
   return toy;
 }
 
-// The brain's stable name for each toy, by build order, and its kind by shape and material.
+// Keep build order stable for brain identity.
 function nameToys(toys) {
   toys.forEach((t, i) => { t.thing = `toy:${i}`; t.thingKind = `${t.kind}-${t.water.material}`; });
   return toys;
 }
 
-/* Twelve toys of four shapes and seeded materials, placed on both sides of the panel. `keepOut` is a list of
-   [x, y, z, radius] spheres a toy must not start inside (the rocks, the mantle). */
+/* `keepOut` entries are [x, y, z, radius] in m. */
 export function buildToys(phys, seed, count = 12, { keepOut = [], panelX = LAYOUT_KNOBS.panelX, panelT = LAYOUT_KNOBS.panelT, floaters = WATER_KNOBS.floaters } = {}) {
   const rng = createRng(deriveSeed(seed, 77));
   const materials = toyMaterials(seed, count, floaters);
@@ -59,7 +58,7 @@ export function buildToys(phys, seed, count = 12, { keepOut = [], panelX = LAYOU
     do {
       x = rng.range(minX, maxX); z = rng.range(-TANK.d / 2 + 0.08, TANK.d / 2 - 0.08); y = rng.range(0.25, TANK.h * 0.75);
     } while (++tries < 40 && (Math.abs(x - panelX) < panelT / 2 + 0.05 || keepOut.some(([kx, ky, kz, kr]) => Math.hypot(x - kx, y - ky, z - kz) < kr + 0.05)));
-    // A spent draw where the old gravity stand-in sat, so every seed keeps its toys' places and turns.
+    // Preserve the random draw to keep seeded toy poses stable.
     rng.next();
     toys.push(makeToy(phys, kind, size, [x, y, z], axisAngle(rng.next(), rng.next(), rng.next(), rng.range(0, 6.28)), material));
   }
@@ -68,8 +67,7 @@ export function buildToys(phys, seed, count = 12, { keepOut = [], panelX = LAYOU
 
 const boundR = (kind, s) => (kind === 'sphere' ? s[0] : kind === 'box' ? Math.hypot(s[0], s[1], s[2]) : kind === 'capsule' ? s[0] + s[1] : Math.hypot(s[0], s[1]));
 
-/* The same seeded toys for the rockwork: on the sand in `band` ({ x, z, top }), any turn clear of the rock (`field`), the
-   keep-out spheres, and each other. A full floor stacks them up the band's height, then spills them across the den's bounds. */
+/* `band` supplies x/z ranges and a top in m. */
 export function buildToysOn(phys, seed, count = 12, { field, band, den, keepOut = [], floor = () => 0, floaters = WATER_KNOBS.floaters } = {}) {
   const rng = createRng(deriveSeed(seed, 77));
   const materials = toyMaterials(seed, count, floaters);
@@ -88,7 +86,7 @@ export function buildToysOn(phys, seed, count = 12, { field, band, den, keepOut 
         if (fits(x, y, z, r)) p = [x, y, z];
       }
     }
-    // Nowhere clear: over the den's middle, high, where Jolt can sort the overlap out as it falls.
+    // When no clear spawn fits, Jolt resolves overlaps during the fall.
     p ??= [(den.x[0] + den.x[1]) / 2, den.y[1] - r, (den.z[0] + den.z[1]) / 2];
     placed.push([...p, r]);
     toys.push(makeToy(phys, kind, size, p, axisAngle(rng.next(), rng.next(), rng.next(), rng.range(0, 6.28)), materials[i]));

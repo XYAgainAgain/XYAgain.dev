@@ -11,6 +11,7 @@ import { SUCKER_KNOBS, layoutSuckers, SuckerBank, tasteRecoils, Familiarity } fr
 import { ArmRecords } from './arm-records.js';
 import { ArmCrowd } from './arm-crowd.js';
 import { ArmReflexes } from './arm-reflex.js';
+import { StashBerths } from './arm-stash.js';
 import { ArmBlocked } from './arm-blocked.js';
 import { _buildWorld, _makeSurface, _poseLoose, syncLoose, _skipHeld, _primOf } from './arm-world.js';
 import { _build, _bin, _shape, _place, segFrame } from './arm-capsules.js';
@@ -24,34 +25,32 @@ import { _rootCaps, _hand, _bank, _handClear, braceable, handReset, gripAtRoot }
 export { quatFromY } from './arm-capsules.js';
 export { INTENT, PEEL } from './arm-seals.js';
 
-/* Eight arm programs (arm-core.js) driving a kinematic Jolt capsule per segment. Each tick: root frames, programs and
-   contact, arm-on-arm rounds, the suckers (touch, taste, flicker, grips), then the capsules follow the solved chains.
-   Everything that touches, tastes, collides, or draws reads `bodies`: a rod arm's rod (arm-rod.js), else the arm. */
+/* Eight arm programs (arm-core.js) driving a kinematic Jolt capsule per segment; touch, taste, collision, and drawing read `bodies`: a rod arm's rod (arm-rod.js), else the arm */
 
 export const ARM_KNOBS = {
   ...CORE_KNOBS,
-  collider: 'sdf',       // 'sdf' (JS distance over the layout's statics) or 'jolt' (a sphere query per probe)
+  collider: 'sdf',       // 'sdf' (JS distance over the statics) or 'jolt' (a sphere query per probe)
   mouthDrop: 0.01,       // m below the crown ring's center where a fetch delivers
-  toyStandoff: 0.6,      // a tip grip aims this fraction of the toy's size short of its center, so the tip touches it
+  toyStandoff: 0.6,      // fraction of the toy's size a tip grip aims short of its center
   capsuleStep: 0.05,     // stretch between the capsule sizes a segment can switch to
   slotGap: 0.004,        // m between arms laid side by side over one toy
   toyClear: 0.004,       // m a middle-of-the-arm contact sits over a toy's surface
-  playFix: true,         // a toy reach's target is kept a segment's radius out of the furniture (aim-clear-core.js)
-  looseContact: true,    // arms lie over toys instead of passing into them (and flinging them, being kinematic)
-  pushN: 2,              // N an arm can push a loose thing with; Jolt's own arm capsules skip toys unless armsHitToys is on
-  breakMargin: 1,        // a grip tears once its pull passes this many times what its sealed suckers bear
-  breakSmooth: 0.5,      // weight of the newest reading in the grip's force average
-  breakGrace: 2,         // ticks after a grip forms before it can tear; any longer and a dragged toy is crushed into the floor
-  capTau: 0.2,           // s the sealed force a tear is judged against is averaged over, as seals flicker
-  gripSkip: 2,           // segments either side of a grip's that may lie into the toy it holds
-  gripTau: 0.1,          // s the proxy smooths the grip point over, so the toy follows the arm and not its contact jitter
-  toyBodyClear: 0.008,   // m a held toy's proxy keeps it off her skin, past the skin vertices' 4 mm radius; under 0, off
-  keepOutStep: 0.01,     // m a tick a grip's proxy closes on its cleared spot at most, past the grip smoothing's step, so a wedged toy isn't yanked out at m/s
-  smallFix: true,        // false (?smallfix=0): the keep-out uncapped, a thrown toy launched where it lands, the climb's fall watched from any wall hold, any perch spot picked, a den dug on rock
-  minGrip: 0.05,         // N of sealed force under which a grip has nothing left holding it
+  playFix: true,         // toy reach targets stay a segment radius out of the furniture (aim-clear-core.js)
+  looseContact: true,    // arms lie over toys, not through them (kinematic capsules would fling them)
+  pushN: 2,              // N an arm pushes a loose thing with; Jolt's arm capsules skip toys unless armsHitToys
+  breakMargin: 1,        // × sealed-sucker force, the pull at which a grip tears
+  breakSmooth: 0.5,
+  breakGrace: 2,         // ticks before a new grip can tear; longer crushes a dragged toy into the floor
+  capTau: 0.2,           // s averaging the sealed force a tear is judged against
+  gripSkip: 2,           // segments either side of a grip's that may lie into its toy
+  gripTau: 0.1,          // s the proxy smooths the grip point over, against contact jitter
+  toyBodyClear: 0.008,   // m a held toy's proxy stays off the skin, past the vertices' 4 mm radius; under 0, off
+  keepOutStep: 0.01,     // max m per tick the proxy closes on its cleared spot, so a wedged toy isn't yanked out
+  smallFix: true,        // false (?smallfix=0): keep-out uncapped, thrown toy launched where it lands, climb fall watched from any wall hold, any perch spot, den dug on rock
+  minGrip: 0.05,         // N of sealed force below which a grip is lost
   lostGrace: 0.3,        // s an arm's interest survives without touching the thing, or a grip without a seal
   fetchBeat: 0.25,       // s between food sealing on and the fetch starting
-  fetchClear: 1,         // a fetch with food stops this many of the food's sizes short of her mouth
+  fetchClear: 1,         // food sizes short of the mouth where a fetch stops
   rejectPush: 0.15,      // m/s a rejected thing leaves the tip with
 };
 
@@ -59,10 +58,8 @@ const WINDOW = 1800;
 export { CLAIM_TIERS };
 
 export class Arms {
-  /* indices: each slot's arm number (her own 0–7 when omitted; the bench holds one arm in slot 0); rods: the arm
-     numbers that get rod bodies, rodKnobs their knobs over ROD_ARM_KNOBS; rodMode: 'drive' (the rod is the arm) or
-     'shadow' (it runs beside the authored arm, touching nothing); bodyMass: her body's kg, which her arms together
-     match (else the mantle's own mass, then her rest volume's); couple: driving rods and her body share one solve. */
+  /* indices: each slot's arm number (0–7 when omitted; the bench holds one arm in slot 0); rods: arm numbers that get rod bodies, rodKnobs their knobs over ROD_ARM_KNOBS;
+     rodMode: 'drive' (the rod is the arm) or 'shadow' (beside the authored arm, touching nothing); bodyMass: kg the arms together match (else the mantle's, then the rest volume's); couple: driving rods and the body share one solve. */
   constructor(phys, mantle, knobs = {}, { seed = 1, indices = null, rods = [], rodKnobs = {}, rodMode = 'drive', bodyMass = null, couple = false } = {}) {
     this.phys = phys;
     this.mantle = mantle;
@@ -81,35 +78,35 @@ export class Arms {
     this.bodies = this.arms.map((arm, s) => (this.shadow ? arm : this.rods[s] ?? arm));
     this.holdDelta = this.rods.map((rod, s) => (rod ? new Float64Array(this.arms[s].rest.length) : null));
     this._anyRod = this.rods.some(Boolean);
-    // Her body and her driving rods in one solve (rod-coupler-core.js): never on the bench, whose mount is no body.
+    // Body and driving rods share one solve (rod-coupler-core.js); never on the bench, whose mount is no body
     this.canCouple = this._anyRod && !this.shadow && typeof mantle.rigidState === 'function';
     this.coupling = !!couple && this.canCouple;
     this.coupler = new RodCoupler({ carry: true });
-    this.coupled = null;                              // the shared solve's last report, null on a tick none joined
+    this.coupled = null;                              // last shared-solve report; null when none joined
     this.coupledDt = 0;
-    this.joined = new Uint8Array(count);              // per slot, stepped in the shared solve this tick
-    this.oneWay = new Uint8Array(count);              // and of those, carried by her spring without pushing back
-    this.carried = new Uint8Array(count);             // set by her locomotion each tick: an arm whose stroke carries it, as a driven patch would
-    this.restBrace = new Uint8Array(count);           // set by her locomotion each tick: a resting arm bracing her, 1 draping on its rod's bends, 2 holding them
-    this.handW = new Float64Array(count).fill(1);     // per slot, the share of a joined rod's root push she takes (rodKnobs.handRamp)
-    this.handBank = new Float64Array(6 * count);      // per slot, the impulse and turn about the world origin a ramp held back and owes her
-    this.travelling = false;                          // set by her locomotion each tick: she has somewhere to go, so her arms grip the floor
-    this.underway = false;                            // travelling as her locomotion's tick leaves it, this tick's new or finished desire included (the rest brace reads it)
+    this.joined = new Uint8Array(count);
+    this.oneWay = new Uint8Array(count);              // of those, carried by the spring without pushing back
+    this.carried = new Uint8Array(count);             // locomotion sets each tick: a stroke carries the arm, as a driven patch would
+    this.restBrace = new Uint8Array(count);           // locomotion sets each tick: resting arm bracing, 1 draping on its rod's bends, 2 holding them
+    this.handW = new Float64Array(count).fill(1);     // per slot, share of a joined rod's root push taken (rodKnobs.handRamp)
+    this.handBank = new Float64Array(6 * count);      // per slot, impulse and turn about the world origin a ramp held back and owes
+    this.travelling = false;                          // locomotion sets each tick: travelling, so arms grip the floor
+    this.underway = false;                            // travelling after locomotion's tick, new or finished desire included (the rest brace reads it)
     this._joinList = [];
     this._joinEntry = this.arms.map(() => ({ rod: null, p: null, q: null, oneWay: false, w: 1 }));
-    // The water's velocity at a point, for the rods' drag: set once the tank's currents exist.
+    // Water velocity at a point, for rod drag; set once the currents exist
     this.ambient = null;
     this.rodMs = new Float32Array(WINDOW);
     this.rodCount = 0;
     this.track = new Array(count).fill(null);
-    // Who holds each arm, strongest tier wins; with no program and no grip it falls back to idle each tick unless a mode holds it.
+    // Who holds each arm, strongest tier wins; with no program and no grip it falls back to idle unless a mode holds it
     this.owner = new Array(count).fill('idle');
-    this.slot = new Float64Array(count);   // m across a shared toy, so arms going for one thing lie side by side
+    this.slot = new Float64Array(count);   // m across a shared toy
     this.slotDir = new Float64Array(count * 2);
-    // The squeeze test sets this to a world point; every arm aims at it until it is cleared.
+    // The squeeze test sets a world point every arm aims at until cleared
     this.lead = null;
     this.contact = makeArmContact(this.arms);
-    // Deep in her, past the skin samples' reach, her own fitted body field answers; the ellipsoid if she has none.
+    // Past the skin samples' reach the fitted body field answers; the ellipsoid if none
     const fit = mantle.fieldFit;
     const core = fit ? { fit: () => fit.prepare(mantle.positions, mantle.shell.count, mantle.origin), distance: (x, y, z) => fit.distance(x, y, z), normal: (out) => fit.normal(out) } : new BodyEllipsoid();
     this.body = new ShellBody(mantle.shell.count, mantle.rest.reduce((a, b) => a + b, 0) / mantle.rest.length, core);
@@ -131,6 +128,7 @@ export class Arms {
     this.records = new ArmRecords(this);
     this.crowd = new ArmCrowd(this);
     this.reflexes = new ArmReflexes(this);
+    this.stash = new StashBerths(this);
     this.blocked = new ArmBlocked(this);
     this.tick(0, 0, true);
   }
@@ -144,14 +142,14 @@ export class Arms {
     this._layoutGen = this.arms.map((arm) => arm.restGen);
     this.banks = this.layouts.map((L, a) => new SuckerBank(L, this.arms[a].index, sk, seed));
     this.epRng = this.arms.map((arm) => mulberry32(((seed * 3266489917) ^ ((arm.index + 1) * 0x27D4EB2F) ^ 0x7A57E) >>> 0));
-    this.touchKind = new Uint8Array(NS);   // per segment: 0 nothing, 1 the furniture, 2 a loose thing, 3 herself
+    this.touchKind = new Uint8Array(NS);   // per segment: 0 nothing, 1 furniture, 2 loose thing, 3 self
     this.touchTaste = new Array(NS).fill(null);
     this.touchEntry = new Array(NS).fill(null);
-    this.touchP = new Float64Array(NS * 3); // the touched surface point, and its outward normal
+    this.touchP = new Float64Array(NS * 3);
     this.touchN = new Float64Array(NS * 3);
-    this.touchPrim = new Int32Array(NS).fill(-1);   // the allSdf primitive touched, or -1: a seal's own surface for life
-    this.refr = new Float64Array(NS);       // time until which a patch that just let go can't seal
-    this.slide = new Float64Array(NS * 3);  // each touching patch's averaged sliding velocity
+    this.touchPrim = new Int32Array(NS).fill(-1);   // allSdf primitive touched, or -1; a seal's surface for life
+    this.refr = new Float64Array(NS);       // time until which a patch that let go can't seal
+    this.slide = new Float64Array(NS * 3);
     this.slideAt = new Int32Array(NS).fill(-2);
     this._tickNo = 0;
     this._mode = new Uint8Array(S);
@@ -162,34 +160,32 @@ export class Arms {
     this.fetchStand = new Float64Array(count);
     this.fetchOut = new Float64Array(count);
     this.gripPos = new Float64Array(count * 3);
-    this.reaction = new Float64Array(count * 3);   // N her arm feels from what it grips, last step
+    this.reaction = new Float64Array(count * 3);   // N the arm feels from what it grips, last step
     this.anchorForce = new Float64Array(count);    // N its suckers sealed on the furniture bear before tearing
     this.anchorList = this.arms.map(() => []);
     this.anchorCount = new Int32Array(count);
-    // The brain's override: with it off, no sucker ever seals on her own skin or arms.
+    // The brain's override: off, no sucker seals on the body or arms
     this.gripSelf = false;
     this.counts = { selfTouch: 0, selfSealed: 0, grips: 0, breaks: 0, release: 0, moveOn: 0, reject: 0, lapse: 0, reflex: 0, fetches: 0, pushes: 0, pushMaxN: 0, seals: 0, sealBreaks: 0, sealDrops: 0 };
     this.pushPen = new Float64Array(count * this.loose.length);
     this.pushNP = new Float64Array(count * this.loose.length * 6);
     this.toyImpulse = new Float64Array(count * this.loose.length * 3);   // N·s each arm gave each loose thing this tick
     const N = S + 1;
-    // Per rod node, this tick: the loose thing its contact met (+ 1), that contact's normal, and how deep.
+    // Per rod node this tick: the loose thing met (+ 1), its contact normal, and depth
     this.rodToy = this.rods.map((r) => (r ? new Int16Array(N) : null));
     this.rodToyN = this.rods.map((r) => (r ? new Float64Array(N * 3) : null));
     this.rodToyPen = this.rods.map((r) => (r ? new Float64Array(N) : null));
-    this.rodOther = new Float64Array(count * 3);   // N·s the rest of a rod's contact (furniture, her body, the other arms) gave it
-    this.rootLoad = new Float64Array(count * 6);   // N and N·m about its root each rod put into her this tick (zero when none)
+    this.rodOther = new Float64Array(count * 3);   // N·s the rest of a rod's contact (furniture, body, other arms) gave it
+    this.rootLoad = new Float64Array(count * 6);   // N and N·m about its root each rod put into the body this tick
     this.seals = this.rods.map((r) => (r ? { rod: null, kind: new Uint8Array(S), at: new Float64Array(S), t0: new Float64Array(S), cap: new Float64Array(S), toy: new Array(S).fill(null), A: new Float64Array(S * 3), lift: new Float64Array(S), plant: null, plantSeg: -1, beat: new Float64Array(S), loc: new Float64Array(S * 3), grip: new Float64Array(S), ...graceSeals(S) } : null));
-    // Per arm, under rodKnobs.grace: the intent resolved this tick, the force its task asks for, the budget its seals
-    // share, and what they bore through the last step (N). assigned[a] is the recruiter's say, once one hands out tasks.
+    // Per arm, under rodKnobs.grace: intent, task force, shared seal budget, what the seals bore last step (N); assigned[a] is the recruiter's say
     this.sealIntent = new Uint8Array(count).fill(INTENT.touch);
     this.sealTask = new Float64Array(count);
     this.sealBudget = new Float64Array(count);
     this.sealApplied = new Float64Array(count);
     this.assigned = new Array(count).fill(null);
     this._pend = new Int32Array(S); this._pendA = new Float64Array(S * 6);
-    // Per arm, under peel: any seal letting go or waiting to, drag relax running, and the worst unexpected strain and
-    // anatomical elongation of its sealed spans last tick; the ripple's queue for the arm being sealed.
+    // Per arm, under peel: seal letting go or waiting, drag relax running, last tick's worst unexpected strain and anatomical elongation, the ripple's queue
     this.peelLive = new Uint8Array(count);
     this.relaxing = new Uint8Array(count);
     this._relaxGoal = new Array(count).fill(null);
@@ -201,7 +197,6 @@ export class Arms {
     this._freshSeals();
     this.lastSealBreak = null;
     this._rec = -1;
-    // What every arm tastes: this tick's touches (one per arm per thing), and the touches that just began, for the brain.
     this.tastes = [];
     this.tasteLog = [];
     this.tasteSeq = 0;
@@ -212,7 +207,6 @@ export class Arms {
     this._fr = { m: [0, 0, 0], e1: [0, 0, 0], e2: [0, 0, 0], e3: [0, 0, 0] };
   }
 
-  /* Resting arms curl in toward their suckers; awake ones bend every which way. The brain will set this. */
   get resting() { return this._resting; }
   set resting(v) { this._resting = !!v; for (const a of this.arms) a.resting = this._resting; }
 
@@ -225,7 +219,6 @@ export class Arms {
   _bin(lam) { return _bin.call(this, lam); }
   _shape(a, s, b, arm) { return _shape.call(this, a, s, b, arm); }
 
-  /* Root frames for every arm: the mantle's own when it offers one, else outward from the centroid. */
   _frames() {
     const m = this.mantle, c = m.centroid(this._c), R = this.rootsW, N = this.rootsN, T = this.rootsT, rf = this._rf, o = this._o;
     const count = this.arms.length, own = typeof m.rootFrame === 'function';
@@ -238,7 +231,7 @@ export class Arms {
         n[0] = p[0] - c[0]; n[1] = p[1] - c[1]; n[2] = p[2] - c[2];
         const nl = Math.hypot(n[0], n[1], n[2]);
         if (nl > 1e-9) { n[0] /= nl; n[1] /= nl; n[2] /= nl; } else { n[0] = 0; n[1] = -1; n[2] = 0; }
-        // Tangent from a fixed reference, not the drifting centroid, so the frame cannot spin from tick to tick.
+        // Tangent from a fixed reference, not the drifting centroid, so frames don't spin tick to tick
         let tx = n[2], ty = 0, tz = -n[0];
         if (Math.hypot(tx, tz) < 0.2) { tx = 0; ty = -n[2]; tz = n[1]; }
         const tl = Math.hypot(tx, ty, tz) || 1;
@@ -247,7 +240,6 @@ export class Arms {
       for (let i = 0; i < 3; i++) { R[r * 3 + i] = p[i]; N[r * 3 + i] = n[i]; T[r * 3 + i] = t[i]; }
       ox += p[0]; oy += p[1]; oz += p[2];
     }
-    // The sucker side faces out of her underside: the ring's own normal, else centroid toward the ring's center.
     const ring = typeof m.ring === 'function' ? m.ring() : null;
     if (ring) { o[0] = ring.down[0]; o[1] = ring.down[1]; o[2] = ring.down[2]; }
     else { o[0] = ox / count - c[0]; o[1] = oy / count - c[1]; o[2] = oz / count - c[2]; }
@@ -264,19 +256,19 @@ export class Arms {
     const k = this.knobs, m = this.mantle, arms = this.arms;
     let rodMs = 0;
     if (dt > 0) { this.time += dt; this._readGrips(); }
-    // With the Stage 4 loads off, nothing of theirs touches the rod: her body runs as it did before them.
     if (this.rodKnobs.gripLoad || this._loadLive) this._gripLoads(dt);
     this.pushPen.fill(0);
     this.toyImpulse.fill(0); this.rodOther.fill(0); this.rootLoad.fill(0);
     if (this.rodKnobs.toyPush === 'rod') for (let a = 0; a < arms.length; a++) if (this.rodToy[a]) { this.rodToy[a].fill(0); this.rodToyPen[a].fill(0); }
     this._frames();
     this._poseLoose();
-    // The berths too, so this tick's contact keeps off where a latched thing is, not where it was.
+    // Berths too, so this tick's contact keeps off where the latched or kept thing is now
     if (this.reflexes.berths.length) this.reflexes.poseBerths();
+    if (this.stash.list.length) this.stash.pose();
     this.body.fit(m.positions, m.shell.faces, m.shell.count, m.origin, this.rootsW, k.bodyScale);
     this._slots();
     if (dt > 0) this.crowd.tick(dt);
-    // Her rigid state as Jolt will start its step: nothing below writes her velocities before the shared solve does.
+    // Rigid state as Jolt starts its step: nothing below writes velocities before the shared solve
     const ambient = this.rodKnobs.current ? this.ambient : null, list = this._joinList;
     const rigid = this.coupling && this.canCouple && dt > 0 && m.drive !== 'pin' ? m.rigidState() : null;
     const join = !!rigid && rigid.M > 0 && Number.isFinite(rigid.c[0] + rigid.c[1] + rigid.c[2] + rigid.v[0] + rigid.v[1] + rigid.v[2] + rigid.w[0] + rigid.w[1] + rigid.w[2]);
@@ -290,24 +282,22 @@ export class Arms {
       // A driving rod's intent chain is a ghost: what it pokes into, its rod pushes.
       const rod = this.rods[a];
       if (rod) { rod.gripping = !!this.episodes?.[a]?.h; rod.restBraced = this.restBrace[a]; rod.travelling = this.underway; if (!this.shadow) this._aimRod(a, dt); }
-      // Coupled, the intent chain lies on things at its rod's girth: laid at its own thinner one, the rest shape it hands the
-      // rod sinks into the floor, and the floor's push on the rod lifts and rolls her.
+      // Coupled, the intent chain lies on things at its rod's girth; at its thinner own the handed rest shape sinks into the floor, and the floor's push lifts and rolls the body
       if (rod) { arm.contactRad0 = this.coupling ? rod.rad0 : null; rod.coupled = this.coupling; }
       this._rec = rod && !this.shadow ? -1 : a; this._skipHeld(a);
-      this._berth = true;
+      this._berth = true; this._berthArm = a;
       arm.step(dt, this.world, this.body);
       this._berth = false;
       if (rod) {
         const t1 = performance.now();
         this.holdDelta[a].set(arm.rest);
-        // Seals turned off let go before the solve, not after it.
+        // Seals turned off let go before the solve
         if (!this.rodKnobs.seals && rod.rod.nSeals) this._dropSeals(a);
         const joins = rod.prepare(dt, ambient, join);
-        // A rod laid out afresh holds no load: what was owed for it goes with the old pose.
+        // A rod laid out afresh holds no load; what was owed goes with the old pose
         if (rod._fresh) this._handClear(a);
         if (joins) {
-          // A patch her spring drives carries its arm and, once handed over, takes nothing back: that spring is already her push and hold. So does
-          // an arm her stroke carries between holds, or its swing for the next one shoves her into the wall she climbs.
+          // A patch the spring drives carries its arm and, once handed over, takes nothing back (the spring is already the push and hold); so does an arm a stroke carries between holds, or its swing shoves the body into the wall
           const e = this._joinEntry[a], one = m.drive === 'force' && (m.armMode[a] !== 0 || this.carried[a] === 1);
           const w = this._hand(a, one, dt, rod.rod.rootForce, rigid.M, m.armMode[a] !== 0 && !rod._fresh && !this.underway && (rod.braceW > 0 || !!e.leave));
           e.rod = rod.rod; e.p = arm.frame.p; e.q = rod._q; e.oneWay = w <= 0; e.w = w; e.leave = one && w > 0;
@@ -319,12 +309,10 @@ export class Arms {
     }
     this.carried.fill(0); this.restBrace.fill(0);
     if (list.length) {
-      // Her patch springs are inside the solve, so the arms' push and the springs' hold settle together.
       const C = this.coupler, rk = this.rodKnobs;
       C.carryTurn = rk.coupleTurn > 0 ? rk.coupleTurn : Infinity; C.extra = Math.max(0, Math.round(rk.coupleExtra) || 0);
       const wet = m.wetRigid(rigid), t1 = performance.now(), out = C.step(dt, wet, list, ambient, m.springAnchors?.() ?? null);
-      // The momentum owed next tick was worked out against this velocity; if it did not land, neither does that. It was
-      // figured with the water she drags, and lands on her alone, so it shrinks by the same ratio to give the same speed.
+      // The momentum owed next tick was worked out against this velocity, so it shrinks by the same ratio when that doesn't land (it lands on the body alone, with the water drag figured in)
       if (m.addRigidVelocity(out.dv, out.dw, rigid.c)) {
         const sm = rigid.M / wet.M, ss = wet === rigid ? 1 : 1 / (1 + Math.max(0, m.knobs.addedSpin)), dP = this._dP ??= [0, 0, 0], dL = this._dL ??= [0, 0, 0];
         for (let i = 0; i < 3; i++) { dP[i] = out.dP[i] * sm; dL[i] = out.dL[i] * ss; }
@@ -333,16 +321,15 @@ export class Arms {
       }
       for (let a = 0; a < arms.length; a++) if (this.joined[a]) this.rods[a].commit();
       this.coupled = out; this.coupledDt = dt;
-      // Her as the joined rods' contact finds her: moving as the solve left her, taking back what her skin pushes them by.
+      // The body as the joined rods' contact finds it: as the solve left it, plus what the skin pushes them by
       const her = this._her ??= { body: this.body, c: [0, 0, 0], v: [0, 0, 0], w: [0, 0, 0], M: 0, Ii: null, P: [0, 0, 0], L: [0, 0, 0] };
       for (let i = 0; i < 3; i++) { her.c[i] = rigid.c[i]; her.v[i] = rigid.v[i] + out.dv[i]; her.w[i] = rigid.w[i] + out.dw[i]; her.P[i] = 0; her.L[i] = 0; }
       her.M = wet.M; her.Ii = wet.Ii;
       rodMs += performance.now() - t1;
     } else this.coupled = null;
-    // Rounds of arm-on-arm contact between the bodies, then each one's world contact, which has the last word; a driving
-    // rod's intent chain contacts on its own, and a shadow rod meets only the world and her body, shoving nothing.
+    // Arm-on-arm rounds, then each body's world contact (last word); an intent chain contacts alone, a shadow rod meets only the world and body
     const C = this.contact, rounds = Math.max(1, k.finishIters), hold = this.rodKnobs.hold, shadow = this.shadow;
-    // A driving rod's intent chain meets no other arm between the rounds, so it runs only the last intentRounds of them.
+    // An intent chain meets no other arm between rounds, so it runs only the last intentRounds
     const ir = Math.round(this.rodKnobs.intentRounds), intentFrom = rounds - (ir >= 1 ? Math.min(rounds, ir) : rounds);
     C.tick++;
     C.touchGap = this.suckerKnobs.touchGap; C.faceCos = this.suckerKnobs.faceCos;
@@ -352,12 +339,12 @@ export class Arms {
       for (let a = 0; a < arms.length; a++) {
         const rod = this.rods[a], drives = rod && !shadow;
         this._rec = drives ? -1 : a; this._skipHeld(a);
-        this._berth = true;
+        this._berth = true; this._berthArm = a;
         if (!drives || it >= intentFrom) arms[a].finishPass(this.world, this.body, last, !drives || hold === 'ghost');
         this._berth = false;
         if (!rod) continue;
         const t1 = performance.now();
-        this._rec = drives ? a : -1; this._berth = drives;
+        this._rec = drives ? a : -1; this._berth = drives; this._berthArm = a;
         rod.contact(this.world, this.body, last);
         this._berth = false;
         rodMs += performance.now() - t1;
@@ -370,19 +357,17 @@ export class Arms {
       if (!rod) continue;
       const t1 = performance.now();
       if (!shadow && dt > 0 && this.rodKnobs.toyPush === 'rod') this._rodPush(a, dt);
-      // A one-way rod's momentum never reaches her, so neither does its push off her skin.
+      // A one-way rod's momentum never reaches the body, nor its push off the skin
       rod.settle(dt, this.joined[a] && !this.oneWay[a] ? this._her : null, this._joinEntry[a].leave ? this.handW[a] : 1);
       if (!shadow && (this.rodKnobs.grip > 0 || rod.rod._gLive)) {
         if (!gripping) { gripping = true; this.sdf.unfocus(); }
         rod.floorGrip(this.sdf, this.travelling);
       }
-      // The contact hold comes from the rod: what it lies on bends the program's later rest shapes, never its sag.
+      // The contact hold comes from the rod: it bends the program's later rest shapes, never its sag
       if (hold === 'rod' && !shadow) arms[a]._feedback(rod.contactHold);
-      // What the hold, from whichever chain gave it, added to the rest shape this tick.
       const H = this.holdDelta[a], R = arms[a].rest;
       for (let i = 0; i < H.length; i++) H[i] = R[i] - H[i];
-      // A joined rod moves her in the shared solve; the explicit wrench is for a rod sitting out a shared tick. Fed back a
-      // tick late on every tick, as it would be with the solve off, it grows at her mass.
+      // A joined rod moves the body in the shared solve; the explicit wrench is for a rod sitting a tick out, fed back a tick late as with the solve off, so it grows at the body's mass
       if (this.rodKnobs.wrench && this.coupling && !shadow && dt > 0 && !this.joined[a]) this._rootWrench(a);
       rodMs += performance.now() - t1;
     }
@@ -409,7 +394,7 @@ export class Arms {
   clearAim(a, p, j = this.arms[a].gripAt, from = this.arms[a].frame.p) { return clearAim.call(this, a, p, j, from); }
   _aimRod(a, dt) { return _aimRod.call(this, a, dt); }
 
-  /* The slot holding arm number `index`, or -1. Methods that take an arm take its number and resolve it here. */
+  /* The slot holding arm number `index`, or -1; methods taking an arm resolve its number here */
   slotOf(index) { return this._slotOf ? (this._slotOf.get(index) ?? -1) : index; }
 
   reach(i, target, opts) { return this._reach(this.slotOf(i), target, opts); }
@@ -427,9 +412,9 @@ export class Arms {
 
   _reachToy(i, toy, opts) {
     const arm = this.arms[i];
-    // No arm reaches for a thing that has stung her enough to latch.
+    // No arm reaches for a latched thing
     if (!arm || !toy || this.reflexes?.latched(toy)) return false;
-    // The goal decides tip or middle, and the target depends on which, so place it once the goal exists.
+    // The goal decides tip or middle, which sets the target, so place it after
     const p = toy.body.GetPosition(), face = [p.GetX(), p.GetY(), p.GetZ()];
     this.aimMiss = false;
     if (!arm.reach(this._toyTarget(i, toy, [0, 0, 0]), { face, ...opts })) return false;
@@ -440,7 +425,6 @@ export class Arms {
     return true;
   }
 
-  /* Every free arm reaches for the toy nearest its own root, following it while the bend travels, then holding. */
   reachNearestToys(toys, opts) {
     let sent = 0;
     for (let i = 0; i < this.arms.length; i++) {
@@ -457,7 +441,7 @@ export class Arms {
     return sent;
   }
 
-  /* Bring arm i's grasp to her mouth; opts.grasp is where along the arm it holds (default: where it last touched). */
+  /* Brings arm i's grasp to the mouth; opts.grasp is where along the arm it holds (default: last touched) */
   fetch(i, opts) { return this._fetch(this.slotOf(i), opts); }
 
   _fetch(i, opts) {
@@ -468,7 +452,6 @@ export class Arms {
     return true;
   }
 
-  /* Every arm holding something after a reach fetches it. */
   fetchHolding(opts) {
     let sent = 0;
     for (let i = 0; i < this.arms.length; i++) if (this.arms[i].goal?.kind === 'hold' && this._fetch(i, opts)) sent++;
@@ -477,7 +460,7 @@ export class Arms {
 
   idle() { for (let i = 0; i < this.arms.length; i++) { this.track[i] = null; this.arms[i].idle(); } }
 
-  /* Plant arm i on one of its anchors ({ seg, p, n, taste }): that segment holds still on the surface. */
+  /* Plants arm i on an anchor ({ seg, p, n, taste }): that segment holds still */
   plant(n, anchor) {
     const i = this.slotOf(n), arm = this.arms[i];
     if (!arm || !anchor || !arm.plant(anchor.p, anchor.n, anchor.seg)) return false;
@@ -489,32 +472,28 @@ export class Arms {
 
   unplant(i) { const arm = this.arms[this.slotOf(i)]; if (arm?.goal?.kind === 'plant') arm.idle(); }
 
-  /* Arm i trails behind a jet moving along unit v, opened by spread radians, its base and tip stiffness as shares of
-     stiffBehind (arm-plant-core.js). */
+  /* Arm i trails behind a jet along unit v, opened by `spread` rad, base and tip stiffness as shares of stiffBehind (arm-plant-core.js) */
   trail(i, v, spread, stiff, tip) { return this._goal(this.slotOf(i), makeTrail(v, spread, stiff, tip)); }
 
-  /* Arm i spreads out and down, `down` radians below level, as she sinks after a jet; or along unit `aim`, a hop's parachute. */
+  /* Arm i spreads out and down, `down` rad below level, or along unit `aim` (a hop's parachute) */
   spread(i, down, aim) { return this._goal(this.slotOf(i), makeSpread(down, aim)); }
 
-  /* Arm i curls in under her and stays there. */
   tuck(i, curl) { return this._goal(this.slotOf(i), makeTuck(curl)); }
 
-  /* Arm i streams behind a mantle-first jet, or trails back and out in the head-first swim, along the wake in src, which
-     its owner refreshes every tick (arm-plant-core.js). */
+  /* Arm i streams behind a mantle-first jet, or trails back and out head-first, along the wake in src, which its owner refreshes every tick (arm-plant-core.js) */
   stream(i, src) { const g = makeStream(src); return !!g && this._goal(this.slotOf(i), g); }
 
   flat(i, src) { const g = makeFlat(src); return !!g && this._goal(this.slotOf(i), g); }
 
-  /* Arm i wraps the feature along path { pts, nrm, count } (loco-perch-core.js wrapPath), suckers in. */
   wrap(i, path) {
     const s = this.slotOf(i), arm = this.arms[s], g = arm && makeWrap(arm, path);
     if (!g || !this._goal(s, g)) return false;
-    // A wrap starts at its programmed length, without stretch drag relax gave the arm's last hold.
+    // A wrap starts at its programmed length, without stretch from drag relax
     if (!this.rodKnobs.relaxWraps && arm.relaxGoal) { arm.relaxGoal.fill(0); arm.relaxOn = false; }
     return true;
   }
 
-  /* Arm n does one living gesture, spec as arm-gesture-core.js makeGesture takes it. */
+  /* Gesture spec as arm-gesture-core.js makeGesture takes it */
   gesture(n, spec, k) { const s = this.slotOf(n), arm = this.arms[s], g = arm && makeGesture(spec, arm.len0, arm.lim, k); return !!g && this._goal(s, g); }
 
   _goal(i, g) {
@@ -526,7 +505,7 @@ export class Arms {
     return true;
   }
 
-  /* Take arm i at a tier (idle < attend < stroke < reflex < mode < held); false while a stronger one holds it. */
+  /* Takes arm i at a tier (idle < attend < stroke < reflex < mode < held); false while a stronger one holds it */
   claim(i, tier) { return this._claim(this.slotOf(i), tier); }
 
   _claim(i, tier) {
@@ -537,9 +516,8 @@ export class Arms {
 
   unclaim(n, tier) { const i = this.slotOf(n); if (i >= 0 && this.owner[i] === tier) this.owner[i] = 'idle'; }
 
-  /* NaN, contact, length, and bend, measured on the solved chains against the layout's own distance field. */
   health() {
-    // The root rides a shell vertex and inherits the mantle's own contact, so it is measured on its own.
+    // The root rides a shell vertex and inherits the mantle's contact, so it is measured separately
     const out = {
       nan: 0, penetration: 0, rootPenetration: 0, centerPenetration: 0, bodyPenetration: 0, bodyMidPenetration: 0, lenErr: 0, bend: 0, bendOver: -Infinity,
       stretchMax: 0, stretchMin: Infinity, twistMax: 0, armPenetration: separateArms(this.bodies, this.knobs, this.contact, 2), crossings: this.contact.crossings, ms: this.stats(),
@@ -558,7 +536,7 @@ export class Arms {
         out.centerPenetration = Math.max(out.centerPenetration, -sdf.distance(x, y, z, nrm));
         if (i > 0) out.bodyPenetration = Math.max(out.bodyPenetration, this.body.collide(x, y, z, bodyRadius(r, i, k.bodySkip), nrm));
         if (i + 1 < arm.n) {
-          // Segment midpoints too, where a capsule could cut a corner the points straddle.
+          // Midpoints too: a capsule could cut a corner the points straddle
           const mx = (x + X[i * 3 + 3]) / 2, my = (y + X[i * 3 + 4]) / 2, mz = (z + X[i * 3 + 5]) / 2;
           const mr = (r + arm.rad[i + 1]) / 2, mid = sdf.collide(mx, my, mz, mr, nrm);
           if (i === 0) out.rootPenetration = Math.max(out.rootPenetration, mid);
@@ -577,7 +555,7 @@ export class Arms {
     return { n, mean: s.reduce((a, b) => a + b, 0) / n, p95: s[Math.min(n - 1, Math.floor(n * 0.95))], max: s[n - 1] };
   }
 
-  /* The rod arms' own share of each tick (step, contact, settle), over the last WINDOW ticks. */
+  /* Rod arms' share of each tick (step, contact, settle) over the last WINDOW ticks */
   rodStats() {
     const n = Math.min(this.rodCount, WINDOW);
     if (!n) return { n: 0, mean: 0, p50: 0, p95: 0, max: 0 };
@@ -587,8 +565,7 @@ export class Arms {
 
   resetStats() { this.msCount = 0; this.rodCount = 0; }
 
-  /* Drops the grips and the capsule shapes this cache holds; the bodies keep their own references until they go, and
-     the proxies belong to the physics world. */
+  /* Drops the cache's grips and capsule shapes; bodies keep their references until they go, and proxies belong to the physics world */
   destroy() {
     for (let a = 0; a < this.arms.length; a++) if (this.episodes[a]?.h) { this.phys.removeConstraint(this.episodes[a].h); this.episodes[a].h = null; }
     for (const sh of this.shapes.values()) sh.Release();
@@ -632,7 +609,7 @@ export class Arms {
   _letGo(a, dt, intent) { return _letGo.call(this, a, dt, intent); }
   _peelStart(a, j, time, kind, why, rest) { return _peelStart.call(this, a, j, time, kind, why, rest); }
 
-  /* Arm a's releases asked for intent and not yet begun are withdrawn; _letGo asks again for any its intent still owes. */
+  /* Withdraws arm a's intent-asked releases not yet begun; _letGo asks again for any still owed */
   unaskIntent(a) {
     const st = this.seals[a];
     if (!st?.pAt) return;
@@ -659,13 +636,12 @@ export class Arms {
   _toToy(P, w, A, C, N, l) { return _toToy.call(this, P, w, A, C, N, l); }
   _freshSeals() { return _freshSeals.call(this); }
 
-  /* A scenario starts clean (Locomotion.reset): nothing latched, the beats drawn afresh, no seal history. Free life keeps it all. */
+  /* Clean slate for a scenario (Locomotion.reset): nothing latched, beats redrawn, no seal history; free life keeps it all */
   resetHistory() { this.reflexes.resetLatch(); this._freshSeals(); }
 
   _sealEnd(a, j, why, force = 0, peel = null) { return _sealEnd.call(this, a, j, why, force, peel); }
 
-  /* The panel's G: a hard grip on whatever the arms are touching or holding or, once any grip is hard by command,
-     let go of everything. Returns what it did. */
+  /* The panel's G: hard-grip whatever the arms touch or hold; once any grip is hard by command, let go of everything. Returns what it did */
   toggleGrip() {
     if (this.episodes.some((e) => e?.commanded)) return this.releaseAll();
     let n = 0;
@@ -673,8 +649,7 @@ export class Arms {
     return n ? 'hard' : 'none';
   }
 
-  /* Arm i lets go of the toy it holds or tastes, peels its seals if any is on a toy, and leaves that toy alone a while.
-     True if it had one. */
+  /* Arm i lets go of the toy it holds or tastes, peels its seals if any is on a toy, and leaves that toy alone a while. True if it had one */
   dropToy(n, why = 'drop') {
     const a = this.slotOf(n), st = this.seals?.[a];
     if (a < 0 || !this.episodes[a]) return false;
@@ -691,8 +666,7 @@ export class Arms {
     return true;
   }
 
-  /* Arm n's episode on toy, begun if it has none, lasts until something lets it go, so a wrap keeps tasting and sealing.
-     False while the arm is on another thing or leaves this one alone. */
+  /* Arm n's episode on toy, begun if none, lasts until let go, so a wrap keeps tasting and sealing; false while the arm is on another thing or ignores this one */
   feel(n, toy) {
     const a = this.slotOf(n);
     if (a < 0 || !toy || tasteRecoils(toy.taste ?? toy.tag) || this._ignored(a, toy) || (this.episodes[a] && this.episodes[a].toy !== toy)) return false;
@@ -710,8 +684,7 @@ export class Arms {
 
   releaseSeals(a) { return releaseSeals.call(this, a); }
 
-  /* Whether a pull on arm i's grip reels the thing in ('object') or hauls her to it ('body'), why, and the inputs: her
-     anchors or a wedge when either holds, in-water weight for a lift, the friction toll for a drag (loco-carry-core.js). */
+  /* Whether a pull on arm i's grip reels the thing in ('object') or hauls the body to it ('body'), why, and the inputs: anchors or a wedge, in-water weight for a lift, friction toll for a drag (loco-carry-core.js) */
   whoMoves(n) {
     const i = this.slotOf(n);
     if (i < 0) return null;
@@ -719,12 +692,11 @@ export class Arms {
     return inputs ? { ...whoMovesInWater(inputs), ...inputs } : null;
   }
 
-  /* A small thing gripped by arm i rides in her web beside the crown ring until let go: a fetch that never times out,
-     `stand` m below her mouth and `out` m toward the arm's base, hard by command so neither boredom nor flicker ends it. */
+  /* Arm i's gripped small thing rides in the web beside the crown ring until let go: an endless fetch `stand` m below the mouth and `out` m toward the arm's base, hard by command so boredom and flicker don't end it */
   stow(n, { stand = 0, out = 0, duration } = {}) {
     const i = this.slotOf(n), ep = this.episodes[i], arm = this.arms[i];
     if (!ep?.h || ep.frozen || !this._claim(i, 'held')) return false;
-    // The fetch's hold falls back to its knob for anything not finite, so the endless hold is set after.
+    // The fetch's hold falls back to its knob for non-finite values, so the endless hold is set after
     if (!this._fetch(i, { grasp: ep.arc / arm.length, hold: 1e9, duration })) return false;
     arm.goal.hold = Infinity;
     this.fetchStand[i] = Math.max(0, stand);
@@ -733,8 +705,7 @@ export class Arms {
     return true;
   }
 
-  /* Stop arm i's grip driving its toy (on), or drive it again from world point p (off): the constraint goes off and the
-     proxy rests, so a haul moves the toy only through the impulse it is given. */
+  /* Stops arm i's grip driving its toy (on), or drives it again from world point p (off): the constraint goes off and the proxy rests, so a haul moves the toy only by the impulse it's given */
   freeze(n, on, p = null) {
     const i = this.slotOf(n), ep = this.episodes[i], proxy = this.proxies[i];
     if (!ep?.h) return false;
@@ -757,11 +728,10 @@ export class Arms {
     return true;
   }
 
-  /* Arm i's sealed contacts on the furniture: segment, surface point, outward normal, the newtons they bear before
-     tearing (force) and hold with routinely (hold), and taste. */
+  /* Arm i's sealed furniture contacts: segment, point, normal, N borne before tearing (force) and held with routinely (hold), taste */
   anchors(n) { const i = this.slotOf(n); return i >= 0 ? this.anchorList[i].slice(0, this.anchorCount[i]) : []; }
 
-  /* Per arm: the share of touching suckers sealed, what it holds (by taste) or is tasting, and how hard. */
+  /* Per arm: share of touching suckers sealed, what it holds (by taste) or tastes, and how hard */
   suckerReport() {
     return this.banks.map((b, a) => {
       const ep = this.episodes[a], R = this.reaction;
@@ -772,7 +742,6 @@ export class Arms {
     });
   }
 
-  /* World position of sucker i on arm a, on the sucker side of the solved chain, its row a little to one side. */
   suckerPoint(a, i, out) {
     const arm = this.bodies[a], L = this.layouts[a], j = L.seg[i];
     const f = Math.max(0, Math.min(1, (L.arc[i] - arm.arc0[j]) / arm.len0[j])), F = segFrame(arm, j, f, this._fr);
@@ -784,8 +753,7 @@ export class Arms {
   }
 }
 
-/* Each segment's seal state under rodKnobs.grace beside st.A: contact point, normal (on a toy all in its frame), primitive,
-   the toy pose its anchor last went out at, intent, firming start (-1 none), offset before reprojection, and its limits. */
+/* Per-segment seal state under rodKnobs.grace beside st.A: contact point, normal (a toy's in its frame), primitive, toy pose at the anchor's issue, intent, firming start (-1 none), offset before reprojection, limits */
 export function graceSeals(S) {
   return {
     P: new Float64Array(S * 3), N: new Float64Array(S * 3), prim: new Int32Array(S).fill(-1), pose: new Float64Array(S * 7),
@@ -794,8 +762,7 @@ export function graceSeals(S) {
   };
 }
 
-/* Each segment's peel state under rodKnobs.peel: a queued start (NaN none), queued this tick, its PEEL, why, rest, and time;
-   for the record its start force, largest step, last force, and start; and last tick's slip, which drag relax reads. */
+/* Per-segment peel state under rodKnobs.peel: queued start (NaN none), queued this tick, PEEL, why, rest, time; record of start force, largest step, last force, start; last tick's slip, which drag relax reads */
 export function peelSeals(S) {
   return {
     pAt: new Float64Array(S).fill(NaN), req: new Uint8Array(S), pKind: new Uint8Array(S), pWhy: new Array(S).fill(null), pRest: new Float64Array(S),

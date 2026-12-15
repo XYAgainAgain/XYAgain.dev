@@ -1,7 +1,5 @@
-/* The gathered rest (Ruling 1), without THREE or Jolt. Resting, a rod's rest shape lets go of the intent chain and creeps onto
-   the rod's own bends, as relaxed tissue does: the arm holds no shape of its own, so it drapes on whatever it lies on and stops shoving it. */
 
-/* How far a resting arm's rest shape has gone over to its relaxed one: 0 awake, 1 settled, smooth between from and to of restW. */
+/* 0–1 smoothstep weight from restW ∈ [from, to]. */
 export function gatherWeight(restW, from = 0.3, to = 0.9) {
   if (!(restW > from)) return 0;
   if (!(to > from) || restW >= to) return 1;
@@ -9,8 +7,7 @@ export function gatherWeight(restW, from = 0.3, to = 0.9) {
   return t * t * (3 - 2 * t);
 }
 
-/* Each joint's live bend (ku, kv) from a rod's element quaternions q (x, y, z, w per element) and its root frame g, in the
-   frame jointQuat builds a rest bend in: rolled by twist[j − 1], the root joint unrolled. */
+/* Extracts rod bends (ku, kv) from element quats q (xyzw) and root g in jointQuat's frame. */
 export function liveBends(q, g, twist, n, out) {
   for (let j = 0; j < n; j++) {
     const a = 4 * (j - 1), b = 4 * j;
@@ -25,7 +22,6 @@ export function liveBends(q, g, twist, n, out) {
   return out;
 }
 
-/* R creeps a share f of the way onto the live bends L, each joint's target cut to its limit lim[j] (none when lim is null). */
 export function relaxBends(R, L, lim, f, n) {
   for (let j = 0; j < n; j++) {
     let u = L[2 * j], v = L[2 * j + 1];
@@ -35,8 +31,7 @@ export function relaxBends(R, L, lim, f, n) {
   return R;
 }
 
-/* The gesture the gathered rest rides (s.g), how fully (s.k), and at what weight (s.w), kept in s between ticks.
-   When a program takes the arm, s.w holds its last value and s.k fades to 0 over fade s. */
+/* Gesture ride state s holds its last weight w while k fades over `fade` s after a program takes over. */
 export function rideStep(s, goal, w, dt, fade) {
   if (goal?.kind === 'gesture' && goal.D) { s.g = goal; s.k = 1; s.w = w; s.t = -1; }
   else if (s.g && !goal && s.t < 0) { s.w = w; if (!(w > 1e-3)) s.g = null; }
@@ -50,8 +45,7 @@ export function rideStep(s, goal, w, dt, fade) {
   return s;
 }
 
-/* Each joint's live bend L raised to floor[j] toward the suckers (cu, cv) where it curls less, so a free arm coils in instead of hanging straight.
-   A joint beside a node marked in blocked (touching last tick) keeps its live bend, so the floor never loads it against the rock. */
+/* Enforces min sucker-side curl floor[j] on L; skips joints adjacent to `blocked` contacts. */
 export function curlFloor(L, cu, cv, floor, n, blocked = null) {
   for (let j = 0; j < n; j++) {
     if (blocked && (blocked[j] || blocked[j + 1])) continue;
@@ -61,8 +55,7 @@ export function curlFloor(L, cu, cv, floor, n, blocked = null) {
   return L;
 }
 
-/* The gathered rest, blended into B by gw. With a gesture's bends d at weight w riding, R holds where it was (live bends
-   that include the gesture would walk it) and the target is R + d·w; without, R creeps a share f onto the live bends L. */
+/* R stays fixed while a gesture rides because the live bends already include its offset. */
 export function gatherRest(B, R, L, lim, f, gw, d, w, n) {
   if (!d) { relaxBends(R, L, lim, f, n); return blendBends(B, R, gw, B); }
   const s = Math.min(1, Math.max(0, gw));
@@ -70,7 +63,7 @@ export function gatherRest(B, R, L, lim, f, gw, d, w, n) {
   return B;
 }
 
-/* Bends S written under the rolls from (as liveBends and jointQuat read them), rewritten under the rolls to; out may be S. */
+/* Re-expresses bends S from twist frame `from` to `to` (out may alias S). */
 export function rollBends(S, from, to, n, out) {
   out[0] = S[0]; out[1] = S[1];
   for (let j = 1; j < n; j++) {
@@ -80,7 +73,6 @@ export function rollBends(S, from, to, n, out) {
   return out;
 }
 
-/* out = a + (b − a)·w per entry; w 0 copies a exactly, w 1 b. */
 export function blendBends(a, b, w, out) {
   if (!(w > 0)) { if (out !== a) out.set(a); return out; }
   if (w >= 1) { if (out !== b) out.set(b); return out; }

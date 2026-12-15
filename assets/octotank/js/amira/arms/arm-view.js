@@ -2,16 +2,14 @@ import * as THREE from 'three/webgpu';
 import { VIEW_KNOBS, ArmTube, WebSector, newFrame, ringAtArc, tubeIndex, gridIndex, sectorName, webArmDepth } from './arm-view-core.js';
 import { blend, interpGeometry, interpMaterial, keepPrevious, InstancePrevious } from '../../tank/render-interp.js';
 
-/* Her arms as she looks: one smooth tube per body chain at its drawn girth, the sucker cups along its oral face, the
-   web between neighboring arm bases, and for a rod arm its other chain (the intent, or a shadow rod) as a thin ghost.
-   Render-only; the capsules stay the collision and are hidden unless asked for. */
+/* Render-only arm view: tube per body chain, sucker cups, inter-arm web, and a ghost of a rod arm's other chain; capsules hidden unless asked */
 
 const SKIN = 0x8c5fb0;
-const CUP = 0xa987c4;   // the skin a quarter of the way to white
+const CUP = 0xa987c4;
 const GHOST = 0x9fe3f0;
 const WINDOW = 240;
 
-/* A shallow cup of unit radius around +Y: a rim, a dimple, and a base sunk `sink` under the skin. */
+/* Shallow unit-radius cup around +Y; base sunk `sink` under the skin */
 function cupGeometry(sink) {
   const pts = [[0, 0.06], [0.3, 0.1], [0.55, 0.24], [0.72, 0.32], [0.86, 0.3], [0.97, 0.2], [1, 0.06], [0.96, -sink]];
   return new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), 12);
@@ -29,7 +27,7 @@ export class ArmView {
     this.skin = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.35, metalness: 0.05 });
     this.tubeGeo = dynamicGeometry(count * vc, tubeIndex(count, this.tubes[0].ringCount, this.tubes[0].sides));
     this.tubeMesh = new THREE.Mesh(this.tubeGeo, this.skin);
-    // Moving geometry whose bounds are never refit: culling would drop her arms for a close camera.
+    // Bounds never refit; culling would drop the arms for a close camera
     this.tubeMesh.frustumCulled = false;
     scene.add(this.tubeMesh);
 
@@ -44,7 +42,6 @@ export class ArmView {
     this.cupCache = arms.arms.map(() => ({ layout: null, gen: -1, u: null, big: null }));
     this.cupOff = new Int32Array(count + 1);
 
-    // A lone arm (the bench) has no neighbor to web to.
     const U = k.webU, V = k.webV, wv = this.webVerts = (U + 1) * (V + 1), sectors = count > 1 ? count : 0;
     this.webs = Array.from({ length: sectors }, (_, r) => Object.assign(new WebSector(U, V), { a: r, b: (r + 1) % count, name: sectorName(r, count), gens: [-1, -1] }));
     this.webSkin = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.35, metalness: 0.05, side: THREE.DoubleSide });
@@ -73,7 +70,7 @@ export class ArmView {
     this._interp = interp ? this._interpolate() : null;
   }
 
-  /* Drawn as a blend of the last two ticks (render-interp.js); update() then takes 'shift' or 'snap'. */
+  /* Blends the last two ticks (render-interp.js); update() then takes 'shift' or 'snap' */
   _interpolate() {
     for (const g of [this.tubeGeo, this.webGeo, this.ghostGeo]) if (g) interpGeometry(g);
     for (const m of [this.skin, this.webSkin, this.ghostSkin]) interpMaterial(m);
@@ -81,19 +78,16 @@ export class ArmView {
     return { cups: new InstancePrevious(this.cups), ghostLive: false, cupsLive: false, layouts: [] };
   }
 
-  /* A rod arm's other chain drawn beside it, so the rod's lag and sag read at a glance. */
   get ghost() { return !!this.ghostMesh?.visible; }
   set ghost(v) { if (this.ghostMesh) this.ghostMesh.visible = !!v; }
 
-  /* The arm capsules' meshes, shown only for debugging. */
   get capsules() { return this._capsules; }
   set capsules(v) {
     this._capsules = !!v;
     for (const m of this.capsuleMeshes) m.visible = this._capsules;
   }
 
-  /* Each sector's distance from her mouth to the middle of its two roots, at her spawn pose: Jereb et al. measure web
-     depth from the mouth, and the arms start this far out. */
+  /* Each sector's mouth-to-root-midpoint distance at the spawn pose; Jereb et al. measure web depth from the mouth */
   _mouthGaps() {
     const m = this.mantle, ring = m.ring(), drop = this.arms.knobs.mouthDrop ?? 0;
     const mouth = [ring.c[0] + ring.down[0] * drop, ring.c[1] + ring.down[1] * drop, ring.c[2] + ring.down[2] * drop];
@@ -113,12 +107,11 @@ export class ArmView {
     w.gens[0] = A.restGen; w.gens[1] = B.restGen;
   }
 
-  /* Per-sucker ring params and which cups are the enlarged few, rebuilt whenever the arm's layout object (replaced
-     on a re-layout) or its rest geometry changes. */
+  /* Per-sucker ring params and enlarged cups; rebuilt when the layout object (replaced on re-layout) or rest geometry changes */
   _cupLayout(a) {
     const c = this.cupCache[a], L = this.arms.layouts[a], arm = this.arms.bodies[a];
     if (c.layout === L && c.gen === arm.restGen) return c;
-    // The layout sized its cups on the authored arm; a rod arm draws thicker, so its enlarged cups grow by as much.
+    // A rod arm draws thicker than the authored arm the layout sized on; enlarged cups grow to match
     const sub = this.tubes[a].sub, rad0 = this.arms.arms[a].rad0, drawn = arm.drawRad0 ?? rad0;
     if (!c.u || c.u.length < L.n) { c.u = new Float64Array(L.n); c.big = new Uint8Array(L.n); c.grow = new Float64Array(L.n); }
     const frac = this.arms.suckerKnobs.suckerFrac;
@@ -137,7 +130,7 @@ export class ArmView {
     return c;
   }
 
-  /* Draws the ghost and cups shown since the last tick at the latest tick's pose; the tubes and web keep their blend. */
+  /* Redraws the ghost and cups at the latest tick's pose; tubes and web keep the blend */
   refreshShown() {
     const I = this._interp, girth = Number.isFinite(this.knobs.girth) && this.knobs.girth > 0 ? this.knobs.girth : 1;
     if (!I) return;
@@ -155,12 +148,12 @@ export class ArmView {
     for (let a = 0; a < count; a++) {
       const arm = arms[a];
       inw[0] = -N[a * 3]; inw[1] = -N[a * 3 + 1]; inw[2] = -N[a * 3 + 2];
-      // A chain gone non-finite would poison the whole merged buffer; its last good shape stays drawn.
+      // A non-finite chain would poison the merged buffer; its last good shape stays
       if (tubes[a].update(arm.X, this._radii(a, arm), arm.SK, girth, this.mantle.rootWorld(a, this._root), arm.D, arm.twist)) tubes[a].write(pos, nor, a * this.tubeVerts, k.rootSink, Number.isFinite(inw[0] + inw[1] + inw[2]) ? inw : null);
     }
     this.tubeGeo.attributes.position.needsUpdate = true;
     this.tubeGeo.attributes.normal.needsUpdate = true;
-    // A piece hidden on the last tick has no previous state worth blending from.
+    // A piece hidden last tick has no state to blend from
     if (this.ghost) this._writeGhosts(girth, I && !I.ghostLive ? 'snap' : mode);
     if (this.cups.visible) this._writeCups(I && !I.cupsLive ? 'snap' : mode);
     if (I) { I.ghostLive = this.ghost; I.cupsLive = this.cups.visible; }
@@ -201,8 +194,7 @@ export class ArmView {
     if (this._interp && mode === 'snap') keepPrevious(this.ghostGeo);
   }
 
-  /* The live drawn radii (a rod's collision radius is capped at the root), or with previewRoot set, carried onto a
-     candidate taper (root radius previewRoot, exponent previewPow, the arm's own tip), to judge it before it exists. */
+  /* Live drawn radii (a rod's collision radius is capped at the root), or with previewRoot set, a candidate taper (previewRoot, previewPow, the arm's own tip) */
   _radii(a, arm) {
     const k = this.knobs, rad = arm.drawRad ?? arm.rad;
     if (!(k.previewRoot > 0)) return rad;
@@ -214,7 +206,7 @@ export class ArmView {
     return out;
   }
 
-  /* The web's depth knobs folded into one number, so a live change re-lays every sector. */
+  /* Web depth knobs as one key, so a live change re-lays every sector */
   _knobGen() {
     const k = this.knobs, o = k.webOrder;
     return k.webDeep * 1e6 + k.scallop * 1e3 + o.A + o.B * 3 + o.C * 7 + o.D * 11 + o.E * 13;
@@ -234,7 +226,6 @@ export class ArmView {
         tube.frameAt(c.u[i], f);
         const side = L.row[i] ? sa : -sa, t = f.t, o = f.o, b = f.b;
         const dx = o[0] * ca + b[0] * side, dy = o[1] * ca + b[1] * side, dz = o[2] * ca + b[2] * side;
-        // Ordinary cups follow the drawn arm; the enlarged few keep their own size, grown with a rod arm's girth.
         const s = c.big[i] ? Math.max(L.radius[i] * c.grow[i], sk.suckerFrac * f.r) : sk.suckerFrac * f.r;
         const zx = t[1] * dz - t[2] * dy, zy = t[2] * dx - t[0] * dz, zz = t[0] * dy - t[1] * dx;
         const m = (off[a] + i) * 16;
@@ -247,13 +238,12 @@ export class ArmView {
     this.cups.count = off[arms.arms.length];
     this.cups.instanceMatrix.needsUpdate = true;
     if (!I) return;
-    // A re-laid arm (a fresh layout object) places its cups anew, so a blend would pair different cups.
     let moved = mode === 'snap';
     for (let a = 0; a < arms.layouts.length; a++) { moved ||= arms.layouts[a] !== I.layouts[a]; I.layouts[a] = arms.layouts[a]; }
     if (moved) I.cups.keep();
   }
 
-  /* Mean and 95th percentile of update() in ms over the last WINDOW drawn frames. */
+  /* update() mean and 95th percentile, ms, over the last WINDOW frames */
   stats() {
     const n = Math.min(this.msCount, WINDOW);
     if (!n) return { mean: 0, p95: 0, n: 0 };
@@ -267,7 +257,7 @@ export class ArmView {
     for (const m of [this.tubeMesh, this.cups, this.webMesh, this.ghostMesh]) { if (!m) continue; this.scene.remove(m); m.geometry.dispose(); }
     this.cups.dispose();
     this.skin.dispose(); this.cupMat.dispose(); this.webSkin.dispose(); this.ghostSkin.dispose();
-    // The capsule meshes belong to the rigid-body view, so they go back visible.
+    // Capsule meshes belong to the rigid-body view; restored visible
     this.capsules = true;
   }
 }

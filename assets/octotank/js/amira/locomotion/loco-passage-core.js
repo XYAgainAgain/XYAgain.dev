@@ -1,31 +1,27 @@
-/* Passages through the rock without THREE or Jolt: a squeeze zone's box fitted from the distance field into a centerline,
-   the sections along it, its enclosed bore, and the bore's two mouths, plus lookups along it for the squeeze. */
 
 export const PASSAGE_KNOBS = {
-  grid: 0.005,      // m between clearance samples in the zone's box
-  open: 0.012,      // m of clearance a gap in the box's faces needs to count as an opening
-  step: 0.01,       // m between centerline samples
-  window: 0.09,     // m half-width of a section's probe: a section that reaches it is open water
-  cell: 0.0025,     // m, the section raster
-  smooth: 12,       // smoothing passes over the cell path
-  minBore: 0.02,    // m of enclosed stretch that makes a passage
-  most: 3,          // passages fitted per zone
-  maxCells: 300000, // clearance samples per zone: a bigger box is sampled coarser
-  maxOpenings: 8,   // the widest openings on a box that are paired up
-  lineClear: 0.005, // m of clearance a smoothed centerline point keeps, or as much as its cell had
-  outClear: 0.02,   // m of clearance a waypoint out of a mouth keeps from rock, sand, glass, and lid
+  grid: 0.005,      // m
+  open: 0.012,      // m
+  step: 0.01,       // m
+  window: 0.09,     // m half-width. Reaching the boundary counts as open water
+  cell: 0.0025,     // m
+  smooth: 12,
+  minBore: 0.02,    // m
+  most: 3,
+  maxCells: 300000, // Coarsen sampling to fit this cell budget.
+  maxOpenings: 8,   // Pair only the widest openings.
+  lineClear: 0.005, // m. Capped by the original cell clearance
+  outClear: 0.02,   // m
 };
 
 const NB = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
-/* The nearest of the rock, the substrate's top, the glass, and the lid. */
 export function clearanceOf(distance, { w = 2, h = 1, d = 1 } = {}, floor = 0) {
   const n = [0, 0, 0];
   return (x, y, z) => Math.min(distance(x, y, z, n), y - floor, w / 2 - Math.abs(x), d / 2 - Math.abs(z), h - y);
 }
 
-/* Every passage a zone's box holds, widest first, and notes on why there are no more. `distance(x, y, z, out)` is the
-   rock's signed distance; `tank` its size { w, h, d }; `floor` the substrate's top. */
+/* Returns passages by bottleneck clearance and notes. `distance` is the rock's signed distance in m. */
 export function fitZone(distance, zone, { tank = { w: 2, h: 1, d: 1 }, floor = 0, k = PASSAGE_KNOBS } = {}) {
   const clr = clearanceOf(distance, tank, floor), b = zone?.bounds, notes = [], passages = [];
   if (!b) return { passages, notes: ['no bounds'] };
@@ -46,7 +42,6 @@ export function fitZone(distance, zone, { tank = { w: 2, h: 1, d: 1 }, floor = 0
   const grid = { nx, ny, nz, N, C, at, lo, h };
   for (let round = 0; round < k.most; round++) {
     let ops = openings(grid, k.open);
-    // Once a passage is fitted, running out of others is no news.
     if (ops.length < 2) { if (!round) notes.push(`${ops.length} opening${ops.length === 1 ? '' : 's'} on the box`); break; }
     if (ops.length > k.maxOpenings) {
       if (!round) notes.push(`the widest ${k.maxOpenings} of ${ops.length} openings paired`);
@@ -69,13 +64,13 @@ export function fitZone(distance, zone, { tank = { w: 2, h: 1, d: 1 }, floor = 0
     got.zone = zone.name ?? '';
     got.name = `${got.zone || 'passage'}${round ? ` ${round + 1}` : ''}`;
     passages.push(got);
-    // Its bore sealed off, the next round finds another passage or none.
+    // Block the fitted bore to avoid finding it again.
     for (let i = got.bore[0]; i <= got.bore[1]; i++) block(grid, got.points[i], got.reach[i] + 2 * h);
   }
   return { passages, notes };
 }
 
-/* The box's faces' free cells grouped into openings, each with at least `open` m of clearance somewhere. */
+/* An opening needs at least one cell with `open` m of clearance. */
 function openings({ nx, ny, nz, C }, open) {
   const face = (i, j, l) => i === 0 || j === 0 || l === 0 || i === nx - 1 || j === ny - 1 || l === nz - 1;
   const seen = new Uint8Array(C.length), out = [];
@@ -100,7 +95,7 @@ function openings({ nx, ny, nz, C }, open) {
   return out;
 }
 
-/* The widest-ball path from a set of cells to every other: each cell's best bottleneck clearance, ties to the shorter. */
+/* Maximize bottleneck clearance, breaking ties by shorter cell paths. */
 function maximin({ nx, ny, nz, N, C }, from) {
   const best = new Float32Array(N).fill(-1), len = new Float32Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1), done = new Uint8Array(N);
   const heap = [];
@@ -153,13 +148,12 @@ function block({ nx, ny, nz, C, lo, h }, p, r) {
   }
 }
 
-/* A cell path smoothed and resampled every `step`, its sections, and its bore: the longest run of enclosed sections.
-   A string saying why when there is none: no run reaches minBore, the run meets the box, or the line cuts the rock. */
+/* The bore is the longest enclosed run. Failure returns a reason string. */
 function buildPassage(clr, raw, k) {
   if (raw.length < 3) return 'no enclosed stretch between the openings';
   let p = raw.map((v) => [...v]);
   for (let r = 0; r < k.smooth; r++) p = p.map((v, i) => (i === 0 || i === p.length - 1 ? v : v.map((c, a) => (p[i - 1][a] + 2 * c + p[i + 1][a]) / 4)));
-  // Smoothing can cut a bend's inner wall: a point that loses its clearance slides back toward its cell.
+  // Pull smoothed points toward their source cells where bends cut into rock.
   const q = (v) => clr(v[0], v[1], v[2]), mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   for (let i = 1; i < p.length - 1; i++) {
     const need = Math.min(k.lineClear, q(raw[i]));
@@ -186,7 +180,7 @@ function buildPassage(clr, raw, k) {
     i = j + 1;
   }
   if (!run || (run[1] - run[0]) * k.step < k.minBore) return 'no enclosed stretch between the openings';
-  // A bore whose end has no open water past it inside the box may run on beyond it, or end blind.
+  // Require open water beyond both ends to distinguish a passage from a clipped or blind bore.
   if (run[0] === 0 || run[1] === n - 1) return 'clipped: the bore runs out of the box';
   let narrow = run[0], tight = run[0];
   for (let i = run[0]; i <= run[1]; i++) { if (S[i].r < S[narrow].r) narrow = i; if (S[i].area < S[tight].area) tight = i; }
@@ -212,8 +206,7 @@ function resample(p, step) {
   return out;
 }
 
-/* The free region around c in the plane across t, flooded from c: its area, whether it stays inside the window, the
-   widest ball centered in it (max clearance), and how far it reaches from c. `blocked` when c itself is not free. */
+/* Flood from `c` across tangent `t`. `r` is maximum clearance anywhere in the flooded region. */
 export function section(clr, c, t, k = PASSAGE_KNOBS) {
   let u = [-t[2], 0, t[0]], l = Math.hypot(u[0], u[2]);
   u = l < 1e-6 ? [1, 0, 0] : [u[0] / l, 0, u[2] / l];
@@ -242,7 +235,7 @@ export function section(clr, c, t, k = PASSAGE_KNOBS) {
   return { area: cells * g * g, closed, r, reach };
 }
 
-/* The centerline's point at arc length s, past either end along that end's tangent. Written into out. */
+/* Arc length `s` is in m. Extrapolates along end tangents. */
 export function passageAt(P, s, out = [0, 0, 0]) {
   const n = P.points.length, x = s / P.step;
   if (x <= 0 || x >= n - 1) {
@@ -255,8 +248,7 @@ export function passageAt(P, s, out = [0, 0, 0]) {
   return out;
 }
 
-/* A point `dist` out of mouth i (0 or 1): along the centerline within 45° of the mouth's outward line (past the bore it
-   only finds the box's face), then straight on along that line, stopped short where P.clear finds the world. */
+/* Follow the centerline within 45° of the mouth tangent, then follow the tangent until blocked. */
 export function passageOut(P, i, dist, out = [0, 0, 0]) {
   if (!P.clear || !(dist > 0)) return outAlong(P, i, dist, out);
   const m = P.mouths[i].p, need = Math.min(P.outClear ?? PASSAGE_KNOBS.outClear, P.clear(m[0], m[1], m[2])), n = Math.ceil(dist / 0.005);
@@ -284,7 +276,7 @@ function outAlong(P, i, dist, out) {
   return out;
 }
 
-/* The unit tangent at s, along increasing s, held at the ends past them. */
+/* Unit tangent at arc length `s` (m), clamped to the ends. */
 export function passageTangent(P, s, out = [0, 0, 0]) {
   const n = P.points.length, x = Math.max(0, Math.min(n - 1, s / P.step)), i = Math.min(n - 2, Math.floor(x)), f = x - i;
   const a = P.tangents[i], b = P.tangents[i + 1];
@@ -294,14 +286,13 @@ export function passageTangent(P, s, out = [0, 0, 0]) {
   return out;
 }
 
-/* A sampled value (radius, area, reach) at s, held at the ends. */
+/* `key` selects radius, area, or reach at `s` (m), clamped to the ends. */
 export function passageValue(P, key, s) {
   const A = P[key], n = A.length, x = Math.max(0, Math.min(n - 1, s / P.step)), i = Math.min(n - 2, Math.floor(x)), f = x - i;
   return A[i] + (A[i + 1] - A[i]) * f;
 }
 
-/* The nearest point of the centerline to p: its arc length s (unclamped past the ends, along their tangents) and the
-   distance d off the line. `hint` (a sample index) narrows the scan to its neighbors. */
+/* Projection extrapolates at the ends. `hint` limits the scan to nearby sample indices. */
 export function passageProject(P, p, out = { s: 0, d: 0, i: 0 }, hint = -1) {
   const pts = P.points, n = pts.length, lo = hint >= 0 ? Math.max(0, hint - 6) : 0, hi = hint >= 0 ? Math.min(n - 1, hint + 6) : n - 1;
   let bd = Infinity, bs = 0, bi = 0;

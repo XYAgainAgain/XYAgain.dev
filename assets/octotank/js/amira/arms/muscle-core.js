@@ -1,5 +1,4 @@
-/* Chang et al. 2022, COOMM (Control Oriented Octopus Muscle Model), equations re-derived.
-   Oplus winds negatively and gives positive right-handed twist; L0 curls toward the sucker side. */
+/* COOMM (Control Oriented Octopus Muscle Model), Chang et al. 2022, re-derived; Oplus winds negatively for positive right-handed twist, L0 curls toward the sucker side */
 
 export const GROUPS = 7;
 export const MUSCLE_KNOBS = {
@@ -146,8 +145,7 @@ export class MuscleArm {
     const S = this.S, a = this._a, e = this._e, bu = this._bu, bv = this._bv, t = this._t, K = this.knobs;
     let active = false;
     for (let i = 0; i < GROUPS * S; i++) { a[i] = clamp(act[i]); active ||= a[i] > 0; }
-    // Starts from the last converged solve, kept apart because allocate reuses the working buffers; at rest a cold
-    // start is exact, so it takes that instead.
+    // Warm start from the last converged solve (kept apart: allocate reuses the working buffers); at rest a cold start is exact
     const warm = this._warm && active;
     if (warm) {
       e.set(this._we); this._qu.set(this._wqu); this._qv.set(this._wqv); this._qt.set(this._wqt);
@@ -186,7 +184,7 @@ export class MuscleArm {
     return out;
   }
 
-  /* The alternating null mode is chosen nearest the smooth local moment, rather than seeded at an end. */
+  /* The alternating null mode is chosen nearest the smooth local moment, not seeded at an end */
   _uncouple(nodes, out) {
     const S = this.S;
     out[0] = 0;

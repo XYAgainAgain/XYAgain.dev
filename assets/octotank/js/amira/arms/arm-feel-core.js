@@ -1,29 +1,27 @@
-/* The feeling wrap, THREE-free: before a lift, the arm touching a thing coils on around it as far as its joints turn. */
 
 import { PERCH_KNOBS, wrapPath, wrapOffset, turnCap } from '../locomotion/loco-perch-core.js';
 
 export const FEEL_KNOBS = {
-  segs: 3,              // sealed segments that make an inspect's wrap hold, or every segment the coil covers if fewer
+  segs: 3,              // seals required for inspection, capped by coil coverage
   playSegs: 2,
   feelMax: 6,           // s
-  lost: 1,              // s without a touch on the thing before a feel gives up
+  lost: 1,              // s
   playMax: 2,           // s
-  arc: 0.8,             // share of arm length where a reach meant to wrap meets the thing; mid-arm joints can't coil a toy
-  zone: 0.65,           // share of arm length past which a touch can start a coil
-  raise: 1.4,           // rad each coiling joint may bend, as a fetch's folds raise theirs
-  jointShare: 1,        // placed geometry, so past the muscle map's 0.7
-  gap: -0.002,          // m; pressed in less than a perch's wrapGap, since a deeper press shoves a loose thing away
-  mid: 0.25,            // the coil's stiffness at its start and tip, as WRAP_KNOBS' wrapMid and wrapTip
+  arc: 0.8,             // 0–1 arm fraction
+  zone: 0.65,           // 0–1 arm fraction
+  raise: 1.4,           // rad
+  jointShare: 1,        // overrides muscle map's 0.7 for placed geometry
+  gap: -0.002,          // m; shallower than perch wrapGap so loose toys stay put
+  mid: 0.25,            // mirrors WRAP_KNOBS.wrapMid/wrapTip
   tip: 0.04,
-  minCover: 2,          // segments a coil must cover; fewer, the arm carries the thing as it touches it
-  liftMax: 0.1,         // m a coil carries the thing toward her eye, at most
-  liftSpeed: 0.03,      // m/s; slow enough for a grip's force to grow with the load
-  setDown: 0.005,       // m above where it lay that the coil sets it back
+  minCover: 2,          // min segments
+  liftMax: 0.1,         // m
+  liftSpeed: 0.03,      // m/s
+  setDown: 0.005,       // m
 };
 const pathKnobs = () => ({ ...PERCH_KNOBS, jointShare: FEEL_KNOBS.jointShare, wrapGap: FEEL_KNOBS.gap });
 
-/* The arm as it lies up to its touch (`lead`, nLead points past the root), then a coil from surface point s along t.
-   { path, cover, mid, from, lead } or null; `arm` is { length, arc0, lim, rad(arc) }. */
+/* Returns { path, cover, mid, from, lead } or null when no usable coil fits. `nLead` excludes the root. */
 export function feelPath(dist, lead, nLead, s, n, t, used, arm, k = pathKnobs()) {
   const left = arm.length - used;
   if (!(left > 0.03)) return null;
@@ -44,7 +42,7 @@ function turn(q, x, y, z, out, o, inv = false) {
   out[o] = x + w * tx + qy * tz - qz * ty; out[o + 1] = y + w * ty + qz * tx - qx * tz; out[o + 2] = z + w * tz + qx * ty - qy * tx;
 }
 
-/* Points `from` to `count` of pts and nrm in the frame of a thing at c turned by q, so a coil can ride it as it rolls. */
+/* Stores pts and nrm [from..count) in object frame (c, q). */
 export function pinTo(pts, nrm, from, count, c, q) {
   const k = count - from, p = new Float64Array(k * 3), n = new Float64Array(k * 3);
   for (let i = 0; i < k; i++) {

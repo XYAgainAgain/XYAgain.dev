@@ -10,17 +10,16 @@ import { RestLadder } from './brain-rest-core.js';
 import { encounterOutcome, cleanOutcome, SkillBook } from './brain-learning-core.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 
-/* Amira's brain, THREE-free. The host feeds evidence (see, touch, observe, knock, disturb, at, visited, places, company, ate,
-   report; string ids, numbers accepted for sight) and steps it with epoch ms; it reads goal, release, look, mood, meters, explain(). */
+/* Amira's brain, THREE-free; host feeds evidence, steps with epoch ms, and reads goal/mood/meters. */
 
 const SENSE = 0.25, METER = 1;
-const GAP = 300;      // s; a longer silence is a pause, never one enormous step
-const CATCHUP = 172800; // rest-ladder steps a gap's catch-up takes at most: two days of meter ticks
-const MEMORY = 600;   // s a thing out of sight stays a candidate at its last known distance
-const REOPEN = 0.3;   // m a refused meal or she moves, flat, before it is worth trying again
-const RETRY = 60;     // s between tries at a refused meal past fullness's hard line, with organicRetry off
-const RELUCTANCE = 45; // s for a refusal's reluctance to fall to 1/e; each refusal adds 1
-const HUNGER_PUSH = 0.25; // hunger's push at the hard line, rising to 1.25 at empty
+const GAP = 300;      // s; longer delta treated as pause
+const CATCHUP = 172800; // max meter-tick steps in gap catch-up (2 days)
+const MEMORY = 600;   // s out-of-sight candidate retention
+const REOPEN = 0.3;   // m of horizontal movement by the meal or the body to reopen a refusal
+const RETRY = 60;     // s between hard-line meal retries when organicRetry is off
+const RELUCTANCE = 45; // s refusal reluctance decay tau
+const HUNGER_PUSH = 0.25; // hunger push at hard line (rises to 1.25 at 0)
 const SIGHT_MAX = 128, OBS_MAX = 64;
 const finiteFrom0 = (x) => (Number.isFinite(x) && x >= 0 ? x : null);
 const smoothstep = (a, b, x) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
@@ -29,13 +28,12 @@ const idOf = (x) => (typeof x === 'string' ? x : Number.isFinite(x) ? String(x) 
 export class Brain {
   constructor({ now = NaN, seed = 1, sliders = SLIDERS, tuning = null, tab = 'local', record = null, evidence = true, start = null, zoom = true } = {}) {
     const T = this.T = tuning ?? personalize(sliders);
-    // An inspection or play teaches an opinion only after she touched its thing, and play's floor counts from that touch.
+    // Opinion learning requires contact, and the play floor starts at that contact.
     this.evidence = !!evidence;
     this.zoom = !!zoom;
     this.rows = lineTable(T);
     this.clock = new BrainClock(now, T);
     const t = this.clock.t;
-    // `start` overrides a fresh record's meters; a given record keeps its own.
     this.record = record ?? new SharedRecord({ ...freshMeters(T), ...start });
     this.auth = new Authority(this.record, { tab });
     this.flags = updateLines(this.record.meters, {}, T, this.rows);
@@ -43,28 +41,26 @@ export class Brain {
     this.wants = new Wants(T); this.selector = new Selector(T);
     this.know = new Knowledge(T); this.bouts = new TouchBouts(T); this.reader = new TasteReader();
     this.spot = new Spotlight(T); this.knocks = new KnockSense(T); this.rest = new RestLadder(T);
-    this.skills = new SkillBook(T);   // tactic learning, carried for the puzzles that will feed it
+    this.skills = new SkillBook(T);
     this.rng = { draw: createRng(deriveSeed(seed, 7001)), look: createRng(deriveSeed(seed, 7013)), roll: createRng(deriveSeed(seed, 7027)) };
     this.world = { seen: [], log: null, contacts: [], at: { kind: 'open', den: null, settled: false }, den: null, shelter: null,
       patrol: 0.8, projects: [], julia: null, palm: null, exposedUntil: -Infinity, pos: null };
-    this.spots = new Map();   // visit-grid cell → last time she was in it
+    this.spots = new Map();   // cell key → last visit time (s)
     this._cell = null; this.patrolBudget = T.offers.patrol.stimulation;
     this.body = { goal: 0, crawl: 0, engaged: null, displaying: false, released: true };
     this.goal = null; this._pending = null; this._goalSeq = 0; this.release = null; this._obs = [];
     this.look = null; this.startle = null; this.woken = null; this.paused = false;
-    this.keepCommit = false;   // a pause moves her goal's commitment on with it, so the goal resumes with what it had left
-    this.organicRetry = true;  // a refused meal comes back on hunger outgrowing her fading reluctance or fresh evidence, never a window
-    this.feltPos = true;       // a touch places the thing where her arms felt it, unless her eyes saw it in the same sense
+    this.keepCommit = false;   // shift goal timers forward across pauses
+    this.organicRetry = true;  // retry refused meals via fading reluctance instead of fixed timer
+    this.feltPos = true;       // update thing position from touch unless seen same tick
     this.lastNoxious = -Infinity; this.lastResult = -Infinity;
     this._urgentLook = null; this._palmAt = null; this._scored = [];
     this._conditions(t); this._mood(t); this.display.snap(this.moodNow);
     this._birth(t);
   }
 
-  /* Time-stamped start state, set again at the first valid step when the constructor had no valid time. */
   _birth(t) {
     this._lookSince = t; this._pruneAt = t; this._displayAt = t; this._bornAt = t;
-    // She is born just awake, so the willing nap waits its hour after load.
     if (!Number.isFinite(this.rest.lastWake)) this.rest.lastWake = t;
     if (this._palmAt !== null) this._palmAt = t;
     this.next = { sense: t, meters: t + METER, review: t };
@@ -78,7 +74,6 @@ export class Brain {
   get lift() { return this.record.lift; }
   get reasons() { return [...this.pile.items.values()]; }
 
-  // Evidence in
   see(list) {
     const out = [];
     for (const s of Array.isArray(list) ? list : []) {
@@ -90,7 +85,7 @@ export class Brain {
     }
     this.world.seen = out;
   }
-  /* `generation` changes only when the log's producer restarts its numbering. */
+  // The log producer changes generation only when it restarts its sequence numbers.
   touch(log, contacts = [], generation) {
     this.world.log = log; this.world.contacts = Array.isArray(contacts) ? contacts : []; this.world.logGen = generation;
   }
@@ -111,9 +106,9 @@ export class Brain {
     }
   }
   at(place) { this.world.at = { kind: 'open', den: null, settled: false, ...place }; }
-  /* Where her body is, [x, y, z] in m (or [x, z]); read at the next sensory tick against the visit grid. */
+  /* [x, y, z] or [x, z] in m. */
   visited(pos) { this.world.pos = Array.isArray(pos) && pos.every(Number.isFinite) && pos.length >= 2 ? [...pos] : null; }
-  /* Held for the next sensory tick, after that tick's sight, so a thing seen in the same frame is known by then. */
+  /* Queued until next sensory tick after sight so same-frame sightings resolve first. */
   observe(thing, type, value = null) {
     const id = idOf(thing);
     if (id === null || this.paused) return;
@@ -180,8 +175,7 @@ export class Brain {
     return got;
   }
 
-  /* A body summary, ignored while paused: goal id, engaged (play, thumb, work, inspect, company, swim), crawl 0–1, jets, swims, and haulOuts since the last report, displaying,
-     failed (distinct tactics), released or aborted (answering that goal id), unreachable (looked: after a look at it), lost (not where she last saw it), done, outcome, result. */
+  /* Body summary (ignored if paused); crawl 0–1, jets/swims/haulOuts are counts since last report. */
   report(s = {}) {
     if (this.paused || !this.born) return;
     const t = this.t, b = this.body;
@@ -213,10 +207,9 @@ export class Brain {
     if (s.unreachable) {
       const th = this.know.things.get(g.target);
       if (th) {
-        // Under the minute retry, a meal's refusals count afresh once its last window has run out.
         if (!this.organicRetry && this.know.kind(th.kind).props.edible && !(unreachableFactor(t - th.unreachableAt, this.T) < 1)) th.refusals = 0;
         th.unreachableAt = t; th.refusedPos = th.pos && [...th.pos]; th.refusedFrom = this.world.pos && [...this.world.pos];
-        // Section 9: each refusal needs a look to count toward giving up, a held one or the one the approach led with.
+        // A refusal counts toward giving up only after a look at the thing.
         if (th.heldLook || s.looked) { th.heldLook = false; th.refusals = (th.refusals ?? 0) + 1; }
       }
       this._end('unreachable', t); return;
@@ -234,8 +227,7 @@ export class Brain {
     if (dt > 0) this._gap(this.t, dt);
   }
 
-  /* The display settles on the tick timeline, never at the host's step times, so a span reads the same however the
-     host slices it. */
+  /* Advances display on fixed internal ticks for host-step invariance. */
   step(nowMs) {
     if (this.paused) return this;
     const born = this.born, dt = this.clock.advance(nowMs), t = this.t;
@@ -253,8 +245,6 @@ export class Brain {
     return this;
   }
 
-  /* A pause: drift and her rest ladder in closed form over the gap as she was, feelings expire on their original times,
-     perception (look, bouts, startle) starts fresh, and her goal resumes. */
   _gap(t, dt) {
     const m = this.record.meters;
     this.reader.skip(this.world.log, this.world.logGen);
@@ -272,23 +262,19 @@ export class Brain {
     this._lastSense = t; this._lastMeters = t; this._displayAt = t;
   }
 
-  /* Past the hard line: her reluctance (one per refusal, fading) against hunger's push, which grows as fullness falls. */
   _hungerWins(th, t) {
     const line = this.T.lines.find((l) => l.id === 'foodFirst')?.at ?? 0.25;
     const push = HUNGER_PUSH + Math.max(0, line - this.meters.fullness) / Math.max(1e-6, line);
     return push >= Math.max(1, th.refusals ?? 1) * Math.exp(-(t - th.unreachableAt) / RELUCTANCE);
   }
 
-  /* The goal's start, its floor, and its play clock, moved on by dt seconds. */
   _shiftCommit(dt) {
     const S = this.selector.goal, g = this.goal;
     if (S) { S.since += dt; S.floor += dt; }
     if (g?.phase === 'go') { g.since += dt; if (g.playFrom != null) g.playFrom += dt; }
   }
 
-  /* Drift from the last meter tick to t in pieces cut at her rest ladder's transitions, with the ladder stepped at
-     each on the live loop's meter ticks, so a sleep starts and ends where a continuous run's would. Past CATCHUP steps
-     the rest drifts in one piece. */
+  /* Piecewise drift across rest-ladder transitions on meter ticks, matching continuous runs up to CATCHUP steps. */
   _catchUp(t) {
     const T = this.T, R = T.rest, L = this.rest, m = this.record.meters, base = this._lastMeters;
     const tick = (x) => base + Math.ceil((x - base) / METER - 1e-9) * METER;
@@ -311,7 +297,7 @@ export class Brain {
       L.step(to, { resting, willing: !!this.flags.sleepy || !!g?.nap, comfortOk: m.comfort >= T.gates.sleep.comfort,
         energy: m.energy, redLine: !!(this.flags.restNow || this.flags.exhausted), hour: this.clock.wallAt(to).hour });
       if (before === 'active' && L.state === 'awake' && g?.kind === 'rest') this._end('success', to, false);
-      // A gate unmet at its tick (half-sleep's willing or comfort, or a sum rounding short) is looked at again next tick.
+      // Advance one tick if gate unmet or time rounded short.
       if (L.state === before) { const on = Math.min(t, from + METER); this._driftTo(from, on); from = on; }
     }
     this._driftTo(from, t);
@@ -342,7 +328,7 @@ export class Brain {
       const { thing, first, rose } = K.see(t, s), k = K.kind(thing.kind);
       thing.lost = false;
       if (thing.refusedPos && this._reopens(thing)) { thing.unreachableAt = -Infinity; thing.refusals = 0; thing.refusedPos = null; }
-      // A change she caused herself neither lifts play's recency nor offers a revisit.
+      // Self-caused movement neither clears play recency nor offers a revisit.
       if (rose) { thing.mine = this._handling(thing, t) || W.contacts.some((c) => c?.thing === thing.id); if (!thing.mine) thing.moved = true; }
       view.push({ id: s.id, visible: true, dist: thing.dist, moving: s.moving, changed: !!s.changed, seenBefore: k.explored });
       if (thing.kept) this._stray(thing, !!s.atDen, t);
@@ -382,7 +368,6 @@ export class Brain {
     if (made) K.see(t, { id: b.thing, kind: b.kind ?? b.thing });
     const th = K.things.get(b.thing);
     const touchedAt = th.touchedAt;
-    // A record this touch made carries its sense's stamp, though no eye placed it.
     if (this.feltPos && e.type !== 'close' && b.feltAt === t && b.fn > 0 && (made || th.seenAt !== t)) {
       const p = th.pos ??= [0, 0, 0];
       p[0] = b.fs[0] / b.fn; p[1] = b.fs[1] / b.fn; p[2] = b.fs[2] / b.fn;
@@ -410,15 +395,11 @@ export class Brain {
     }
   }
 
-  /* A thing rests from keeping for `backoff` s after `tries` failed carries in a row, or once she has brought it home
-     `tries` times inside that span: a piece that won't stay is let be a while. */
   _keepResting(th, t) {
     const K = this.T.attract.keep;
     return ((th.keepFails ?? 0) >= K.tries && t - th.keepFailAt < K.backoff) || (th.homes ?? []).filter((at) => t - at < K.backoff).length >= K.tries;
   }
 
-  /* A kept thing seen out of her den: noticed once it has strayed `strayGrace` s, with one want to bring it back, and
-     dropped from her collection after `strayForget` s away. One seen at her den again is home. */
   _stray(th, atDen, t) {
     const K = this.T.attract.keep;
     if (atDen) { th.strayAt = null; th.strayNoticed = false; return; }
@@ -430,7 +411,6 @@ export class Brain {
     }
   }
 
-  /* A refused meal seen moved by REOPEN, or from REOPEN away from where she was refused, is worth trying again. */
   _reopens(th) {
     if (!this.know.kind(th.kind).props.edible) return false;
     const a = th.refusedPos, b = th.pos, me = this.world.pos, was = th.refusedFrom;
@@ -438,30 +418,24 @@ export class Brain {
     return (!!b && far(a, b)) || (!!me && !!was && far(me, was));
   }
 
-  /* A toy is a thing she learned, never her instincts' food, shelter, or surfaces. */
   _toy(th) { const k = this.know.kind(th.kind); return !k.instinct && !k.props.edible; }
 
-  /* A toy moved since she last looked pays once, when her look holds on it or she touches it, awake. */
   _sawMoved(th, t) {
     if (!th.moved || !this._awakeEnough()) return;
     th.moved = false;
     if (this._toy(th) && !this._handling(th, t)) this.auth.meter('stimulation', this.T.gains.moved, 'moved', t);
   }
 
-  /* A displacement she caused: her play, inspection, or carry of it, or a touch within movedSelf. */
   _handling(th, t) {
     const g = this.goal?.phase === 'go' ? this.goal : null;
     return t - th.touchedAt <= this.T.gains.movedSelf || (g?.target === th.id && (g.kind === 'play' || g.kind === 'inspect' || g.kind === 'keep'));
   }
 
-  /* The visit grid. Every state keeps her cell visited, asleep included; awake, a cell unvisited for spotAfter pays, and
-     a patrol pays from its budget for each cell she enters that was unvisited for patrolFresh. */
   _spot(t) {
     const p = this.world.pos, G = this.T.gains;
     if (!p) return;
-    // Floor-plane cells (x and z), the flat grid spot and patrolCell were sized on.
     const c = G.spotCell, key = `${Math.floor(p[0] / c)},${Math.floor(p[p.length - 1] / c)}`;
-    // She is born in her tank, so a cell with no visit on record counts as visited at load.
+    // Unvisited cells count from load time.
     const since = t - (this.spots.get(key) ?? this._bornAt), entered = key !== this._cell;
     this._cell = key;
     this.spots.delete(key); this.spots.set(key, t);
@@ -478,7 +452,6 @@ export class Brain {
 
   _stale(touchedAt, t) { return Number.isFinite(touchedAt) && t - touchedAt >= this.T.gains.staleAfter; }
 
-  /* Stimulation toward one goal's cap, counted on the goal. */
   _payGoal(g, cap, amount, t) {
     if (g.stimPaid < cap) g.stimPaid += this.auth.meter('stimulation', Math.min(cap - g.stimPaid, amount), g.kind, t);
   }
@@ -580,11 +553,10 @@ export class Brain {
     this._mood(t);
   }
 
-  // Choosing
   _candidates(t) {
     const T = this.T, A = T.attract, m = this.record.meters, K = this.know, W = this.world, out = [];
     const threat = this.moodNow.threat, target = this.goal?.target ?? this._pending?.cand?.target ?? null;
-    // Recency counts from finishing, so the activity under way is never discounted against itself.
+    // Recency starts at completion so an active goal never discounts itself.
     const doing = this.goal?.phase === 'go' ? this.goal.key : null;
     const playOk = m.comfort > T.gates.play.comfort && m.energy > T.gates.play.energy && !threat;
     const seen = new Map();
@@ -595,7 +567,6 @@ export class Brain {
       if (!s && th.id !== target && (th.lost || t - th.seenAt > MEMORY)) continue;
       const k = K.kind(th.kind);
       if (k.props.noxious) continue;
-      // Unreachable discounts every activity on the thing; enough refusals (inspect.observations) end its inspect pull until touched.
       const dist = s?.dist ?? th.dist, travel = travelFactor(dist, T), unr = unreachableFactor(t - th.unreachableAt, T);
       const inspecting = this.goal?.kind === 'inspect' && this.goal.target === th.id;
       if ((!k.explored && s && !((th.refusals ?? 0) >= T.inspect.observations)) || inspecting) {
@@ -603,8 +574,6 @@ export class Brain {
         out.push({ key: `inspect:${th.id}`, kind: 'inspect', family: 'explore', target: th.id, direct, travel, unreachable: unr,
           commit: 'inspect', tier: 'attend', fresh: k.contact === 0 && !th.pulled });
       }
-      // Food refused inspect.observations times offers no meal until it reopens, she touches it, or hunger past fullness's
-      // hard line outgrows her reluctance; the minute retry also offers it once its window ends, and a minute past the line.
       const retry = !!this.flags.foodFirst && (this.organicRetry ? this._hungerWins(th, t) : t - th.unreachableAt >= RETRY);
       const refused = (this.organicRetry || unr < 1) && (th.refusals ?? 0) >= T.inspect.observations && !retry;
       const offer = k.props.edible && !refused ? T.offers.food[th.kind] ?? T.offers.food.other : null;
@@ -617,8 +586,7 @@ export class Brain {
         out.push({ key: `play:${th.id}`, kind: 'play', family: 'play', target: th.id, benefits, opinion: k.opinion, travel,
           effort: s?.effort ?? 1, recency: (th.changed && !th.mine) || doing === `play:${th.id}` ? 1 : recencyFactor(r.since, r.enjoyed, T), unreachable: unr,
           gated: !playOk, commit: 'play', tier: 'attend' });
-        // A favorite, or a piece of her collection out of place, unless recency or _keepResting holds it back. A thing she
-        // carries can leave her sight, so the keep under way holds on to its candidate.
+        // An active keep goal retains its candidate when a carried toy leaves sight.
         const keeping = doing === `keep:${th.id}`;
         if ((s?.carryable || keeping) && !(s?.atDen && !keeping) && (K.favorite(th.kind) || th.kept) && !this._keepResting(th, t)) {
           const r = K.sinceDone(th.id, 'keep', t);
@@ -671,12 +639,10 @@ export class Brain {
     return out;
   }
 
-  /* The red lines and danger skip the lottery: food first past fullness's hard line (food she can reach in bothUrgentEat
-     seconds when energy is urgent too), rest at energy's, shelter from a real alarm. */
   _lane(scored, t) {
     const f = this.flags, T = this.T, pick = (kind) => scored.find((s) => s.cand.kind === kind);
     const rest = pick('rest'), tired = f.exhausted || f.restNow;
-    // A meal inside its unreachable window is left to the lottery, so the lane can't retry it on every review.
+    // The urgent lane leaves unreachable meals to the lottery to avoid retrying at every review.
     const meals = scored.filter((s) => s.cand.kind === 'eat' && (!(s.cand.unreachable < 1) || s.cand.retry) && (!tired || s.cand.eta <= T.choice.bothUrgentEat));
     const food = (this.goal?.kind === 'eat' && meals.find((s) => s.key === this.goal.key)) || meals[0];
     if (f.foodFirst && food) return food.key;
@@ -698,8 +664,7 @@ export class Brain {
     return this._scored;
   }
 
-  /* Until the body acknowledges the release, only a lane may start a goal (it can take only free arms); the release
-     stays requested, marked urgent, and is overdue after releaseMax. */
+  // While release is pending, only an urgent lane may start a goal, using free arms only.
   _releasing(t) {
     const R = this.release, scored = this._score(t), lane = this._lane(scored, t);
     R.overdue = t - R.since >= this.T.choice.releaseMax;
@@ -714,7 +679,7 @@ export class Brain {
     }
   }
 
-  /* The queued goal, re-read against current evidence: a target gone, eaten, or soured while it waited is never published. */
+  // Queued goals are revalidated against current evidence before publication.
   _startPending(t) {
     const p = this._pending;
     this._pending = null; this.goal = null;
@@ -724,7 +689,6 @@ export class Brain {
     this.next.review = Math.min(this.next.review, t);
   }
 
-  /* Instances her memory keeps however long unseen: what her goals point at and her projects' pieces. */
   _kept() {
     const keep = new Set([this.goal?.target, this._pending?.cand.target, this.release?.goal.target]);
     for (const p of this.world.projects) for (const id of p?.pieces ?? []) keep.add(id);
@@ -740,9 +704,9 @@ export class Brain {
       else if (!this._pending) this.selector.clear();
     }
     let scored = this._score(t);
-    // A spell ends as its pull fades, never on a clock, and only on the ground: ending it mid-leg cancels the swim under her.
+    // Wait for landing so ending zoom doesn't cancel an active swim.
     const z = this.goal?.phase === 'go' && this.goal.kind === 'zoom' ? this.goal : null, zs = z && scored.find((s) => s.key === 'zoom')?.score;
-    // It fades from its first in-spell score, since the start's is discounted by the recency window.
+    // Baseline from first in-spell score (start score is recency-discounted).
     if (z && z.score0 === null) z.score0 = zs ?? 0;
     else if (z && this.body.engaged !== 'swim' && !(zs >= this.T.zoom.fade * z.score0)) {
       this._end('success', t, false);
@@ -750,12 +714,10 @@ export class Brain {
     }
     const fresh = new Set(scored.filter((s) => s.cand.fresh).map((s) => s.key));
     const cur = this.goal;
-    // A new thing may cut a spell short only on the ground, for the same reason the fade waits for it.
     const flying = cur?.kind === 'zoom' && this.body.engaged === 'swim';
     const r = this.selector.review(t, scored, this.rng.draw.next(), { lane: this._lane(scored, t), bypassFloor: fresh, protect: cur?.kind === 'eat' || cur?.why === 'lane' || flying });
     const pick = this.selector.goal;
     if (r.action === 'keep' || r.action === 'none' || !pick) {
-      // A rest kept until the willing nap is due becomes that nap, so her half-sleep can deepen.
       if (cur && pick?.key === cur.key) { cur.score = pick.score; if (scored.find((s) => s.key === cur.key)?.cand.nap) cur.nap = true; }
       return;
     }
@@ -780,11 +742,11 @@ export class Brain {
       urgency, nap: !!c.nap, commit: c.commit ?? 'other', phase: 'go', since: t, why: sel.why ?? 'choose', motive: this._motive(sel),
       score: sel.score, score0: null, stimPaid: 0, funPaid: 0, failed: 0, outcome: null };
     this.body.released = this.goal.tier !== 'held';
-    // `fresh` bypasses the selector floor for the first pull only.
+    // Bypass selector floor on first pull only.
     if (c.kind === 'inspect') { const th = this.know.things.get(c.target); if (th) th.pulled = true; }
   }
 
-  /* Frozen at the start, from the review that chose it: explain()'s chain re-reads the live scores and drifts. */
+  /* Snapshot at goal start; explain() re-reads live scores. */
   _motive(sel) {
     const c = sel.cand, e = this._scored.find((s) => s.key === sel.key) ?? { cand: c, parts: {}, direct: 0, bonus: 0 };
     const want = this.wants.list.find((w) => w.matches.includes(c.kind) && (w.target === null || w.target === c.target))?.kind ?? null;
@@ -792,8 +754,6 @@ export class Brain {
     return motiveOf(e, { meters: this.record.meters, flags: this.flags, lane: sel.why === 'lane', want, fresh: !!c.fresh, moving: moving >= 0.5 }, this.T);
   }
 
-  /* Closes a goal in progress: a meaningful encounter teaches an opinion, the activity is marked for recency, and a want
-     it answered is dropped. A goal in release ends only by the body's acknowledgment. `rechoose` asks for a review at once. */
   _end(how, t, rechoose = true) {
     const g = this.goal;
     if (!g || g.phase !== 'go') return;
@@ -803,7 +763,7 @@ export class Brain {
     const handled = g.kind === 'inspect' || g.kind === 'play';
     const long = this.evidence && g.kind === 'play' ? t - g.playFrom >= floor : t - g.since >= floor;
     const felt = !this.evidence || !handled || !!g.touched;
-    // Keeping is a carry, not an encounter with the thing (Section 12), so it teaches no opinion.
+    // Keeping teaches no handling opinion.
     if (g.kind === 'keep') this._keepEnd(g, th, how, t);
     else if (g.outcome && (th || g.target === 'julia') && felt && (g.kind !== 'play' || long)) {
       const kind = th?.kind ?? g.target, o = encounterOutcome(g.outcome, T), enjoyed = o >= this.know.baseline;
@@ -826,8 +786,6 @@ export class Brain {
     if (rechoose) this.next.review = Math.min(this.next.review, t);
   }
 
-  /* A keep's end: success makes the thing part of her collection, paying comfort and a pleased reason once a day per
-     thing, so a bump and a bring-back pay nothing new; a failure counts toward resting it. */
   _keepEnd(g, th, how, t) {
     this.know.finished(g.target, 'keep', t, how === 'success');
     if (!th) return;
@@ -838,8 +796,6 @@ export class Brain {
     if (this.auth.meter('comfort', this.T.offers.keep.comfort, 'keep', t, `keep:${g.target}`)) this.pile.add('keptFavorite', g.target, t);
   }
 
-  /* A copy of the current choice as a readable chain, the two runners-up, any release the body hasn't acknowledged
-     (`overdue` once it outlasts releaseMax), `why` the goal's motive, and `verdict` the selector's last reason. */
   explain() {
     const g = this.goal, top = this._scored.find((s) => s.key === g?.key) ?? null, R = this.release;
     return structuredClone({
@@ -850,7 +806,7 @@ export class Brain {
     });
   }
 
-  /* The mantle's arousal input is activation above its background, scaled to 0–1; effort is her crawling. */
+  /* { arousal: 0–1 above background, effort: 0–1 }. */
   breath() {
     const bg = this.T.mood.background[1];
     return { arousal: Math.max(0, (this.display.arousal - bg) / (1 - bg)), effort: this.body.crawl };

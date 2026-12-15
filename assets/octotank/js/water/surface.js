@@ -17,7 +17,7 @@ export class Surface {
     this.field.generateMipmaps = false;
     this.focus = new Float32Array(nx * nz);
     this.slope = [0, 0];
-    // Patched copies by original, receivers of the contact shadow apart from the casters (who would only shadow themselves).
+    // Cached patched materials split into receivers and casters.
     this.originals = new Map(); this.casters = new Map(); this.reverse = new Map();
     this.dirty = true; this.hooked = new Set(); this.onChild = () => { this.dirty = true; };
     this.onGone = ({ child }) => child.traverse((object) => this.unhook(object));
@@ -92,7 +92,7 @@ export class Surface {
       P[p] = THREE.DataUtils.toHalfFloat(h[j * nx + i]);
       P[p + 1] = THREE.DataUtils.toHalfFloat(this.slope[0]);
       P[p + 2] = THREE.DataUtils.toHalfFloat(this.slope[1]);
-      // A vertical ray bends uphill by (1 − 1/1.333) × slope, so crests focus light beneath them and troughs spread it.
+      // Refract vertical rays by (1 − 1/1.333) × slope for caustic focusing.
       const x = i + this.slope[0] * this.level.value * 0.25 / dx;
       const z = j + this.slope[1] * this.level.value * 0.25 / dz;
       const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
@@ -113,8 +113,6 @@ export class Surface {
     edgePositions.needsUpdate = true;
   }
 
-  /* The original's color, emissive, and occlusion nodes (or the material's defaults) with the caustic and the depth tint
-     on top; on receivers, the contact shadow in the occlusion and, by contactDirect, the rest. */
   material(original, receive = true) {
     if (!original?.isMeshStandardMaterial || this.reverse.has(original)) return original;
     const contact = receive ? this.occupancy : null, cache = contact ? this.originals : this.casters;
@@ -140,14 +138,13 @@ export class Surface {
       const light = texture(this.field, coord.clamp(0.001, 0.999)).a.sub(1).max(0).min(2);
       return emissive.add(vec3(0.045, 0.065, 0.06).mul(light).mul(this.gain).mul(wet).mul(normalWorld.y.max(0)).mul(direct));
     })();
-    // An aoNode makes Three skip the aoMap, so a mapped original's occlusion is folded back in by hand.
+    // Fold original aoNode or aoMap in manually; aoNode suppresses aoMap.
     if (touch) { const ao = original.aoNode ?? (original.aoMap ? materialAO : null); result.aoNode = ao ? ao.mul(touch) : touch; }
     cache.set(original, result); this.reverse.set(result, original);
     return result;
   }
 
-  /* Walks the scene once: patches (or restores) every standard material and listens for children added anywhere, so a
-     mesh added later marks the scene dirty and is patched on the next update. A material swapped in place calls markDirty. */
+  // Patches standard materials and watches childadded; in-place material swaps must call markDirty().
   patchMaterials(enabled) {
     let changed = false;
     this.scene.traverse((object) => {
@@ -212,7 +209,7 @@ export class Surface {
     m.updateProjectionMatrix(); m.updateMatrixWorld();
     this.matrix.value.set(0.5, 0, 0, 0.5, 0, -0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
       .multiply(m.projectionMatrix).multiply(m.matrixWorldInverse);
-    // Clip at the surface so emerged geometry cannot appear in the submerged reflection.
+    // Surface clipping keeps emerged geometry out of the submerged reflection.
     const sign = c.position.y < y ? -1 : 1;
     this.clip.set(new THREE.Vector3(0, sign, 0), -sign * y).applyMatrix4(m.matrixWorldInverse);
     this.clipVector.set(this.clip.normal.x, this.clip.normal.y, this.clip.normal.z, this.clip.constant);

@@ -1,8 +1,5 @@
-/* Neighbor awareness: where the other arms' bodies lie near each arm, so its programs steer off a crowded side before
-   contact has to. Arm-on-arm contact (separateArms) stays the backstop; this only reads the chains. */
 
-/* Which points of an n-point chain take part: idx[0] is `base` (the first point contact may move), where the chain the
-   others feel starts; then `count` samples that feel them, evenly spaced by index from `from` of the way out to the tip. */
+/* Returns indices: idx[0] = base, idx[1..] = `count` feelers from `from` (0–1) to tip. */
 export function crowdSamples(n, count, from, base) {
   const last = n - 1, b = Math.max(0, Math.min(last - 1, base | 0));
   const first = Math.max(b + 1, Math.min(last, Math.round((Number.isFinite(from) ? from : 0) * last)));
@@ -17,8 +14,7 @@ export function makeCrowdState(count, V) {
   return { P: new Float64Array(count * V * 3), R: new Float64Array(count * V), ok: new Uint8Array(count * V), box: new Float64Array(count * 6) };
 }
 
-/* Each chain's push off the others: every sample against each other chain's polyline through idx, pushed straight off its
-   nearest segment by (1 − gap/range)², summed and capped at 1, into out (x, y, z each); returns the point-segment tests. */
+/* Writes repulsion vectors (|v| ≤ 1) into out from sample-to-polyline tests; returns test count. */
 export function crowdPush(chains, idx, range, out, st = makeCrowdState(chains.length, idx.length)) {
   const N = chains.length, V = idx.length, P = st.P, R = st.R, ok = st.ok, box = st.box;
   out.fill(0);
@@ -32,7 +28,6 @@ export function crowdPush(chains, idx, range, out, st = makeCrowdState(chains.le
       ok[v] = Number.isFinite(x + y + z) && r >= 0 && r < Infinity ? 1 : 0;
       if (!ok[v]) continue;
       P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z; R[v] = r;
-      // Grown by its own radius and half the range, two boxes that miss each other hold no pair within range.
       const g = r + half;
       if (x - g < box[bo]) box[bo] = x - g;
       if (y - g < box[bo + 1]) box[bo + 1] = y - g;
@@ -66,7 +61,6 @@ export function crowdPush(chains, idx, range, out, st = makeCrowdState(chains.le
           const gap = d - ra - (R[v0] + (R[v1] - R[v0]) * u);
           if (gap < best) { best = gap; ax = dx; ay = dy; az = dz; ad = d; }
         }
-        // Centers on top of each other have no side to push toward; contact sorts that out.
         if (!(best < range) || !(ad > 1e-9)) continue;
         const w = best <= 0 ? 1 : (1 - best / range) ** 2;
         px += (ax / ad) * w; py += (ay / ad) * w; pz += (az / ad) * w;
@@ -86,7 +80,7 @@ export class ArmCrowd {
     this._key = null;
   }
 
-  /* Each arm's crowd.push from the bodies as last tick left them, before any arm steps. */
+  /* Runs before any arm steps, reading prior tick's bodies. */
   tick(dt) {
     const A = this.arms, k = A.knobs;
     if (!k.crowd) return;
@@ -102,7 +96,7 @@ export class ArmCrowd {
     for (let a = 0; a < arms.length; a++) {
       const c = arms[a].crowd, p = c.push;
       p[0] = out[a * 3]; p[1] = out[a * 3 + 1]; p[2] = out[a * 3 + 2];
-      // A driving rod is one body: a bend past its grip point still moves the grip point, so its reaches never steer.
+      // Driving rods couple distal bends to the grip point, so their reaches never steer.
       c.reach = !(A.rods?.[a] && !A.shadow);
     }
     this.ms = performance.now() - t0;

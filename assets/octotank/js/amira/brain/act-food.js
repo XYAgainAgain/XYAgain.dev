@@ -1,7 +1,3 @@
-/* Each function runs with the BrainAct as this. */
-
-// Eat: the plucking and the meal are _food's.
-
 export function _eat(job) {
   const k = this.knobs, e = this._entryOf(job.target);
   if (!e) return this._report(job, { unreachable: true }, 'no such snail');
@@ -19,15 +15,11 @@ export function _eat(job) {
       return;
     }
     case 'mouth': {
-      // _food eats it at her mouth (the brain's ate() ends the goal), or puts it back when the grip slips or the fetch stalls.
       if (this.plucked?.id !== job.target) { this._freeArms(job.id); this._fail(job, 1, 'slipped'); }
       return;
     }
   }
 }
-
-// Food: any snail an arm grips is plucked and eaten at her mouth when she is on an eat goal for it or not full; food a
-// busy arm brushes goes to a free arm (Section 10).
 
 export function _food() {
   const S = this.snails, A = this.arms, k = this.knobs, B = this.brain;
@@ -61,7 +53,7 @@ export function _food() {
       this.plucked = null;
       this.mealAt = this.time;
       this._unwatchSnack();
-      // ate() before eat(): eat()'s gone() marks the snail gone, and ate() pays nothing for a gone thing.
+      // Call B.ate() before S.eat() because S.eat() marks the snail gone.
       B.ate(id);
       S.eat(id);
       A.unclaim(a, 'held');
@@ -95,7 +87,6 @@ export function _food() {
   }
 }
 
-/* Her eyes follow the snail in her grip to her mouth; a turn of ours keeps them on its target. */
 export function _watchSnack(a) {
   const q = this.snackEye ??= [0, 0, 0], G = this.arms.gripPos;
   q[0] = G[a * 3]; q[1] = G[a * 3 + 1]; q[2] = G[a * 3 + 2];
@@ -104,7 +95,6 @@ export function _watchSnack(a) {
 
 export function _unwatchSnack() { if (this.snackEye && this.pose.focus?.point === this.snackEye) this.pose.attend(null); }
 
-/* The snack's arm comes off its reach unless it is `keep` (the arm that plucked it), or something has taken it since. */
 export function _endSnack(keep = -1) {
   const N = this.snack;
   this.snack = null;
@@ -113,7 +103,6 @@ export function _endSnack(keep = -1) {
   if (on && (on.thingId ?? on.snail?.id) === N.id) this._release(N.arm);
 }
 
-/* The fetch, the grip, and the claim end together, then the snail goes back to its spot. */
 export function _dropPluck(why) {
   const P = this.plucked, A = this.arms;
   if (!P) return;

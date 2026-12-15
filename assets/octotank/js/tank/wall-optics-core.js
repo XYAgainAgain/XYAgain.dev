@@ -8,7 +8,7 @@ export function refractRay(direction, normal, ratio, out = [0, 0, 0]) {
   return out;
 }
 
-// The apparent eye after refraction: extending the bent ray back lets one straight pinhole view stand in for the water-side rays.
+// Virtual pinhole eye behind the glass for refracted side-pane rays.
 export function sideEye(eye, sign, width, level, out = [0, 0, 0]) {
   const center = [sign * width / 2, level / 2, 0], direction = center.map((v, i) => v - eye[i]), distance = Math.hypot(...direction);
   const bent = refractRay(direction.map((v) => v / distance), [sign, 0, 0], 1 / WATER_IOR);

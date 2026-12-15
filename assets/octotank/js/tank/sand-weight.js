@@ -3,8 +3,7 @@ import { armMassShare } from '../amira/arms/arm-rod.js';
 
 const G = 9.81;
 
-/* Her weight in water on the gravel, through only the skin and arm nodes resting on the bed, each by its own mass. An arm
-   holding her body up carries that much of it down its own nodes instead, so the total never counts twice. */
+// Transfers supported mantle weight onto supporting arm nodes so bed load never double-counts.
 export function registerWeight(contacts, field, mantle, arms) {
   const n = mantle.shell?.count ?? mantle.positions.length / 3, slots = arms.bodies.length;
   const skinTouch = new Uint8Array(n), skinForce = new Float64Array(n), skinMass = mantle.vertexMass ?? new Float64Array(n).fill(1);
@@ -12,7 +11,6 @@ export function registerWeight(contacts, field, mantle, arms) {
   const nodes = Math.max(...arms.bodies.map((b) => b.n)), nodeTouch = new Uint8Array(nodes), nodeMass = new Float64Array(nodes), nodeForce = new Float64Array(nodes);
   const wf = arms.rodKnobs?.weightFactor ?? mantle.knobs?.gravityFactor ?? 0;
   for (let a = 0; a < slots; a++) armWeight[a] = (arms.armsMass ?? 0) * armMassShare(arms.arms[a].index, arms.knobs, arms.rodKnobs) * G * wf;
-  // Each arm's upward push on her body, read once a tick before either provider spends it.
   const readSupport = () => {
     const F = mantle._armF;
     let sum = 0;
@@ -33,7 +31,6 @@ export function registerWeight(contacts, field, mantle, arms) {
         const arm = arms.bodies[a];
         if (arm.valid === false) continue;
         const X = arm.X, R = arm.drawRad ?? arm.rad, m = arm.n;
-        // A node weighs its radius² times its share of the two segments beside it.
         for (let i = 0; i < m; i++) {
           const o = i * 3, before = i > 0 ? Math.hypot(X[o] - X[o - 3], X[o + 1] - X[o - 2], X[o + 2] - X[o - 1]) : 0;
           const after = i < m - 1 ? Math.hypot(X[o + 3] - X[o], X[o + 4] - X[o + 1], X[o + 5] - X[o + 2]) : 0;

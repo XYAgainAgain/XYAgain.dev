@@ -1,8 +1,7 @@
 import { ROD_KNOBS } from './arm-rod-core.js';
 import { chol6, cholSolve6 } from './arm-rod-coupled.js';
 
-/* Her body's six rigid degrees of freedom and every coupled rod in one step (plans/octotank/Shared-Solve-Plan.md), THREE-free.
-   Each Newton iteration condenses each rod onto its root, solves her step once against her mass plus theirs, then finishes each rod. */
+/* The body's six rigid degrees of freedom and every coupled rod in one step, THREE-free; each Newton iteration condenses each rod onto its root, solves the body step against its mass plus theirs, then finishes each rod */
 
 function qmul(a, b, out) {
   const x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
@@ -31,7 +30,6 @@ function qturn(q, hx, hy, hz) {
   q[0] = nx / l; q[1] = ny / l; q[2] = nz / l; q[3] = nw / l;
 }
 
-/* The world rotation vector of q, the short way round. */
 function qlog(q, out) {
   const s = q[3] < 0 ? -1 : 1, x = s * q[0], y = s * q[1], z = s * q[2], vl = Math.hypot(x, y, z);
   const g = vl > 1e-14 ? (2 * Math.atan2(vl, s * q[3])) / vl : 2;
@@ -51,7 +49,6 @@ function inv3(A, O) {
   return O;
 }
 
-/* R(q)·I0·R(q)ᵀ: an inertia carried through the turn q. */
 const _R = new Float64Array(9);
 function turnInertia(q, I0, out, T) {
   const x = q[0], y = q[1], z = q[2], w = q[3], R = _R;
@@ -72,8 +69,7 @@ export function newRigid() {
   return { M: 0, c: [0, 0, 0], v: [0, 0, 0], L: [0, 0, 0], I: new Float64Array(9), Ii: new Float64Array(9), w: [0, 0, 0] };
 }
 
-/* Her rigid state from her vertices: positions at posAt + i·stride and velocities at velAt + i·stride in H (the Jolt heap's
-   layout), local to origin. Mass, center, velocity, angular momentum and inertia about the center, and the least-squares spin. */
+/* Rigid state from vertices: positions at posAt + i·stride, velocities at velAt + i·stride in H (the Jolt heap), local to origin; gives mass, center, velocity, angular momentum, inertia about the center, least-squares spin */
 export function rigidState(H, posAt, velAt, stride, n, mass, origin, out = newRigid()) {
   let M = 0, cx = 0, cy = 0, cz = 0, vx = 0, vy = 0, vz = 0;
   for (let i = 0; i < n; i++) {
@@ -108,7 +104,6 @@ export function addRigidVelocity(H, posAt, velAt, stride, n, origin, c, dv, dw) 
   }
 }
 
-/* Momentum dP and angular momentum dL about her center, as a rigid field at her geometry now. */
 const _dv = [0, 0, 0], _dw = [0, 0, 0];
 export function addRigidMomentum(H, posAt, velAt, stride, n, mass, origin, dP, dL, s = newRigid()) {
   rigidState(H, posAt, velAt, stride, n, mass, origin, s);
@@ -123,14 +118,14 @@ export function addRigidMomentum(H, posAt, velAt, stride, n, mass, origin, dP, d
 const finite6 = (a) => Number.isFinite(a[0] + a[1] + a[2] + a[3] + a[4] + a[5]);
 
 export class RodCoupler {
-  /* carry rides each rod rigidly onto her shell's root before the solve, so motion the solve didn't make (springs, sand, her skin) never drives an arm as a motor.
-     carryTurn caps that turn per tick (rad), so a flipped root frame can't swing an arm through the scene; extra is the iterations a short step may add. */
+  /* carry rides each rod rigidly onto the shell's root before the solve, so motion the solve didn't make (springs, sand, skin) never drives an arm as a motor;
+     carryTurn caps that turn per tick (rad) against a flipped root frame; extra is the iterations a short step may add. */
   constructor({ carry = false, carryTurn = Infinity, extra = 3 } = {}) {
     this.carry = carry;
     this.carryTurn = carryTurn;
     this.extra = extra;
-    // now: her velocity and spin change to write before Jolt steps, so its step lands her where the rods ended;
-    // later: the momentum still owed, to add at the start of the next tick before her own forces.
+    // now: velocity and spin change to write before Jolt steps, landing the body where the rods ended
+    // later: momentum still owed, added next tick before the body's own forces
     this.out = {
       dv: [0, 0, 0], dw: [0, 0, 0], dP: [0, 0, 0], dL: [0, 0, 0],
       impulseP: [0, 0, 0], impulseL: [0, 0, 0],
@@ -152,11 +147,8 @@ export class RodCoupler {
     this._wt = new Float64Array(n);
   }
 
-  /* One tick. body: her rigidState as Jolt will start its step. list: { rod (a started CoupledRod), p and q (her shell's root
-     and root frame now, world), oneWay (her spring drives this root: it rides her and never pushes back), w (0–1, absent 1:
-     the share of a two-way rod she is solved against and pushed by; the rest rides her as one-way, its impulse and turn
-     about her center written to hP and hL) }. ambient: the water.
-     anchors: { n, x (3n, world), m (n, kg), K (1/s²), D (1/s) }, patches her springs hold toward the world (Mantle.springAnchors). */
+  /* One tick. body: rigidState as Jolt will start its step. list: { rod (a started CoupledRod), p and q (shell root and frame now, world), oneWay (a spring drives this root: it rides the body, never pushes back), w (0–1, absent 1: share of a two-way rod solved against and pushed by; the rest rides one-way, impulse and turn about the center into hP and hL) }. ambient: the water.
+     anchors: { n, x (3n, world), m (n, kg), K (1/s²), D (1/s) }, patches the springs hold toward the world (Mantle.springAnchors). */
   step(dt, body, list, ambient = null, anchors = null) {
     const out = this.out, na = list.length;
     for (const a of this._vecs) a[0] = a[1] = a[2] = 0;
@@ -164,15 +156,14 @@ export class RodCoupler {
     if (!na || !(dt > 0) || !(body.M > 0)) return out;
     this._size(na);
     const k = list[0].rod.knobs, rs = this._rs, re = this._re, gs = this._gs, ge = this._ge, wt = this._wt;
-    // 0 takes the one-way path and 1 the two-way one, bit for bit.
+    // w = 0 takes the one-way path and w = 1 the two-way one, bit for bit.
     for (let a = 0; a < na; a++) {
       const e = list[a], w = e.w;
       wt[a] = e.oneWay ? 0 : w === undefined || !(w < 1) ? 1 : w > 0 ? w : 0;
       if (wt[a] > 0 && wt[a] < 1) { (e.hP ??= [0, 0, 0]).fill(0); (e.hL ??= [0, 0, 0]).fill(0); }
     }
     const M = body.M, c0 = body.c, v0 = body.v, w0 = body.w, I0 = body.I;
-    // Each root's path for the tick, relative to her center in her frame as it starts: from where its rod's root is to where
-    // her shell holds it now, so her skin's own motion (and last tick's leftover) is a motor between her and the arm.
+    // Each root's path for the tick, relative to the center in its starting frame: from the rod's root to where the shell holds it now, so skin motion (and last tick's leftover) is a motor between body and arm
     let S = Math.max(1, Math.round(k.substeps) || 1);
     const cap = Math.max(S, Math.round(k.maxSubsteps > 0 ? k.maxSubsteps : ROD_KNOBS.maxSubsteps));
     const step0 = k.rootStep > 0 ? k.rootStep : ROD_KNOBS.rootStep, turn0 = k.rootTurn > 0 ? k.rootTurn : ROD_KNOBS.rootTurn, wl = Math.hypot(w0[0], w0[1], w0[2]);
@@ -185,10 +176,9 @@ export class RodCoupler {
       const cq = Math.min(1, Math.abs(gs[j] * ge[j] + gs[j + 1] * ge[j + 1] + gs[j + 2] * ge[j + 2] + gs[j + 3] * ge[j + 3]));
       let ang = 2 * Math.acos(cq), move = Math.hypot(re[o] - rs[o] + fx, re[o + 1] - rs[o + 1] + fy, re[o + 2] - rs[o + 2] + fz);
       out.gap = Math.max(out.gap, Math.hypot(re[o] - rs[o], re[o + 1] - rs[o + 1], re[o + 2] - rs[o + 2])); out.gapTurn = Math.max(out.gapTurn, ang);
-      // Carried, the root starts the tick on her shell and only her own motion moves it.
       if (this.carry) {
         const gc = this._gc;
-        // A turn past carryTurn goes that far toward her shell's frame; the rest waits for the ticks after.
+        // A turn past carryTurn goes that far toward the shell's frame; the rest waits
         const f = ang > this.carryTurn ? this.carryTurn / ang : 1;
         if (f < 1) {
           const th = 0.5 * ang, sn = Math.sin(th), a0 = Math.sin((1 - f) * th) / sn, a1 = Math.sin(f * th) / sn;
@@ -209,8 +199,7 @@ export class RodCoupler {
     const Ab = this._Ab, rb = this._rb, dy = this._dy, t6 = this._t6, sum = this._sum, o3 = this._o3, g = this._g, gr = this._gr, r3 = this._r;
     const Ip = this._Ip, Iip = this._Iip, Is = this._Is, Iis = this._Iis, T = this._T, Bs = this._Bs, x6 = this._x6, ra = this._ra;
     const nh = anchors && anchors.n > 0 && anchors.K >= 0 && anchors.D >= 0 ? anchors.n : 0;
-    // A held patch is a damped spring on her over the substep, (K·ds² + D·ds)·m of stiffness at its point: inside the solve it
-    // resists the arms' push now, where her own spring step would answer it a tick late and the two would pump each other.
+    // A held patch is a damped spring over the substep, (K·ds² + D·ds)·m stiffness at its point: inside the solve it resists the arms' push now; the spring step would answer a tick late and the two would pump each other
     const hold = (kd) => {
       for (let h = 0; h < nh; h++) {
         const kk = anchors.m[h] * kd;
@@ -236,7 +225,7 @@ export class RodCoupler {
     for (let a = 0; a < na; a++) list[a].rod.beginTick();
     for (let s = 0; s < S; s++) {
       const t = (s + 1) / S;
-      // A load on a two-way rod's root node (a grip on its first segment) is a load on her: the rod's own step skips that node.
+      // A load on a two-way rod's root node (a grip on its first segment) is a load on the body; the rod's step skips that node
       for (let a = 0; a < na; a++) {
         const rod = list[a].rod, e = rod.ext, dw = ds * wt[a];
         if (!(wt[a] > 0) || rod.failed || !(e[0] || e[1] || e[2])) continue;
@@ -249,7 +238,6 @@ export class RodCoupler {
           for (let i = 0; i < 3; i++) { hP[i] += f * dw * e[i]; hL[i] += f * (i === 0 ? lx : i === 1 ? ly : lz); }
         }
       }
-      // Her free flight through the substep: spin from her momentum and the inertia she has now, so she turns as a body does.
       turnInertia(dq, I0, Is, T); inv3(Is, Iis);
       const w = mv3(Iis, L[0], L[1], L[2], r3);
       for (let i = 0; i < 3; i++) cp[i] = cc[i] + ds * P[i] / M;
@@ -275,7 +263,7 @@ export class RodCoupler {
           if (!finite6(rod.rb) || !Number.isFinite(rod.K[0] + rod.K[7] + rod.K[14] + rod.K[21] + rod.K[28] + rod.K[35])) { rod.failed = true; continue; }
           const w = wt[a];
           if (!(w > 0)) continue;
-          // The same share of its inertia and its residual, so her step is still what the applied push moves her by.
+          // Same share of its inertia and residual, so the step is still what the applied push moves the body by
           for (let i = 0; i < 36; i++) Ab[i] += w * rod.K[i];
           for (let i = 0; i < 6; i++) rb[i] += w * rod.rb[i];
           reach = Math.min(reach, 0.5 * rod.ll[0]);
@@ -292,7 +280,7 @@ export class RodCoupler {
           if (al < 1) short = true;
           amin = Math.min(amin, al);
         }
-        // One scale for her and every two-way rod, inside her own limits too: no more than stepTurn of turn or half a root segment.
+        // One scale for the body and every two-way rod, inside the body's limits too: at most stepTurn of turn or half a root segment
         const mv = Math.hypot(dy[0], dy[1], dy[2]), tr = Math.hypot(dy[3], dy[4], dy[5]);
         let alpha = amin;
         if (mv > reach) alpha = Math.min(alpha, reach / mv);
@@ -311,8 +299,7 @@ export class RodCoupler {
             for (let i = 0; i < 3; i++) { hP[i] += f * rod.gl[i]; hL[i] += f * rod.gl[3 + i]; }
           }
         }
-        // Her step is what the applied multipliers push her by, and her momentum takes exactly that impulse; a held patch's
-        // spring takes its share of the step to the world.
+        // The step is what the applied multipliers push the body by, and its momentum takes exactly that impulse; a held patch's spring takes its share to the world
         for (let i = 0; i < 3; i++) { out.impulseP[i] += sum[i] / ds; out.impulseL[i] += sum[3 + i] / ds; }
         const hy = this._hy;
         if (nh) {
@@ -329,7 +316,7 @@ export class RodCoupler {
           qturn(dqp, r[0], r[1], r[2]);
           hy[3] = r[0]; hy[4] = r[1]; hy[5] = r[2];
         }
-        // A one-way rod answers the step she actually took (the two-way rods' scale of the one solved for), not the full one.
+        // A one-way rod answers the step actually taken (the two-way rods' scale of the one solved), not the full one
         for (let a = 0; a < na; a++) {
           const rod = list[a].rod;
           if (rod.failed || wt[a] > 0) continue;
@@ -347,8 +334,7 @@ export class RodCoupler {
       for (let i = 0; i < 4; i++) dq[i] = dqp[i];
     }
     for (let a = 0; a < na; a++) { const rod = list[a].rod; if (rod.failed) out.failed++; rod.endTick(S); }
-    // Jolt moves her by dt times the velocity it is given, and a stiff shell given a rigid spin ω turns by atan(dt·|ω|):
-    // so these land her on the pose the rods ended on, and the momentum that leaves short is owed next tick.
+    // Jolt moves the body by dt times the velocity given, and a stiff shell given spin ω turns by atan(dt·|ω|): these land it on the rods' final pose, and the momentum left short is owed next tick
     const th = qlog(dq, o3), tl = Math.hypot(th[0], th[1], th[2]), sw = tl > 1e-12 && tl < 1.2 ? Math.tan(tl) / (tl * dt) : 1 / dt;
     for (let i = 0; i < 3; i++) {
       const vh = (cc[i] - c0[i]) / dt, wh = th[i] * sw;

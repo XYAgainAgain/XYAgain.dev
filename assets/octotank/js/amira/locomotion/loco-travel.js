@@ -7,13 +7,10 @@ import { passageFit } from './loco-squeeze-core.js';
 import { passageOut } from './loco-passage-core.js';
 import { massCentroid } from './loco-swim.js';
 
-/* How she gets where Wander sends her, and how much she wants to go: her energy drifts through calm and restless spells,
-   each trip is priced by mode (crawl, climb, the squeeze, a hop, a swing once she has one), and she takes the cheapest.
-   Restless she hops around the tank as her breath allows; calm she crawls and fiddles. A stand-in for the brain. */
+/* Her energy drifts through calm and restless spells; each trip is priced by mode and she takes the cheapest. A stand-in for the brain. */
 
 const UPRIGHT = 0.9;
 
-/* Which of passage P's mouths point p is nearer, 0 or 1. */
 function mouthNear(P, p) {
   const [a, b] = P.mouths;
   return Math.hypot(p[0] - a.p[0], p[1] - a.p[1], p[2] - a.p[2]) <= Math.hypot(p[0] - b.p[0], p[1] - b.p[1], p[2] - b.p[2]) ? 0 : 1;
@@ -28,34 +25,41 @@ export class Travel {
     // A separate stream for the far-side coin, so the spells never shift with how many picks she makes.
     this.rng = createRng(deriveSeed(seed, 6629));
     this.time = null;
-    this.last = null;         // the last trip's price and choice
-    this.pending = null;      // a hop chosen this tick, launched once the controller has run: { d, aim, meters, spot, crawl }
-    this.plan = null;         // a crossing she means to make: { target, what, side, tries, d }
+    this.last = null;
+    this.pending = null;      // { d, aim, meters, spot, crawl }, launched after the controller
+    this.plan = null;         // { target, what, side, tries, d }
     this.side = 0;
-    this.sideT = 0;           // s she has spent on this side of the divider
+    this.sideT = 0;           // s on this side of the divider
     this.counts = { trips: 0, crawl: 0, climb: 0, squeeze: 0, hop: 0, refused: 0, far: 0, jetsCalm: 0, jetsRestless: 0, spells: 0, crossed: 0, crossGaveUp: 0 };
     this.refusals = {};
-    // After the controller, as the jet's adrift launch is: a jet started mid-tick leaves the rest of that tick's gait
-    // planting arms the jet has claimed. Added before the jet installs, so it runs first and the thrust starts this tick.
+    // After the controller: a jet started mid-tick would leave the gait planting claimed arms.
+    // Added before the jet installs, so it runs first and the thrust starts this tick.
     this._listen = () => this._launch();
     this._listen.reset = () => this.reset();
     this.loco.listeners.add(this._listen);
-    const loc = section('loco');
+    const loc = section('travel');
     const k = this.knobs;
-    loc.add({ name: 'Travel chooser', label: () => this.label(), run: () => { k.on = !k.on; if (!k.on) this.drop(); } });
-    loc.add({ type: 'range', name: 'How restless she runs', values: [0, 0.25, 0.5, 0.75, 1], get: () => k.jumpy, set: (v) => { k.jumpy = v; }, label: () => `How restless she runs ${k.jumpy}` });
-    loc.add({ type: 'range', name: 'Spell length', values: [0.25, 0.5, 1, 2, 4], get: () => k.spellScale, set: (v) => { k.spellScale = v; }, label: () => `Spell length ×${k.spellScale}` });
-    loc.add({ type: 'range', name: 'Energy', values: [-1, 0, 0.25, 0.5, 0.75, 1], get: () => k.energyPin, set: (v) => { k.energyPin = v; }, label: () => (k.energyPin < 0 ? 'Energy: drifting' : `Energy pinned at ${k.energyPin}`) });
-    loc.add({ type: 'range', name: 'Leaps above energy', values: [0.4, 0.55, 0.7, 0.85, 1.01], get: () => k.leapMin, set: (v) => { k.leapMin = v; }, label: () => (k.leapMin > 1 ? 'Travel leaps: never' : `Travel leaps above energy ${k.leapMin}`) });
-    loc.add({ type: 'range', name: 'Breath worth when restless', values: [2, 8, 20, 60], get: () => k.breathRestless, set: (v) => { k.breathRestless = v; }, label: () => `A full breath debt worth ${k.breathRestless} s, restless` });
-    loc.add({ type: 'range', name: 'Far side share', values: [0, 0.1, 0.3, 0.5, 1], get: () => k.farShare, set: (v) => { k.farShare = v; }, label: () => `Far side share ${k.farShare} × energy (the slot, or a passage)` });
+    loc.add({
+      name: 'Travel chooser',
+      switch: 'travel',
+      on: () => !!k.on,
+      label: () => `Travel chooser: ${k.on ? 'on' : 'off'}`,
+      hint: 'Chooses how to travel and sets her calm or restless spells.',
+      status: () => this.label().replace(/^(?:Travel chooser|Travel): /, ''),
+      run: () => { k.on = !k.on; if (!k.on) this.drop(); },
+    });
+    const wanderHint = 'These dials mainly affect her wander picks, which pause while her brain leads. Leaps above energy applies on every page.';
+    loc.add({ type: 'range', name: 'How restless she runs', hint: wanderHint, values: [0, 0.25, 0.5, 0.75, 1], get: () => k.jumpy, set: (v) => { k.jumpy = v; }, label: () => `How restless she runs ${k.jumpy}` });
+    loc.add({ type: 'range', name: 'Spell length', hint: wanderHint, values: [0.25, 0.5, 1, 2, 4], get: () => k.spellScale, set: (v) => { k.spellScale = v; }, label: () => `Spell length ×${k.spellScale}` });
+    loc.add({ type: 'range', name: 'Energy', hint: wanderHint, values: [-1, 0, 0.25, 0.5, 0.75, 1], get: () => k.energyPin, set: (v) => { k.energyPin = v; }, label: () => (k.energyPin < 0 ? 'Energy: drifting' : `Energy pinned at ${k.energyPin}`) });
+    loc.add({ type: 'range', name: 'Leaps above energy', hint: wanderHint, values: [0.4, 0.55, 0.7, 0.85, 1.01], get: () => k.leapMin, set: (v) => { k.leapMin = v; }, label: () => (k.leapMin > 1 ? 'Travel leaps: never' : `Travel leaps above energy ${k.leapMin}`) });
+    loc.add({ type: 'range', name: 'Breath worth when restless', hint: wanderHint, values: [2, 8, 20, 60], get: () => k.breathRestless, set: (v) => { k.breathRestless = v; }, label: () => `A full breath debt worth ${k.breathRestless} s, restless` });
+    loc.add({ type: 'range', name: 'Far side share', hint: wanderHint, values: [0, 0.1, 0.3, 0.5, 1], get: () => k.farShare, set: (v) => { k.farShare = v; }, label: () => `Far side share ${k.farShare} × energy (the slot, or a passage)` });
   }
 
-  /* Choosing for her: on, and Wander running. */
   get active() { return !!this.knobs.on && !!this.loco.knobs.wander; }
 
-  /* Calm enough that she never leaps to get somewhere: a calm spell, or her energy under leapMin as one fades in. A pinned
-     energy decides alone. */
+  /* A calm spell, or her energy under leapMin as one fades in; a pinned energy decides alone. */
   get calm() {
     const E = this.energy, k = this.knobs;
     return this.active && (k.energyPin >= 0 ? E.value < k.leapMin : !E.restless || E.e < k.leapMin);
@@ -63,7 +67,7 @@ export class Travel {
 
   pace() { return paceOf(this.energy.value, this.knobs); }
 
-  /* Restless with guided hops: she roams, so a destination nearer than a hop isn't worth the trip. */
+  /* Restless with guided hops: a destination nearer than a hop isn't worth the trip. */
   roams() { const h = this.loco.hopMode; return this.active && !this.calm && !!h?.on && !!h.knobs.roam; }
 
   tick() {
@@ -98,14 +102,12 @@ export class Travel {
     return null;
   }
 
-  /* Passages on and P fitting her under the squeeze's current knobs. */
   usable(P) {
     const sq = this.loco.modes.get('squeeze');
     return !!sq && !!this.loco.knobs.tunnels && passageFit(P, sq.section, sq.k).fits;
   }
 
-  /* A floor spot on side `side` of passage P, out of the mouth there along its line, where her body clears the rock and
-     the glass; null with none. */
+  /* On side `side` of passage P, out of the mouth along its line, where her body clears rock and glass; null with none. */
   farSpot(P, side) {
     const phys = this.loco.arms.phys, reach = this._reach ??= bodyReach(this.loco.mantle);
     const hw = TANK.w / 2 - reach, hd = TANK.d / 2 - reach;
@@ -117,15 +119,13 @@ export class Travel {
     return null;
   }
 
-  /* The far side this pick, likelier as she grows restless or bored of this side, and only from the floor: the slot and
-     the passages are reached from below. */
+  /* Likelier as she grows restless or bored of this side, and only from the floor: the slot and passages are reached from below. */
   farPick() {
     const L = this.loco, k = this.knobs;
     return farCoin(this.rng, k.farShare, this.energy.value, this.sideT / Math.max(1, k.sideBore)) && L.c[1] < k.crossFromY && !L.modes.get('pull')?.steep && !L.flipped;
   }
 
-  /* A crossing's desire ended: true if she should try again soon. Through, out of tries, or with its passage unusable, the
-     plan ends. */
+  /* True if she should try again soon; through, out of tries, or an unusable passage ends the plan. */
   ended(d) {
     const p = this.plan;
     if (!p || p.d !== d) return false;
@@ -136,8 +136,7 @@ export class Travel {
 
   drop() { this.plan = null; }
 
-  /* A scenario's clean slate: the crossing, a readied hop, and her side clock go, so a scenario's time is neither a trip nor
-     boredom. Her spell and the counts carry on: a mood and a session readout, not intents. */
+  /* A scenario's clean slate: the crossing, a readied hop, and the side clock go, so scenario time is neither a trip nor boredom. Her spell and counts carry on. */
   reset() {
     this.pending = null; this.plan = null;
     this.side = 0; this.sideT = 0; this._sideAt = null;
@@ -146,7 +145,6 @@ export class Travel {
 
   reachable(p) { return reachable(p, TANK, this.knobs); }
 
-  /* Why a hop can't start now, or true. */
   canHop() {
     const L = this.loco, jet = L.jetMode, A = L.arms;
     if (!jet) return 'no jet';
@@ -162,7 +160,6 @@ export class Travel {
     return true;
   }
 
-  /* A trip Wander just set out on: priced by mode, the urgency set, and a hop or a swim readied if it wins. Returns the choice. */
   go(d, cross) {
     const L = this.loco, k = this.knobs, c = L.c, p = d.point, jet = L.jetMode, e = this.energy.value, sw = L.swimMode?.on && !cross ? L.swimMode : null;
     const flat = Math.hypot(p[0] - c[0], p[2] - c[2]), rise = Math.max(0, p[1] - 0.05);
@@ -200,12 +197,11 @@ export class Travel {
     const sm = price.modes.swim, one = price.modes.one;
     if (sm) this.last.swim = Number.isFinite(sm.cost) ? +sm.cost.toFixed(1) : sm.why;
     if (one) this.last.one = one.ok ? `${one.via} ${one.cost.toFixed(1)}` : one.why;
-    // A perch neither the swim nor the crawl can reach is no trip. Judged on the chosen row: a routed swim's share can fit where the full swim row can't.
+    // A perch neither the swim nor the crawl can reach is no trip; judged on the chosen row, since a routed swim's share can fit where the full swim row can't.
     if (!chosen.ok) L.stop('no way there');
     return this.last;
   }
 
-  /* The readied hop, if its trip still stands; refused, the trip is crawled instead. */
   _launch() {
     const h = this.pending;
     if (!h) return;
@@ -223,7 +219,6 @@ export class Travel {
   _refused(h, r) {
     this.counts.refused++; this.refusals[r] = (this.refusals[r] ?? 0) + 1;
     if (h.swim) this.counts.swim--; else this.counts.hop--;
-    // A perch the crawl can't reach is no trip without the swim.
     if (!h.crawl.ok) { this.loco.stop('no swim'); return; }
     this.counts[h.crawl.label]++;
     h.d.urgency = h.crawl.urgency;
@@ -239,7 +234,6 @@ export class Travel {
     return `Travel: ${this.spell()} ${E.value.toFixed(2)}${k.energyPin < 0 ? `, spell turns in ${Math.max(0, E.left).toFixed(0)} s` : ''}${this.last ? `, last ${this.last.label}` : ''}`;
   }
 
-  /* For Wander's line on the panel. */
   describe() { return this.active ? `${this.spell()} ${this.energy.value.toFixed(2)}` : ''; }
 
   stats() { return { energy: +this.energy.value.toFixed(3), spell: this.spell(), counts: { ...this.counts }, refusals: { ...this.refusals }, last: this.last }; }

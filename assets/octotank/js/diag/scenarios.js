@@ -1,21 +1,18 @@
 import { crawlAngle, wrap } from '../amira/locomotion/locomotion-core.js';
 import { TANK } from '../config.js';
 
-/* The scenario registry: each scenario has a label, an optional key, and run(ctx, opts) resolving to a result with
-   `passed`. The panel builds its buttons from this list and the headless harness runs the same entries through
-   tank.scenario(name), so the two never drift. Later slices register theirs from their own modules. */
+/* Shared by panel and harness. `run(ctx, opts)` resolves with a `passed` result. */
 
 const registry = new Map(), watchers = new Set();
 let running = null;
 
-/* `bench` marks a scenario for the bench (?bench=arm), which runs without her body or locomotion; `world` one that needs
-   that world (main.js's ?world=). */
+/* `bench` and `world` constrain scenario availability. */
 export function register(name, { label = name, key = null, run = null, bench = false, world = null } = {}) {
   registry.set(name, { name, label, key, run, bench, world });
   for (const fn of watchers) fn();
 }
 
-/* Calls fn after every registration, so a panel built first still picks up late scenarios; returns the unsubscribe. */
+/* Returns the unsubscribe callback. */
 export function onRegister(fn) { watchers.add(fn); return () => watchers.delete(fn); }
 
 export function list() { return [...registry.values()]; }
@@ -41,8 +38,7 @@ export async function runScenario(name, ctx, opts = {}) {
   finally { ctx.loco.reset('scenario over'); k.wander = wander; running = null; }
 }
 
-/* Resolves true once pred() holds on a fixed tick, false after `seconds` of sim time; `loco` is anything whose
-   `listeners` are called every tick (locomotion, or the bench). */
+/* Uses sim seconds and fixed-tick listeners; false means timeout. */
 export function until(loco, pred, seconds = Infinity) {
   return new Promise((resolve) => {
     let t = 0;
@@ -64,8 +60,6 @@ const stats = (a) => {
   return { n: a.length, mean: r3(mean), cv: r3(mean > 0 ? sd / mean : 0) };
 };
 
-/* Every tick: whether the posture ever went rigid, any arm springing without a hold, and the longest stall. At 10 Hz:
-   the crown's path and the crawl direction against her body axis. */
 function crawlWatch(ctx) {
   const { loco, mantle, pose } = ctx, w = { rigid: 0, unanchored: 0, stallMax: 0, path: 0, angles: [], ticks: 0 };
   const last = [...loco.c], f = { f: [1, 0, 0], u: [0, 1, 0], s: [0, 0, 1] };
@@ -111,7 +105,6 @@ async function leg(ctx, to, urgency, limit) {
   };
 }
 
-/* Across her side of the wall and back: a hurried run to the panel side, the scored calm crossing, a hurried return. */
 async function crawl(ctx, { variant = null } = {}) {
   if (!ctx.loco.canPlant) return { passed: false, failed: 'no plant support in the arms yet' };
   if (variant === 'boulder') {
@@ -128,8 +121,7 @@ async function crawl(ctx, { variant = null } = {}) {
   return { setup, calm, hurried, pushShareMean: r3(pushT), passed };
 }
 
-/* One arm hauled hard against the other seven held where they are, then all let go: the crown ring's span, as a share of
-   its rest span, under the pull and on the way back. Uses the mantle's drive alone, so it needs no arm support. */
+/* Uses mantle drive directly and needs no arm support. */
 async function pull(ctx, { arm = 2, newtons = 8, reach = 0.5, hold = 3, recover = 3, settle = 1 } = {}) {
   const { loco, mantle: m } = ctx, k = loco.knobs, n = m.roots.length;
   await simWait(loco, settle);
@@ -169,8 +161,7 @@ async function pull(ctx, { arm = 2, newtons = 8, reach = 0.5, hold = 3, recover 
   return out;
 }
 
-/* Her yaw from the whole crown ring: the circular mean of each root's bearing from the ring's center against its
-   rest bearing, so a crown deformed by its holds can't fake a turn the way a two-root front can. */
+/* Use the whole crown so deformation at two roots cannot masquerade as yaw. */
 function ringYaw(m) {
   const c = m.ring().c, P = m.positions, R = m.shell.positions, o = m.origin;
   let sx = 0, sz = 0;
@@ -181,7 +172,6 @@ function ringYaw(m) {
   return Math.atan2(sz, sx);
 }
 
-/* A commanded turn on the spot, on stations: how long her whole crown takes to come within 0.1 rad of it. */
 async function turn(ctx, { angle = 1, limit = 6, wait = 8 } = {}) {
   const { loco, pose } = ctx;
   if (!loco.canPlant) return { passed: false, failed: 'no plant support in the arms yet' };
@@ -190,17 +180,14 @@ async function turn(ctx, { angle = 1, limit = 6, wait = 8 } = {}) {
   const y0 = ringYaw(ctx.mantle);
   pose.command = wrap(pose.yaw + angle);
   let t = 0;
-  // Turning toward +yaw (from +x to +z) turns the ring the same way.
   const ok = await until(loco, () => { t += 1 / 60; return Math.abs(wrap(ringYaw(ctx.mantle) - y0 - angle)) < 0.1; }, limit);
   pose.command = null;
   const releases = Object.values(loco.state.releases).reduce((a, b) => a + b, 0) - rel0;
-  // 1.5× the time the turn-rate cap allows.
   const budget = 1.5 * Math.abs(angle) / pose.knobs.turnRate;
   return { angle, stations: held, arrived: ok, t: r3(t), budget: r3(budget), releases, passed: held >= 3 && ok && t <= budget && releases === 0 };
 }
 
-/* Her arms at their worst while a check runs, every `every` ticks as health() measures them: NaN, the furniture (how deep,
-   and any center inside it), her body, arm on arm, and her skin's strain; done() adds the crossings and stops watching. */
+/* Call the returned function to stop sampling and collect the result. */
 export function armWatch(ctx, every = 3) {
   const { arms, mantle, loco } = ctx, c0 = arms.contact.crossings;
   const w = { nan: 0, pen: 0, center: 0, body: 0, armOnArm: 0, strain: 0, crossings: 0 };
@@ -223,7 +210,6 @@ export function armWatch(ctx, every = 3) {
 
 const bodyOk = (w) => w.nan === 0 && w.strain < 1.6;
 
-/* All her arms curled in under her at once and held, then let go into her resting curl: the densest her arms pile. */
 async function pile(ctx, { curl = 2, hold = 5, rest = 6 } = {}) {
   const { loco, arms } = ctx, n = arms.arms.length, was = arms.resting, done = armWatch(ctx);
   let w;
@@ -243,7 +229,7 @@ async function pile(ctx, { curl = 2, hold = 5, rest = 6 } = {}) {
   return { curl, ...w, passed: bodyOk(w) };
 }
 
-/* Point p moved out along the distance field's gradient until it is r clear, in a few steps; whether it ends clear. */
+/* Mutates `p` in place. */
 function clearOf(sdf, p, r) {
   const n = [0, 0, 0];
   sdf.unfocus?.();
@@ -255,8 +241,7 @@ function clearOf(sdf, p, r) {
   return !(sdf.distance(p[0], p[1], p[2], n) < r);
 }
 
-/* A throw at one arm on rockwork: a launch point r clear of the furniture and a clear straight run from it to the point
-   along the arm, trying a few points along it; null when none places. */
+/* Returns null if no tested launch has a clear approach. */
 function placeThrow(sdf, body, along, fromOf, r) {
   const n = [0, 0, 0];
   for (const f of [along, along - 0.15, along + 0.15, along - 0.3]) {
@@ -270,11 +255,8 @@ function placeThrow(sdf, body, along, fromOf, r) {
   return null;
 }
 
-// A toy's enclosing radius: a box's half-diagonal, a capsule's half-length plus its radius.
 const enclosing = (t) => (t.kind === 'box' ? Math.hypot(t.size[0], t.size[1], t.size[2]) : t.kind === 'capsule' ? t.size[0] + t.size[1] : t.size[0]);
 
-/* The heaviest toy thrown at one arm after another, from in front and above a point along each as it lies: an arm should be
-   shoved aside, never passed through. met counts ticks the solve found an arm inside the toy before pushing it out. */
 async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5 } = {}) {
   const { loco, arms, phys, toys } = ctx;
   let toy = null;
@@ -283,7 +265,7 @@ async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5
   const ti = arms.loose.indexOf(toy), w = arms.allSdf, nrm = [0, 0, 0], big = Math.max(...toy.size), n = arms.arms.length;
   const o = { toy: toy.kind, kg: r3(1 / phys.inverseMass(toy)), speed, throws: [], met: 0, deepest: 0, inToy: 0, closest: Infinity, nan: 0, jumps: 0, jumpMax: 0 };
   const done = armWatch(ctx), dir = [0, -0.55, -0.83], dl = Math.hypot(...dir), back = 0.06 + big;
-  // A toy moving over 4 cm in one tick that isn't the check's own reposition is a grip dragging it.
+  // Ignore deliberate teleports when counting jumps over 4 cm/tick.
   let last = null, moved = false;
   const jumpWatch = () => {
     const c = toy.body.GetPosition(), x = [c.GetX(), c.GetY(), c.GetZ()];
@@ -300,22 +282,20 @@ async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5
     await simWait(loco, 1);
     for (let k = 0; k < throws; k++) {
       const a = (1 + 3 * k) % n, body = arms.bodies[a], at = Math.round(along * (body.n - 1));
-      // From inside the tank, whatever wall the arm lies along.
       const room = big + 0.02, inside = (v, half) => Math.max(-half + room, Math.min(half - room, v));
       const fromOf = (q) => [inside(q[0] - dir[0] / dl * back, TANK.w / 2), Math.max(big + 0.01, q[1] - dir[1] / dl * back), inside(q[2] - dir[2] / dl * back, TANK.d / 2)];
       let from = fromOf(body.X.slice(at * 3, at * 3 + 3)), aim = dir, al = dl;
-      // On rockwork the arm often lies against rock: a toy launched inside it pops out or wedges for a grip to yank, and one
-      // pushed out sideways would miss the arm, so the throw re-aims at it or reports it couldn't be placed.
+      // Re-aim after clearing the rock to keep the throw on target.
       if (arms.knobs.smallFix && ctx.world === 'rockwork') {
         const placed = placeThrow(arms.sdf, body, along, fromOf, enclosing(toy) + 0.01);
         if (!placed) { o.unplaced = (o.unplaced ?? 0) + 1; o.throws.push({ arm: a, unplaced: true }); continue; }
         ({ from, aim } = placed); al = 1;
       }
-      // A grip still on the toy would drag it back toward the arm after the teleport.
+      // Release any grip before teleporting so it cannot yank the toy back.
       for (let g = 0; g < n; g++) if (arms.episodes[g]?.h && arms.episodes[g].toy === toy) arms._end(g, false, 'rethrow');
       phys.teleport(toy, from[0], from[1], from[2], 0, 0, 0, 1);
       moved = true;
-      phys.stopKinematic(toy); // a teleport keeps the last throw's rebound, so zero it (works on a dynamic body too)
+      phys.stopKinematic(toy); // Teleport preserves velocity; clear the previous throw's rebound.
       phys.wake(toy);
       const J = speed / Math.max(1e-9, phys.inverseMass(toy)) / al;
       phys.impulseAt(toy, aim[0] * J, aim[1] * J, aim[2] * J, from[0], from[1], from[2]);
@@ -344,7 +324,6 @@ async function throwToy(ctx, { speed = 1.5, throws = 4, seconds = 2, along = 0.5
   return { ...o, watch: wa, passed: o.nan === 0 && bodyOk(wa) && o.met > 0 && o.jumps === 0 };
 }
 
-/* Resting where she is until she has dug in and lies snug in her den (or the time runs out), then a few seconds more. */
 async function denRest(ctx, { limit = 40, after = 5 } = {}) {
   const { loco, arms, den } = ctx;
   if (!den) return { passed: null, failed: 'no den (?den=0, or no sand)' };

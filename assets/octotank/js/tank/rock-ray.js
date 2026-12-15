@@ -1,17 +1,14 @@
-/* Rays against the rockwork's distance field: a few dozen field reads against the mesh's every triangle. THREE-free; the
-   adapter builds its vectors from the raycaster's Vector3 class. */
-
-const RELAX = 0.8;       // the trilinear field can read long between samples
+const RELAX = 0.8;       // safety factor for trilinear overshoot
 const MIN_STEP = 5e-4;   // m
 const MAX_STEPS = 4096;
 const REFINE = 12;
 
-/* First entry into rock along o + t·d (d unit) with t in [tMin, tMax], as a front-facing triangle would report it.
-   Writes { t, point, normal } into `out` and returns t, or -1. A ray starting inside rock finds the next entry. */
+// First rock entry along o + t·d (unit d) in [tMin, tMax]; returns t or -1.
+// A ray starting inside rock finds the next entry.
 export function traceRock(field, ox, oy, oz, dx, dy, dz, tMin = 0, tMax = Infinity, out = hitRecord()) {
   const n = out.normal;
   let t0 = Math.max(0, tMin), t1 = tMax;
-  // The bake's bounds hold every rock sample; a centimeter wider covers the surface past the last one.
+  // 1 cm pad covers surface past outer grid samples.
   for (let a = 0; a < 3; a++) {
     const o = a === 0 ? ox : a === 1 ? oy : oz, d = a === 0 ? dx : a === 1 ? dy : dz, lo = field.lo[a] - 0.01, hi = field.hi[a] + 0.01;
     if (Math.abs(d) < 1e-12) { if (o < lo || o > hi) return -1; continue; }
@@ -22,7 +19,7 @@ export function traceRock(field, ox, oy, oz, dx, dy, dz, tMin = 0, tMax = Infini
   let t = t0, prevT = t0, prevD = field.distance(ox + dx * t, oy + dy * t, oz + dz * t, n);
   if (!(prevD === prevD)) return -1;
   for (let i = 0; i < MAX_STEPS && t <= t1; i++) {
-    // Inside rock the same bound carries the ray out; only a crossing inward is a hit.
+    // Exits rock naturally; only an inward crossing (prevD > 0 && d <= 0) hits.
     t += Math.max(Math.abs(prevD) * RELAX, MIN_STEP);
     if (t > t1) t = t1;
     const d = field.distance(ox + dx * t, oy + dy * t, oz + dz * t, n);
@@ -33,7 +30,7 @@ export function traceRock(field, ox, oy, oz, dx, dy, dz, tMin = 0, tMax = Infini
   return -1;
 }
 
-// Regula falsi with the Illinois fix, to a micrometer bracket.
+// Illinois regula falsi to 1 µm.
 function refine(field, ox, oy, oz, dx, dy, dz, ta, da, tb, db, out) {
   const n = out.normal;
   let side = 0, t = tb;
@@ -53,8 +50,7 @@ function refine(field, ox, oy, oz, dx, dy, dz, ta, da, tb, db, out) {
 
 export const hitRecord = () => ({ t: -1, point: [0, 0, 0], normal: [0, 0, 0] });
 
-/* A stand-in for the rock mesh's raycast: `mesh.raycast = rockRaycast(field, positions)`. Pushes the nearest hit in
-   Three's intersection shape; with the mesh's `positions`, `face` names its nearest vertex for vertex tracking. */
+// mesh.raycast replacement; optional `positions` populates `face` for vertex tracking.
 export function rockRaycast(field, positions = null) {
   const hit = hitRecord(), inv = new Float64Array(12);
   let near = null;
@@ -66,12 +62,11 @@ export function rockRaycast(field, positions = null) {
     const s = Math.hypot(dx, dy, dz), w = Math.hypot(D.x, D.y, D.z);
     if (!(s > 0 && w > 0)) return;
     dx /= s; dy /= s; dz /= s;
-    // Local length per world length, so near and far keep their world meaning.
+    // Local units per world unit convert the raycaster's near and far to field distances.
     const k = s / w;
     if (traceRock(field, ox, oy, oz, dx, dy, dz, raycaster.near * k, raycaster.far * k, hit) < 0) return;
     const V = O.constructor, p = hit.point, m = hit.normal;
     const point = new V(e[0] * p[0] + e[4] * p[1] + e[8] * p[2] + e[12], e[1] * p[0] + e[5] * p[1] + e[9] * p[2] + e[13], e[2] * p[0] + e[6] * p[1] + e[10] * p[2] + e[14]);
-    // Normals go back through the inverse transpose.
     const normal = new V(inv[0] * m[0] + inv[1] * m[1] + inv[2] * m[2], inv[3] * m[0] + inv[4] * m[1] + inv[5] * m[2], inv[6] * m[0] + inv[7] * m[1] + inv[8] * m[2]).normalize();
     let face = null;
     if (positions) {
@@ -83,7 +78,7 @@ export function rockRaycast(field, positions = null) {
   };
 }
 
-// Column-major 4×4 → the 3×4 affine inverse, columns of three.
+// Column-major 4×4 → 3×4 affine inverse.
 function invertAffine(e, o) {
   const a = e[0], b = e[4], c = e[8], d = e[1], f = e[5], g = e[9], h = e[2], i = e[6], j = e[10];
   const A = f * j - g * i, B = g * h - d * j, C = d * i - f * h, det = a * A + b * B + c * C;
@@ -97,7 +92,7 @@ function invertAffine(e, o) {
   return true;
 }
 
-// Nearest mesh vertex within a 2 cm hash cell's neighbors; -1 past them.
+// Searches neighboring 2 cm hash cells; returns −1 when they contain no vertex.
 function vertexGrid(P, cell = 0.02) {
   const map = new Map(), key = (i, j, k) => (i * 73856093) ^ (j * 19349663) ^ (k * 83492791);
   for (let v = 0; v < P.length / 3; v++) {

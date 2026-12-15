@@ -7,9 +7,9 @@ export class Circulation {
     Object.assign(this, { waves, knobs });
     const random = createRng((seed ^ 0x43555252) >>> 0).next;
     this.phase = Array.from({ length: 3 }, () => random() * Math.PI * 2);
-    this.labels = new Int32Array(waves.h.length);
-    this.nearest = new Int32Array(waves.h.length);
-    this.queue = new Int32Array(waves.h.length);
+    this.labels = new Int32Array(waves.solid.length);
+    this.nearest = new Int32Array(waves.solid.length);
+    this.queue = new Int32Array(waves.solid.length);
     this.regions = [];
     this.generation = -1;
   }
@@ -93,7 +93,6 @@ export class Circulation {
     const b = Math.cos(z * scale + x * scale - t * 0.73 + this.phase[1]);
     const c = Math.cos(y * scale * 0.8 + z * scale + t * 0.61 + this.phase[2]);
     const speed = k.ambientSpeed * (label === this.sourceRegion ? 1 : k.isolatedFlow);
-    // The surface partition guides this visual current until a volumetric flow system exists.
     out[0] = speed * sx * (Math.cos(v * Math.PI) * 0.75 + (a * 0.8 - b) * 0.25);
     out[1] = speed * sy * (-Math.cos(u * Math.PI) * Math.min(1.5, level / width) * 0.75 + (c - a) * 0.2);
     out[2] = speed * sz * ((b - c * 0.8) * 0.35 + Math.sin(u * Math.PI * 2 + t * 0.3) * 0.2);

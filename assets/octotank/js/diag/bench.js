@@ -7,30 +7,26 @@ import { section } from './panel.js';
 import { register, until } from './scenarios.js';
 import { RodDiag } from './rod-diag.js';
 
-/* The bench (?bench=arm): Amira set aside and one arm on a mount in the real tank, so the rod arm can be looked at and
-   measured on its own (Rod Arm Build Plan, Stage 2). The mount stands in for her body with the surface Arms reads. */
 
 export const BENCH_KNOBS = {
-  index: 3,                // the arm on the mount: a back arm, at full length
+  index: 3,
   pos: [-0.85, 0.42, -0.12],
-  pitch: -0.26,            // rad the arm leaves above (+) or below (−) level
-  yaw: 0,                  // rad about up; 0 sends the arm toward +x
-  radius: 0.045,           // the puck's
+  pitch: -0.26,            // rad above horizontal
+  yaw: 0,                  // rad; 0 points along +x
+  radius: 0.045,
   half: 0.018,
-  limp: 0.15,              // the rod's bending while limp, of its own
+  limp: 0.15,
 };
 
 export const SCRIPTS = { hold: 'Hold', eight: 'Figure-8', jerk: 'Jerk', carry: 'Carry' };
 const MARGIN = 0.06;
 const NO_ROD = Object.freeze({ tipLag: 0, shapeRms: 0, shapeMax: 0, rootN: 0, rootNm: 0, kinetic: 0, speedMax: 0 });
 
-/* Her body's mass by the rule, drawn volume at tissue density, from the shell she would have; her arms together match it. */
 export function benchBodyMass(density) {
   const shell = buildShell(SHELL_LEVELS[500], { ...SHAPE_KNOBS });
   return Math.abs(signedVolume6(shell.positions, shell.faces)) / 6 * density;
 }
 
-/* A rounded puck that holds one arm, moved by a script or the pointer; it offers the surface Arms reads off her mantle. */
 export class Mount {
   constructor(k = BENCH_KNOBS) {
     this.k = k;
@@ -47,7 +43,7 @@ export class Mount {
     this.roots = [0];
     this.fieldFit = null;
     this.knobs = { vertexRadius: 0.004 };
-    this.armForce = new Float32Array([0.5]);   // what the sand feels the arm press with, N
+    this.armForce = new Float32Array([0.5]);   // N
     this.armMode = new Uint8Array(1);
     this.drive = 'mount';
     this.exhale = 0;
@@ -57,23 +53,19 @@ export class Mount {
     this.center = [0, 0, 0];
     this.angle = 0;
     this.R = new Float64Array(9);
-    // On the rim, a little under, on the side the arm leaves from.
     this.rootLocal = [k.radius * 0.92, -k.half * 0.35, 0];
     this._ring = { c: [0, 0, 0], down: [0, -1, 0] };
     this.pose(0);
   }
 
-  /* Where the script puts the puck at time t, relative to its base: dx, dy, dz, and a pitch offset. */
   _offset(t, o) {
     o[0] = o[1] = o[2] = o[3] = 0;
     if (this.script === 'eight') {
       o[0] = 0.05 * Math.sin(2 * Math.PI * t); o[1] = 0.03 * Math.sin(4 * Math.PI * t); o[3] = 0.3 * Math.sin(2 * Math.PI * t);
     } else if (this.script === 'jerk') {
-      // 12 cm in a tenth of a second, held, then back.
       const c = t % 5, u = (v) => Math.min(1, Math.max(0, v / 0.1)), s = (w) => w * w * (3 - 2 * w);
       o[0] = 0.12 * (c < 2.5 ? s(u(c)) : 1 - s(u(c - 2.5)));
     } else if (this.script === 'carry') {
-      // A slow loop over the floor, 45 cm along and 40 cm deep, once in 24 s.
       const a = 2 * Math.PI * t / 24;
       o[0] = 0.225 * (1 - Math.cos(a)); o[2] = 0.2 * Math.sin(a);
     }
@@ -82,12 +74,11 @@ export class Mount {
 
   setScript(name) { if (name in SCRIPTS) { this.script = name; this.t = 0; } }
 
-  /* Carries the base to (x, y, z) at `speed` m/s: a teleport would lay the arm afresh, perhaps straight through a wall. */
+  /* Glide speed is in m/s. Teleporting can reseed the arm through a wall. */
   glide(x, y, z, speed = 0.3) { this._glide = { to: [x, y, z], speed }; }
 
   get gliding() { return !!this._glide; }
 
-  /* Moves the base, kept inside the tank. */
   moveTo(x, y, z) {
     const b = this.base, k = this.k;
     b[0] = Math.max(-TANK.w / 2 + MARGIN, Math.min(TANK.w / 2 - MARGIN, x));
@@ -111,7 +102,7 @@ export class Mount {
     c[1] = Math.max(k.half + 0.03, Math.min(TANK.h - MARGIN, this.base[1] + o[1]));
     c[2] = Math.max(-TANK.d / 2 + MARGIN, Math.min(TANK.d / 2 - MARGIN, this.base[2] + o[2]));
     this.angle = o[3];
-    // Yaw about up after pitch about the puck's own z, so +x local is where the arm leaves.
+    // Pitch about local z before yaw about world up.
     const a = k.pitch + o[3], ca = Math.cos(a), sa = Math.sin(a), cy = Math.cos(k.yaw), sy = Math.sin(k.yaw);
     R[0] = cy * ca; R[1] = -cy * sa; R[2] = sy;
     R[3] = sa; R[4] = ca; R[5] = 0;
@@ -135,7 +126,7 @@ export class Mount {
 
   rootWorld(r, out) { return this._world(this.rootLocal[0], this.rootLocal[1], this.rootLocal[2], out); }
 
-  /* The arm leaves along the puck's +x with its suckers toward the puck's underside. */
+  /* Matches the mantle root-frame interface; suckers face local −y. */
   rootFrame(r, out = {}) {
     const p = out.p ?? (out.p = [0, 0, 0]), n = out.n ?? (out.n = [0, 0, 0]), t = out.t ?? (out.t = [0, 0, 0]);
     this.rootWorld(r, p);
@@ -156,8 +147,6 @@ export class Mount {
   health() { return { nan: 0, strainMax: 0, strainMean: 0, volume: 1, tilt: Math.acos(Math.max(-1, Math.min(1, -this.ring().down[1]))) }; }
 }
 
-/* The bench around the mount: the arm programs, the mount scripts and drag, live stats, the panel's controls, and the
-   twin (?twin=1), a plain Arm stepped beside the rod arm's intent chain to prove the rod never reaches it. */
 export class Bench {
   constructor({ arms, mount, phys, seed, toys, rocks, twin = false }) {
     Object.assign(this, { arms, mount, phys, seed, toys, rocks });
@@ -174,28 +163,26 @@ export class Bench {
     this._controls();
   }
 
-  /* The rod's live numbers against its intent chain (rod-diag.js). */
   get stat() { return this.diag.stats[0] ?? NO_ROD; }
 
   get limp() { return this.diag.limp; }
 
-  /* Before the arms: the mount moves. */
+  /* Move the mount before the arm solve. */
   tick(dt) { this.mount.tick(dt); }
 
-  /* After the arms and before anything else that tick: the twin, the stats, then any scenario watching. */
+  /* Step the twin and sample diagnostics after the arms, before scenario listeners. */
   after(dt) {
     if (this.twin) this._twinStep(dt);
     this.diag.tick(dt);
     for (const fn of this.listeners) fn(dt);
   }
 
-  /* The twin gets everything Arms gives the intent chain (frame, lead, a fetch's moving target, the contact passes)
-     and nothing of the rod; any bit that differs means the rod reached the intent chain some other way. */
+  /* Mirror the intent inputs and finish passes in Arms.tick without rod feedback. */
   _twinStep(dt) {
     const A = this.arms, a = this.slot, tw = this.twin, arm = this.arm, V = A.views[a];
     tw.setFrame(V[0], V[1], V[2], A._o);
     tw.setLead(A.lead);
-    // A fetch's target follows her mouth every tick, as Arms.tick moves it before the intent arm steps.
+    // Mirror the moving fetch target in Arms.tick.
     if (tw.goal?.kind === 'fetch') {
       const T = tw.goal.target, M = A._mouth, o = A._o, st = A.fetchStand[a], out = A.fetchOut[a], N = A.rootsN, nl = Math.hypot(N[a * 3], N[a * 3 + 2]);
       for (let i = 0; i < 3; i++) T[i] = M[i] + o[i] * st;
@@ -216,14 +203,12 @@ export class Bench {
     L.first ??= { tick: L.ticks, ...diff, goals: [arm.goal?.kind ?? null, tw.goal?.kind ?? null, arm.goal?.t ?? null, tw.goal?.t ?? null, arm.time, tw.time] };
   }
 
-  /* A program on the mount's arm, and on the twin when there is one, so the two get the same commands on the same tick. */
   _both(fn) { const r = fn(this.arm, true); if (this.twin) fn(this.twin, false); return r; }
 
   reachTo(p, opts = {}) {
     return this._both((arm, real) => (real ? this.arms.reach(this.index, p, opts) : arm.reach(p, opts)));
   }
 
-  /* Across the round rock so the middle of the arm lands on its far shoulder and the rest drapes down past it. */
   drape() {
     const rock = this.rocks?.find((r) => r.kind === 'sphere');
     if (!rock) return false;
@@ -237,18 +222,15 @@ export class Bench {
 
   idle() { this._both((arm, real) => (real ? this.arms.idle() : arm.idle())); }
 
-  /* The arm holds the pose it has now (Arm.still), so whatever moves it after is the rod's own. */
   still() { this.arms.track[this.slot] = null; this._both((arm) => arm.still()); }
 
   setResting(v) { this._both((arm, real) => { if (real) this.arms.resting = v; else arm.resting = v; }); }
 
   setLimp(v) { this.diag.setLimp(v); }
 
-  /* The rod laid back along the intent chain at rest. */
   resetRod() { this.rod?.reset(); }
 
-  /* A left drag on the puck moves it on the plane through it facing the camera; a click elsewhere sends the arm there. */
-  bindPointer(canvas, camera, mesh) {
+  bindPointer(canvas, camera, mesh, commands) {
     const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(), hit = new THREE.Vector3(), n = new THREE.Vector3();
     const toNdc = (e) => { const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); };
     canvas.addEventListener('pointerdown', (e) => {
@@ -256,10 +238,10 @@ export class Bench {
       if (e.button !== 0 || !e.isPrimary) return;
       toNdc(e);
       ray.setFromCamera(ndc, camera);
-      // The puck's bounds were taken where it spawned; the hit is tested on the shape as drawn, between two ticks.
+      // Recompute bounds for the interpolated puck used by the raycast.
       const pressed = withDrawnShape(mesh, () => { mesh.geometry.computeBoundingSphere(); return ray.intersectObject(mesh, false).length > 0; });
       if (!pressed) return;
-      // Ahead of the camera's own handlers, so a touch on the puck never pans or zooms.
+      // Capture the puck press before camera handlers can pan or zoom.
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
       camera.getWorldDirection(n);
@@ -275,21 +257,23 @@ export class Bench {
       ray.setFromCamera(ndc, camera);
       if (!ray.ray.intersectPlane(plane, hit)) return;
       d.moved = true;
-      // Followed at up to 2.5 m/s, under the 5 cm a tick past which an arm is laid out afresh.
-      this.mount.glide(hit.x + d.off[0], hit.y + d.off[1], hit.z + d.off[2], 2.5);
+      // Stay below the arm reset threshold of 5 cm/tick.
+      const point = [hit.x + d.off[0], hit.y + d.off[1], hit.z + d.off[2]];
+      const glide = () => this.mount.glide(...point, 2.5);
+      if (commands) commands.send({ kind: 'drag', point }, glide);
+      else glide();
     }, { capture: true });
     const end = (e) => {
       const d = this._drag;
       if (!d || e.pointerId !== d.id) return;
       this._drag = null;
-      // The click that ends a drag is not a reach.
       this._clicked = true;
     };
     canvas.addEventListener('pointerup', end, { capture: true });
     canvas.addEventListener('pointercancel', end, { capture: true });
   }
 
-  /* Whether the click now arriving ended a drag (and so sends nothing). */
+  /* Consume the drag-ending click so it cannot send a reach. */
   takeClick() { const c = this._clicked; this._clicked = false; return c; }
 
   describe() {
@@ -299,21 +283,20 @@ export class Bench {
     return [...lines, ...this.diag.describe('Mount', this.twin ? `   twin ${L.mismatches ? `DIFFERS at tick ${L.first.tick} (${L.first.field})` : `matches over ${L.ticks} ticks`}` : '')];
   }
 
-  /* The mount's own controls around the rod's shared ones. */
   _controls() {
-    const add = (a) => section('bench').add(a);
+    const add = (a) => section('mount').add(a);
     for (const [name, label] of Object.entries(SCRIPTS)) {
       add({ key: String(Object.keys(SCRIPTS).indexOf(name) + 1), name: `Mount: ${label}`, label: () => (this.mount.script === name ? `${label} ✓` : label), run: () => this.mount.setScript(name) });
     }
     add({ key: '6', name: 'Drape over the rock', label: () => 'Drape over the rock', run: () => this.drape() });
     add({ key: '7', name: 'Fetch to the mount', label: () => 'Fetch to the mount', run: () => this.fetch() });
-    this.diag = new RodDiag(this.arms, { name: 'bench', view: () => this.view, limp: this.mount.k.limp, holdLocked: !!this.twin });
+    this.diag = new RodDiag(this.arms, { view: () => this.view, limp: this.mount.k.limp, holdLocked: !!this.twin });
     if (!this.rod) return;
     add({ type: 'range', name: 'Pitch', values: [-1.2, -0.8, -0.5, -0.26, 0, 0.3, 0.6], get: () => this.mount.k.pitch, set: (v) => { this.mount.k.pitch = v; }, label: () => `Pitch ${Math.round(this.mount.k.pitch * 180 / Math.PI)}°` });
   }
 }
 
-/* The first own field of a and b, typed arrays and numbers and plain arrays, whose bits differ; null if none. */
+/* Compares scalar fields and flat array elements; skips nested objects. */
 function differ(a, b, where) {
   for (const key of Object.keys(a)) {
     const x = a[key], y = b[key];
@@ -332,14 +315,12 @@ function differ(a, b, where) {
 
 const r3 = (v) => +(+v).toFixed(4);
 
-/* Runs fn(t) every tick for `seconds` of sim time on the bench, collecting what it returns. */
 function watch(bench, seconds, fn) {
   let t = 0;
   return until(bench, () => { t += 1 / 60; fn(t); return false; }, seconds);
 }
 
-/* The Two Chains bit-identity test: needs ?twin=1&toys=0&floaters=0. A loaded rod (heavy, swung on a figure-8, reaching, draping,
-   fetching, limp) must leave the intent chain exactly as its twin, which has no rod at all. */
+/* Requires `?twin=1&toys=0&floaters=0` for an isolated comparison. */
 async function twinCheck(ctx, { seconds = 6, weight = 0.4 } = {}) {
   const { bench, arms } = ctx;
   if (!bench.twin || !bench.rod) return { passed: false, failed: 'needs ?twin=1 and a rod arm' };
@@ -357,12 +338,10 @@ async function twinCheck(ctx, { seconds = 6, weight = 0.4 } = {}) {
     await step(() => { bench.setResting(true); bench.mount.setScript('carry'); }, seconds);
     await step(() => { bench.setResting(false); bench.idle(); bench.mount.setScript('hold'); }, seconds / 2);
   } finally { k.weightFactor = keep; }
-  // The rod has to have gone its own way, or matching proves nothing.
+  // The rod must diverge from intent for twin equality to prove isolation.
   return { ticks: L.ticks - before, mismatches: L.mismatches, first: L.first, shapeMax: r3(shapeMax), passed: L.mismatches === 0 && shapeMax > 0.02 };
 }
 
-/* The contact hold: the arm reaches past the slot's lower lip while the rod, made heavy, sags onto it. Every joint the
-   hold moves has to be one the source chain touches; run with hold 'rod' and with 'ghost' to see it follows the source. */
 async function lipCheck(ctx, { seconds = 6, weight = 1.5, hold = 'rod' } = {}) {
   const { bench, arms, layoutKnobs: L } = ctx;
   if (!bench.rod) return { passed: false, failed: 'needs a rod arm' };
@@ -384,7 +363,7 @@ async function lipCheck(ctx, { seconds = 6, weight = 1.5, hold = 'rod' } = {}) {
         if (g && !r) out.ghostOnly++;
         if (H[j * 2] === 0 && H[j * 2 + 1] === 0) continue;
         out.moved++;
-        // _feedback bends joint j only where its source touched point j or j + 1.
+        // Mirrors `_feedback`: joint j bends only on contact at point j or j + 1.
         if (!src[j] && !src[j + 1]) { out.strays++; out.firstStray ??= { tick: out.ticks, joint: j }; }
       }
     });
@@ -397,8 +376,6 @@ async function lipCheck(ctx, { seconds = 6, weight = 1.5, hold = 'rod' } = {}) {
   return out;
 }
 
-/* A reach measured: tip lag and shape error against the intent chain, the mount's pull, the rod's motion, its cost, and
-   penetration, with the mount still or on a script. */
 async function reachCheck(ctx, { seconds = 5, script = 'hold', target = null, E0 = null, tipStiff = null, rest = null, muscle = null } = {}) {
   const { bench, arms } = ctx;
   const k = arms.rodKnobs, keep = { E0: k.E0, tip: k.tipStiff, rest: k.rest, muscle: arms.knobs.muscle };
@@ -410,7 +387,6 @@ async function reachCheck(ctx, { seconds = 5, script = 'hold', target = null, E0
   bench.resetRod();
   arms.resetStats();
   const o = { E0: k.E0, tipStiff: k.tipStiff, rest: k.rest, muscle: arms.knobs.muscle, script, duration: 0, intentAt: null, rodAt: null, tipLagMax: 0, tipLagMean: 0, shapeRmsMean: 0, shapeMax: 0, settledRms: 0, rootNMax: 0, speedMax: 0, penMax: 0, armPen: 0, nan: 0, ticks: 0 };
-  // The reach's own clock (reachB every tick, hashed), the contact arc it chose, and how fast its tip and contact point move.
   Object.assign(o, { reachBHash: 0, contactArc: 0, tipSpeed: 0, contactSpeed: 0, rodTipSpeed: 0, rodContactSpeed: 0, actL0: 0, braced: 1 });
   const last = { arm: null, rod: null }, f64 = new Float64Array(1), u32 = new Uint32Array(f64.buffer);
   const speed = (X, prev, i) => Math.hypot(X[i * 3] - prev[i * 3], X[i * 3 + 1] - prev[i * 3 + 1], X[i * 3 + 2] - prev[i * 3 + 2]) * 60;
@@ -434,7 +410,6 @@ async function reachCheck(ctx, { seconds = 5, script = 'hold', target = null, E0
         const S = arm.n - 1;
         for (let j = 0; j < S; j++) { o.actL0 = Math.max(o.actL0, arm.act[S + j]); o.braced = Math.max(o.braced, arm.mus.bendStiff[j]); }
       }
-      // When the contact point first comes within 3 cm of the target, on the program's chain and on the rod.
       if (o.intentAt === null && near(bench.arm.X, gi)) o.intentAt = t;
       if (bench.rod && o.rodAt === null && near(bench.rod.X, gi)) o.rodAt = t;
       if (t > seconds - 1) { o.settledRms += s.shapeRms; settledN++; }
@@ -455,8 +430,6 @@ async function reachCheck(ctx, { seconds = 5, script = 'hold', target = null, E0
   return o;
 }
 
-/* The heaviest toy thrown at a point `along` the settled arm at `speed`, from in front and above (a light one is
-   stopped by the water within a few centimeters): the arm should be shoved aside, never passed through. */
 async function toyCheck(ctx, { speed = 1.5, seconds = 3, along = 0.45, settle = 1.5 } = {}) {
   const { bench, arms, phys, toys } = ctx;
   bench.mount.setScript('hold');
@@ -476,7 +449,7 @@ async function toyCheck(ctx, { speed = 1.5, seconds = 3, along = 0.45, settle = 
   const o = { toy: best.kind, kg: r3(1 / phys.inverseMass(best)), speed, met: 0, deepest: 0, penMax: 0, nan: 0, speedMax: 0, closest: Infinity, shoved: 0, ticks: 0 };
   await watch(bench, seconds, () => {
     o.ticks++;
-    // How deep the solve found the arm in the toy before it pushed the arm out: proof the throw met it.
+    // Count contact from penetration before the solve separates the bodies.
     const met = arms.pushPen[bench.slot * arms.loose.length + t];
     if (met > 0) { o.met++; o.deepest = Math.max(o.deepest, met); }
     const X = body.X, c = best.body.GetPosition(), cx = c.GetX(), cy = c.GetY(), cz = c.GetZ();
@@ -485,7 +458,6 @@ async function toyCheck(ctx, { speed = 1.5, seconds = 3, along = 0.45, settle = 
       if (!Number.isFinite(X[i * 3] + X[i * 3 + 1] + X[i * 3 + 2])) { o.nan++; continue; }
       const pen = w.collide(X[i * 3], X[i * 3 + 1], X[i * 3 + 2], body.rad[i], nrm);
       if (pen > 0 && w.hit === arms._looseAt + t) o.penMax = Math.max(o.penMax, pen);
-      // Center to point, less the toy's largest half size and the arm's radius: under zero means within its bounds.
       o.closest = Math.min(o.closest, Math.hypot(X[i * 3] - cx, X[i * 3 + 1] - cy, X[i * 3 + 2] - cz) - reach - body.rad[i]);
       o.shoved = Math.max(o.shoved, Math.hypot(X[i * 3] - X0[i * 3], X[i * 3 + 1] - X0[i * 3 + 1], X[i * 3 + 2] - X0[i * 3 + 2]));
     }
@@ -496,7 +468,6 @@ async function toyCheck(ctx, { speed = 1.5, seconds = 3, along = 0.45, settle = 
   return o;
 }
 
-/* Stage 4's loads. The dynamic toys lightest first; a toy's bounding radius; every toy's pose, to put back after. */
 function toysByMass(ctx) { return (ctx.toys ?? []).filter((t) => t.motion === 'dynamic').sort((a, b) => ctx.phys.inverseMass(b) - ctx.phys.inverseMass(a)); }
 
 const toyR = (t) => (t.kind === 'sphere' ? t.size[0] : t.kind === 'box' ? Math.hypot(...t.size) : t.size[0] + t.size[1]);
@@ -509,7 +480,6 @@ function keepToys(ctx) {
   return () => { for (const [t, ...s] of saved) { ctx.phys.teleport(t, ...s); ctx.phys.stopKinematic(t); } };
 }
 
-/* The bench reset between runs: the mount held still, the arm idle and its rod laid back on it, settled. */
 async function prepReach(ctx, settle = 1.5) {
   const { bench, arms } = ctx;
   bench.mount.setScript('hold');
@@ -521,16 +491,14 @@ async function prepReach(ctx, settle = 1.5) {
   return [m[0] + 0.45, m[1] - 0.18, m[2] + 0.1];
 }
 
-/* One reach with toys put in its way (each { toy, node, len }, from liveDrop), watched by fn(tick); returns the rod's
-   track. A toy is set down once its node has walked len, just ahead of where that node is going (placeLive), and hovers
-   there until the rod touches it (a bounding sphere frees a long toy too soon), so a run that strays still meets it. */
+/* Hold each drop until actual rod contact; bounding spheres can release long toys early. */
 async function reachRun(ctx, tgt, seconds, drops = [], fn = null) {
   const { bench, phys, arms } = ctx, track = [], body = bench.rod;
   let tick = 0;
   for (const d of drops) Object.assign(d, { walk: 0, last: null, p: null, at: null, free: false });
   bench.reachTo(tgt);
   await watch(bench, seconds, () => {
-    // The contact point is the reach's own choice, made on its first step.
+    // The reach picks its contact point on its first step.
     if (tick === 0) track.gi = bench.arm.gripAt;
     for (const d of drops) {
       if (d.free) continue;
@@ -541,7 +509,7 @@ async function reachRun(ctx, tgt, seconds, drops = [], fn = null) {
         if (d.walk < d.len || !(d.p = placeLive(body, d.node, d.toy, arms.sdf, drops))) continue;
         d.at = tick;
       } else if (arms.pushPen[bench.slot * arms.loose.length + arms.loose.indexOf(d.toy)] > 0) { d.free = true; continue; }
-      // A node that turned away before it got there is given the toy again where it is going now.
+      // Retry placement if the node misses the drop.
       else if (tick - d.at > 20) { d.p = null; continue; }
       phys.teleport(d.toy, d.p[0], d.p[1], d.p[2], 0, 0, 0, 1); phys.stopKinematic(d.toy); phys.wake(d.toy);
     }
@@ -558,14 +526,11 @@ const nearRod = (body, p, d) => {
   return false;
 };
 
-/* A toy for node `node` of the live run, set down once that node has covered `share` of the path it took in the clear run. */
 function liveDrop(clear, node, share, toy) {
   node = Math.max(1, Math.min(clear[0].length / 3 - 2, node));
   return { toy, node, len: share * pathTick(clear, node, 1).path.at(-1) };
 }
 
-/* Just ahead of live node i along its velocity, clear of the furniture, the whole rod, and the toys already down; null
-   while the node is still or nothing nearby is clear, so the drop waits a tick. */
 function placeLive(body, i, toy, sdf, drops) {
   const X = body.X, V = body.rod.v, o = i * 3, R = toyR(toy), nrm = [0, 0, 0], l = Math.hypot(V[o], V[o + 1], V[o + 2]);
   if (!(l > 1e-3)) return null;
@@ -580,7 +545,6 @@ function placeLive(body, i, toy, sdf, drops) {
   return null;
 }
 
-/* The tick at which node i has covered `share` of the path it covers over the whole run. */
 function pathTick(track, i, share) {
   const o = i * 3, d = [0];
   for (let t = 1; t < track.length; t++) d.push(d[t - 1] + Math.hypot(track[t][o] - track[t - 1][o], track[t][o + 1] - track[t - 1][o + 1], track[t][o + 2] - track[t - 1][o + 2]));
@@ -590,8 +554,7 @@ function pathTick(track, i, share) {
 
 const v3len = (A, o) => Math.hypot(A[o], A[o + 1], A[o + 2]);
 
-/* An object's own numbers and typed arrays, nested, to put back later; knobs are skipped, since a run may set them, and
-   so is a rod's intent arm, which is put back on its own. */
+/* Skip mutable knobs and the intent arm, which has its own snapshot. */
 const UNKEPT = new Set(['knobs', 'k', 'intent']);
 function snapState(o, seen = new Set([o])) {
   const s = [];
@@ -613,12 +576,11 @@ function putState(o, s) {
   }
 }
 
-/* A clear run and a toy run from one start: the arm, its rod, and its suckers put back with their random streams reseeded alike, the toys
-   where they lay, no grips, and no current on the rod, so both are one reach until the toy is set down. again() before each run. */
+/* Call `again()` before each paired run to replay state and random streams. */
 async function sameStart(ctx, restore) {
   const { bench, arms } = ctx, rk = arms.rodKnobs, cur = rk.current, tgt = await prepReach(ctx), seed = (bench.seed * 7919) ^ 0x5eed;
   rk.current = false;
-  // A grip let go on one run is ignored for a while on the next, and refractories run on the shared clock, so neither may differ.
+  // Rebase seal refractories onto the shared clock and suppress automatic grips.
   const ign = arms.ignore[bench.slot], added = arms.loose.filter((t) => !ign.has(t)), S = arms.S, r0 = arms.refr.slice(bench.slot * S, bench.slot * S + S), t0 = arms.time;
   for (const t of added) ign.set(t, Infinity);
   const bank = arms.banks[bench.slot], held = [bench.arm, bench.twin, bench.rod, bank].filter(Boolean), snaps = held.map((a) => snapState(a));
@@ -636,7 +598,6 @@ async function sameStart(ctx, restore) {
   };
 }
 
-/* The furthest any rod node lies from where it lay on the clear run's same tick, for ticks before `until`. */
 function replayGap(track, X, k, until) {
   if (!(k < until) || !track[k]) return 0;
   let m = 0;
@@ -644,8 +605,6 @@ function replayGap(track, X, k, until) {
   return m;
 }
 
-/* One arm, one toy and then three across its reach: the toys' total impulse against the arm's own momentum change plus
-   the mount's impulse, on the rod path and on the capped one. */
 async function budgetCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
   const { bench, arms } = ctx, slot = bench.slot, nL = arms.loose.length, rk = arms.rodKnobs, keep = rk.toyPush, restore = keepToys(ctx);
   const toys = toysByMass(ctx).slice(0, 3), ign = arms.ignore[slot];
@@ -679,15 +638,13 @@ async function budgetCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
   const a = out.rod1, b = out.rod3;
   out.rodRatio = r3(b.J / Math.max(1e-9, a.J)); out.cappedRatio = r3(out.capped3.J / Math.max(1e-9, out.capped1.J));
   out.massRatio = r3((out.kg[0] + out.kg[1] + out.kg[2]) / out.kg[0]);
-  // Unlike toys can't share one total, so the gate is the arm's own momentum; per kilogram (dv) is the contrast that
-  // shows the capped path tripling, which the arm's budget, mostly its hang on the mount, may not.
+  // Normalize toy impulse by mass to compare unequal loads.
   out.cappedOver = out.capped1.J > out.capped1.budget || out.capped3.J > out.capped3.budget;
   out.dvRatio = { rod: r3(b.dv / Math.max(1e-9, a.dv)), capped: r3(out.capped3.dv / Math.max(1e-9, out.capped1.dv)) };
   out.passed = a.J > 0 && b.J > 0 && b.J <= b.budget && a.J <= a.budget && a.nan + b.nan === 0;
   return out;
 }
 
-/* Σ Mp·v over the rod's free nodes, into P. */
 function momentum(rod, P) {
   const M = rod.Mp, v = rod.v;
   P[0] = P[1] = P[2] = 0;
@@ -700,7 +657,6 @@ function momentum(rod, P) {
   return P;
 }
 
-/* The deepest any rod node lies in toy t, and whether a node meets it. */
 function toyPen(ctx, t) {
   const { bench, arms } = ctx, body = bench.rod, X = body.X, w = arms.allSdf, nrm = [0, 0, 0], at = arms._looseAt + arms.loose.indexOf(t);
   let pen = 0;
@@ -712,8 +668,6 @@ function toyPen(ctx, t) {
   return pen;
 }
 
-/* The heaviest toy at 60% of the reach: the rod arrives later and bent, the toy moves less than the arm's sweep; then a
-   second pass grips it and lifts, for the grip load's stability. */
 async function heavyCheck(ctx, { seconds = 4, share = 0.6, lift = 4, gripLoad = null, gripLoadTau = null, gripMass = null } = {}) {
   const { bench, arms, phys } = ctx, slot = bench.slot, restore = keepToys(ctx), toy = toysByMass(ctx).at(-1), ign = arms.ignore[slot];
   if (!toy || !bench.rod) return { passed: false, failed: 'needs a toy and a rod arm' };
@@ -749,12 +703,11 @@ async function heavyCheck(ctx, { seconds = 4, share = 0.6, lift = 4, gripLoad = 
       if (!bench.rod.X.every(Number.isFinite)) nan++;
     });
     const c = toy.body.GetPosition();
-    // The clear run over the ticks the toy was down for: until then the two were one reach, so like meets like.
+    // Compare matching windows starting at the drop tick.
     const at0 = Math.min(d.at ?? clear.length - 1, clear.length - 1), path = pathTick(clear, gi, 1).path, after = shapes.slice(at0);
     Object.assign(o, { clearShape: r3(after.reduce((s, v) => s + v, 0) / Math.max(1, after.length)), sweep: r3(path.at(-1) - path[at0]), replayGap: r3(gap) });
-    // Sinking is the water's, not the arm's: the travel is measured level.
+    // Measure horizontal travel to exclude sinking.
     Object.assign(o, { placedAt: d.at === null ? null : r3(d.at / 60), rodAt, shape: r3(rms / Math.max(1, n)), travel: r3(Math.hypot(c.GetX() - start[0], c.GetZ() - start[2])), penMax: r3(pen), hits, nan });
-    // Grip and lift: no ignore, the arm reaching for the toy where it now lies.
     same.done();
     ign.delete(toy);
     await prepReach(ctx);
@@ -781,7 +734,6 @@ async function heavyCheck(ctx, { seconds = 4, share = 0.6, lift = 4, gripLoad = 
   return o;
 }
 
-/* The lightest toy in the reach's path: it moves on while the arm touches it, never stalled and never batted off. */
 async function lightCheck(ctx, { seconds = 4, share = 0.45 } = {}) {
   const { bench, arms, phys } = ctx, slot = bench.slot, restore = keepToys(ctx), toy = toysByMass(ctx)[0], ign = arms.ignore[slot];
   if (!toy || !bench.rod) return { passed: false, failed: 'needs a toy and a rod arm' };
@@ -803,20 +755,15 @@ async function lightCheck(ctx, { seconds = 4, share = 0.45 } = {}) {
       if (k <= at) return;
       const c = toy.body.GetPosition(), cx = c.GetX(), cy = c.GetY(), cz = c.GetZ();
       if (k === at + 1) { start[0] = cx; start[1] = cy; start[2] = cz; }
-      // The velocity read now is the last step's, which carried the last tick's push: judged against that tick's contact.
+      // Compare post-step toy velocity with the preceding tick's contact and impulse direction.
       phys.pointVelocity(toy, cx, cy, cz, v);
-      // Along the push, so the toy's own sinking is not read as a kick.
       const sp = v[0] * u[0] + v[1] * u[1] + v[2] * u[2];
       if (was > 0) {
-        // A stall is a node driving into the toy that doesn't move it; one resting on it or sliding past is neither.
         if (sp < 0.001) { o.still++; if (was >= 0.02) o.stalls++; }
-        // A kick needs a node driving into the toy, since j goes with the closing speed; a node sliding past at nearly
-        // nothing along the push can't throw it, and the toy outrunning it there is its own earlier speed (a glance).
         if (sp > 2 * was + 0.01) { if (was >= 0.02 && sp > spWas + 0.005) o.bats++; else o.glances++; }
         if (was >= 0.02) o.ratioMax = Math.max(o.ratioMax, sp / was);
       }
       spWas = sp;
-      // This tick's contact, by the nodes that met the toy, and their fastest speed.
       const T = arms.rodToy[slot], V = bench.rod.rod.v;
       let node = 0;
       const q = (slot * nL + t) * 3, jl = v3len(arms.toyImpulse, q);
@@ -834,8 +781,6 @@ async function lightCheck(ctx, { seconds = 4, share = 0.45 } = {}) {
   return o;
 }
 
-/* Momentum with the water, weight, and current off: toy impulse plus the rod's momentum change plus the mount's impulse
-   less the known external forces, summed over a reach through two toys, against the toys' total impulse. */
 async function balanceCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
   const { bench, arms } = ctx, slot = bench.slot, nL = arms.loose.length, restore = keepToys(ctx), toys = toysByMass(ctx).slice(0, 2), ign = arms.ignore[slot];
   if (toys.length < 2 || !bench.rod) return { passed: false, failed: 'needs two toys and a rod arm' };
@@ -843,9 +788,8 @@ async function balanceCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
   const o = { ticks: 0, J: 0, residual: 0, residualTick: 0, other: 0, nan: 0 }, R = [0, 0, 0];
   let drops = [];
   try {
-    // Seals act inside the solve, out of reach of the external sum, so none may form.
     Object.assign(k, { current: false, cdCross: 0, cfSkin: 0, tipCap: false, weightFactor: 0, damp: 0, seals: false });
-    // No grips on anything: a grip's load and the toy's mass on the rod are outside this sum.
+    // Exclude grips and seals because their loads are outside the momentum sum.
     for (const t of arms.loose) ign.set(t, Infinity);
     let tgt = await prepReach(ctx);
     const clear = await reachRun(ctx, tgt, seconds), gi = clear.gi;
@@ -860,7 +804,7 @@ async function balanceCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
         const r = [0, 0, 0];
         for (let c = 0; c < 3; c++) {
           let J = 0, F = 0;
-          // Every loose thing, not just the two dropped: the arm can brush any toy lying near its path.
+          // Include incidental contacts with every loose toy.
           for (let t = 0; t < nL; t++) J += arms.toyImpulse[(slot * nL + t) * 3 + c];
           for (let i = 0; i <= rod.n; i++) F += rod.ext[i * 3 + c] + (c === 1 ? k.weightFactor * k.gravity * rod.mN[i] : 0);
           r[c] = P[c] - P0[c] + J + rod.rootForce[c] * dt - F * dt - arms.rodOther[slot * 3 + c];
@@ -881,8 +825,6 @@ async function balanceCheck(ctx, { seconds = 4, share = 0.5 } = {}) {
   return o;
 }
 
-/* A seal peeled: drape over the rock until segments seal, then carry the mount off at 0.3 m/s until one tears; the
-   recoil over the next second stays finite and dies away. Run with sealBreak on (the rod's ceiling) and off (breakMargin). */
 async function peelCheck(ctx, { seconds = 6, away = 0.45 } = {}) {
   const { bench, arms } = ctx, slot = bench.slot, k = arms.rodKnobs, keep = { brk: k.sealBreak, lift: k.sealLift }, base = [...bench.mount.base];
   if (!bench.rod) return { passed: false, failed: 'needs a rod arm' };
@@ -896,11 +838,10 @@ async function peelCheck(ctx, { seconds = 6, away = 0.45 } = {}) {
       const o = { sealed, seals: bench.rod.rod.nSeals, broke: false, by: null, load: 0, ceil: 0, ratio: 0, speedMax: 0, keMax: 0, ke1: 0, nan: 0, resets: 0 };
       const rod = bench.rod.rod, r0 = rod.resets ?? 0, n0 = arms.counts.sealBreaks, d0 = arms.counts.sealDrops;
       arms.lastSealBreak = null;
-      // Straight back from the rock the arm lies over.
       const m = bench.mount.base, rock = ctx.rocks?.find((r) => r.kind === 'sphere'), dx = rock ? rock.pos[0] - m[0] : 1, dz = rock ? rock.pos[2] - m[2] : 0, l = Math.hypot(dx, dz) || 1;
       bench.mount.glide(m[0] - dx / l * away, m[1], m[2] - dz / l * away, 0.3);
       o.broke = await until(bench, () => arms.counts.sealBreaks > n0, away / 0.3 + 1);
-      // The mount held where it is and the arm stilled, so the second after measures the recoil, not a program still moving it.
+      // Freeze mount and intent to isolate recoil.
       bench.mount.glide(...bench.mount.base);
       bench.still();
       const b = arms.lastSealBreak;
@@ -926,8 +867,6 @@ async function peelCheck(ctx, { seconds = 6, away = 0.45 } = {}) {
   return { ...runs, passed: runs.sealBreak.passed && runs.margin.passed };
 }
 
-/* The root wrench from the rod's multipliers against the intent chain's inverse dynamics (rod-diag.js): hanging still
-   they agree on the weight; on the figure-8, idle and reaching, they move together, drag being in one and not the other. */
 async function wrenchCheck(ctx, { seconds = 4, stillV = 0.005 } = {}) {
   const { bench, arms } = ctx, W = bench.diag.wrench[0];
   if (!bench.rod || !W) return { passed: false, failed: 'needs a rod arm' };
@@ -951,13 +890,10 @@ async function wrenchCheck(ctx, { seconds = 4, stillV = 0.005 } = {}) {
   });
   const o = {}, k = arms.rodKnobs, cur = k.current, base = [...bench.mount.base];
   try {
-    // High enough that the hanging arm can't rest its tip on the floor, and with the current off, an outside force only
-    // the rod feels.
+    // Lift the tip off the floor and disable current to isolate the wrench comparison.
     k.current = false;
     bench.mount.glide(base[0], base[1] + 0.35, base[2]);
     await until(bench, () => !bench.mount.gliding, 10);
-    // The arm stilled and left until the rod laid back on it finishes sagging (the fall unloads the mount): every node
-    // under stillV for half a second.
     await prepReach(ctx, 0.5);
     bench.still();
     let calm = 0, settle = 0, floor = Infinity;

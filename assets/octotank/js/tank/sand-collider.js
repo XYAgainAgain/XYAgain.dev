@@ -74,15 +74,14 @@ export class SandCollider {
     if (!force && this.version === this.field.version) return false;
     const { phys, field: f, resolution: n } = this;
     this.fill(force);
-    // Partial writes re-quantize decoded neighbors; full writes preserve the original sample inputs.
-    // Creation also quantizes differently, so the first refresh must commit even an unchanged bed.
+    // Full writes avoid neighbor re-quantization drift; creation quantizes differently so first refresh always commits.
     if (force || this.heightChanged || !this.committed) {
       this.shape.SetHeights(0, 0, n, n, this.samples.data(), n, phys.jolt.GetTempAllocator());
       phys.bodies.NotifyShapeChanged(this.entry.id, this.center, false, phys.Jolt.EActivation_DontActivate);
       this.center.Set(...this.centerOfMass());
       this.committed = true;
     }
-    // Outside the commit guard on purpose: keeping Jolt's warm-start contacts moves resting toys.
+    // Always clear warm-start contacts so resting toys don't drift.
     phys.bodies.InvalidateContactCache(this.entry.id);
     const b = this.changed;
     if (b) for (const entry of phys.rigid) {

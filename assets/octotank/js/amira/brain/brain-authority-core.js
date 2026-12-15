@@ -1,5 +1,4 @@
-/* One leader tab writes the shared record; a follower may submit only its visitor's knocks and palm visits. A lone
-   tab is a leader of one, so every change carries its owner. */
+/* Leader tab writes the shared record; followers submit only knocks and palm visits. */
 
 export const FOLLOWER_KINDS = new Set(['knock', 'palm']);
 const LEDGER = 256;
@@ -8,7 +7,7 @@ export class SharedRecord {
   constructor(meters, lift = 0) {
     this.meters = { ...meters };
     this.lift = lift;
-    this.advancedAt = null;   // shared time of the last drift advance, s
+    this.advancedAt = null;   // s, shared time of last drift advance
     this.seq = 0;
   }
 }
@@ -19,15 +18,15 @@ export class Authority {
     this.tab = tab;
     this.leader = leader;
     this.ledger = [];
-    this.totals = new Map();   // why → summed delta, for diagnostics
-    this._done = new Map();    // unique id → time it resolved
+    this.totals = new Map();   // why → summed delta
+    this._done = new Map();    // id → resolution time
   }
 
   get isLeader() { return this.leader === this.tab; }
 
   allows(kind) { return this.isLeader || FOLLOWER_KINDS.has(kind); }
 
-  /* Refused for a follower, applied at most once per `id`, clamped 0–1; returns the change applied. */
+  /* Leader-only; applied at most once per id, clamped 0–1; returns delta applied. */
   meter(meter, delta, why, now, id = null) {
     if (!this.allows('meter') || !Number.isFinite(delta) || delta === 0) return 0;
     if (id !== null) { if (this._done.has(id)) return 0; this._done.set(id, now); }
@@ -47,14 +46,14 @@ export class Authority {
     return true;
   }
 
-  /* True the first time `id` is claimed, so a retried meal or prize resolves once. */
+  /* True only on first claim of id. */
   once(id, now) {
     if (!this.isLeader || this._done.has(id)) return false;
     this._done.set(id, now);
     return true;
   }
 
-  /* Ids older than `age` s can't come back as retries. */
+  /* Drops ids older than `age` s; a retry can't arrive that late. */
   prune(now, age = 86400) { for (const [id, t] of this._done) if (now - t > age) this._done.delete(id); }
 
   _log(kind, key, delta, why, now) {

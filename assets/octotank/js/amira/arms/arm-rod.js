@@ -7,24 +7,20 @@ import { _rest, _restBrace, _curlFloor, _pumpRest, _pumpQuiet, _onFurniture, _pu
 export { ROD_ARM_KNOBS } from './arm-rod-knobs.js';
 export { braceShare, braceFactor } from './arm-rod-rest.js';
 
-/* A rod arm's body chain: the intent Arm keeps its programs and its chain, its chain's bends set the rod's rest shape, and the
-   rod, with mass, water, and contact of its own, is where the arm is; it reaches the intent only through _feedback. */
+/* Intent bends drive the rod's rest shape. Contact returns through _feedback. */
 
-/* Her arm numbers that get rod bodies from the ?rods flag: all of them when it is absent or 'all', else the listed ones
-   (so 'none', or an empty list, gives none). */
+/* Null or 'all' selects all arms. Otherwise parse a comma-separated index list. */
 export function rodArms(value, count = 8) {
   if (value == null || value.trim() === 'all') return Array.from({ length: count }, (_, i) => i);
   return [...new Set(value.split(',').map((v) => v.trim()).filter((v) => /^\d$/.test(v) && +v < count).map(Number))];
 }
 
-/* The drawn arm's radii at each of arm's points: the canon root on the authored taper to the authored tip. */
 export function drawnRadii(arm, k, out = new Float64Array(arm.n)) {
   const ak = arm.knobs, L = arm.length, root = k.rootShare * ak.length;
   for (let i = 0; i < arm.n; i++) out[i] = ak.tipRadius + (root - ak.tipRadius) * Math.pow(Math.max(0, 1 - arm.arc0[i] / L), ak.taperPow);
   return out;
 }
 
-/* Arm `index`'s share of all her arms' mass, by drawn volume among `count` canon arms. */
 export function armMassShare(index, armKnobs, k, count = 8) {
   const n = armKnobs.points, len = new Float64Array(n - 1), rad = new Float64Array(n), arc = new Float64Array(n), front = armKnobs.frontArms ?? [];
   const vol = (isFront) => {
@@ -37,8 +33,7 @@ export function armMassShare(index, armKnobs, k, count = 8) {
   return (front.includes(index) ? vf : vb) / total;
 }
 
-/* A node pushed out of a loose thing by d along unit n over h: the normal impulse j that stops their closing, split by
-   the node's 3×3 inverse mass W (at 9i) and the thing's wt, and the node's own share of the push-out into out. */
+/* n is a unit normal. Return the normal impulse and write the node's displacement share to out. */
 export function splitPush(W, i, nx, ny, nz, d, h, wt, out) {
   const o = 9 * i, ax = W[o] * nx + W[o + 1] * ny + W[o + 2] * nz, ay = W[o + 3] * nx + W[o + 4] * ny + W[o + 5] * nz, az = W[o + 6] * nx + W[o + 7] * ny + W[o + 8] * nz;
   const den = nx * ax + ny * ay + nz * az + Math.max(0, wt), j = den > 0 && d > 0 && h > 0 ? d / h / den : 0;
@@ -46,12 +41,11 @@ export function splitPush(W, i, nx, ny, nz, d, h, wt, out) {
   return j;
 }
 
-/* What the rod puts on her through its root, into F and T (N, and N·m about node 0); with `hold`, less what its seals bore and
-   their moments, since her patch spring already pulls her to that anchor. False if any of it is not finite. */
+/* F is in N and T in N·m about node 0. hold subtracts seal reactions carried by the patch spring. */
 export function rootWrench(rod, hold, F, T) {
   const x = rod.x, f = rod.sF, rf = rod.rootForce, rt = rod.rootTorque;
   F[0] = rf[0]; F[1] = rf[1]; F[2] = rf[2]; T[0] = rt[0]; T[1] = rt[1]; T[2] = rt[2];
-  // Every node's seal force, not only the sealed ones: a seal that broke inside the step still bore its share of it.
+  // Include broken seals because their impulses count for this step.
   if (hold) for (let i = 1; i <= rod.n; i++) {
     const o = 3 * i, fx = f[o], fy = f[o + 1], fz = f[o + 2];
     if (fx === 0 && fy === 0 && fz === 0) continue;
@@ -62,8 +56,7 @@ export function rootWrench(rod, hold, F, T) {
   return Number.isFinite(F[0] + F[1] + F[2] + T[0] + T[1] + T[2]);
 }
 
-/* One tick of a reach aimed through its rod: off moves f of the way to the intent chain's grip point (I at o) less the rod's
-   (X at o), never past max. Only the rod's own miss is fed back, so a target the program can't reach never winds it up. */
+/* Use intent-chain error to prevent feedback windup on an unreachable target. */
 export function aimStep(off, I, X, o, f, max) {
   for (let c = 0; c < 3; c++) { const e = I[o + c] - X[o + c]; if (Number.isFinite(e)) off[c] += f * (e - off[c]); }
   const m = Math.hypot(off[0], off[1], off[2]);
@@ -71,44 +64,43 @@ export function aimStep(off, I, X, o, f, max) {
   return off;
 }
 
-/* A grip's load L (N on the arm) shared between the two nodes of segment j, fr of the way along it. */
+/* Adds L in N to ext at fraction fr along segment j. */
 export function spreadLoad(ext, j, fr, L) {
   const f = Math.max(0, Math.min(1, fr)), o = 3 * j;
   for (let c = 0; c < 3; c++) { ext[o + c] += (1 - f) * L[c]; ext[o + 3 + c] += f * L[c]; }
 }
 
 export class RodArm {
-  /* arm: the intent Arm; k: the rod knobs every rod arm shares; mass: this rod's kg; cap: the most its collision radius
-     may be, so a root beside thinner neighbors on her crown never overlaps theirs (the drawn arm keeps the canon girth). */
+  /* mass is in kg. cap limits collision radius in m and leaves draw radius independent. */
   constructor(arm, k, mass, { cap = Infinity } = {}) {
     this.intent = arm;
     this.k = k;
     this.mass = mass;
     this.cap = Math.max(arm.knobs.tipRadius, cap);
     const n = this.n = arm.n;
-    this.X = new Float64Array(n * 3);     // the body chain as it lies; contact works on it, then hands the change to the rod
-    this.P = new Float64Array(n * 3);     // last tick's
-    this.Q = new Float64Array(n * 3);     // where it last lay clear, which the swept check starts from
-    this.rad = new Float64Array(n);       // collision, live; the drawn radius with the cap
+    this.X = new Float64Array(n * 3);     // Contact edits X before settle feeds it back to the rod.
+    this.P = new Float64Array(n * 3);     // previous tick's positions
+    this.Q = new Float64Array(n * 3);     // last cleared positions for sweeps
+    this.rad = new Float64Array(n);       // capped collision radius
     this.rad0 = new Float64Array(n);
-    this.drawRad = new Float64Array(n);   // as drawn, live
+    this.drawRad = new Float64Array(n);
     this.drawRad0 = new Float64Array(n);
     this.SK = new Float64Array((n - 1) * 3);
     this.lam = new Float64Array(n - 1).fill(1);
-    this.D = null;                         // the view measures the roll from SK
+    this.D = null;                         // The view reads roll from SK.
     this.twist = null;
     this.rod = null;
     this.restGen = -1;
-    this.stiff = 1;                       // the whole rod's bending, scaled (the bench's limp)
-    this.grab = 0;                        // 0–1, how far the arm has firmed for a hold; gripping is set from outside
+    this.stiff = 1;
+    this.grab = 0;                        // 0–1
     this.gripping = false;
-    this.coupled = false;                 // in the shared solve's care this tick (Arms sets it)
+    this.coupled = false;                 // Arms sets this for the current tick.
     this.started = false;
     this._fresh = true;
     this._first = true;
     this._resets = 0;
     this._touched = new Uint8Array(n);
-    this._berth = new Float64Array(3 * n); // what berths account for in each node's correction this tick, kept off her bill
+    this._berth = new Float64Array(3 * n); // Track berth corrections separately from body reactions.
     this._hit = n;
     this._n = [0, 0, 0];
     this._q = [0, 0, 0, 1];
@@ -116,12 +108,12 @@ export class RodArm {
     this._B = new Float64Array((n - 1) * 2);
     this._Bc = new Float64Array((n - 1) * 2);
     this._L = new Float64Array(n - 1);
-    this._Ls = new Float64Array(n - 1);   // each joint's spring stiffness, fading
+    this._Ls = new Float64Array(n - 1);
     this._s3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     this.clearStats = { capped: 0, pushed: 0, reverted: 0, folded: 0 };
-    this.gatherW = 0;                     // how far the rest shape has let go of the chain for the relaxed one (arm-gather-core.js)
-    this.restBraced = 0;                  // set from outside each tick (Arms.restBrace): 1 drapes on the rod's bends, 2 holds them
-    this.travelling = false;              // set from outside each tick (Arms.underway)
+    this.gatherW = 0;
+    this.restBraced = 0;                  // Arms.restBrace sets 1 to follow rod bends, 2 to hold them.
+    this.travelling = false;              // Set by Arms.underway.
     this._sync();
   }
 
@@ -135,14 +127,13 @@ export class RodArm {
   get len0() { return this.intent.len0; }
   get arc0() { return this.intent.arc0; }
 
-  /* A new rest geometry on the intent arm (a knob moved) builds the rod afresh along it. */
   _sync() {
     const arm = this.intent;
     if (this.restGen === arm.restGen) return;
     drawnRadii(arm, this.k, this.drawRad0);
     this.drawRad.set(this.drawRad0);
     for (let i = 0; i < this.n; i++) this.rad[i] = this.rad0[i] = Math.min(this.drawRad0[i], this.cap);
-    // Its step() is the stock Rod's, so an arm the shared solve leaves out moves exactly as a plain rod would.
+    // Inherits Rod.step for ticks outside the shared solve.
     this.rod = new CoupledRod({ len: arm.len0, rad: this.drawRad0, mass: this.mass }, this.k);
     this.restGen = arm.restGen;
     this.started = false;
@@ -164,26 +155,23 @@ export class RodArm {
   _clampRest(B, L) { return _clampRest.call(this, B, L); }
   _limitSpring(B, L, dt, tw) { return _limitSpring.call(this, B, L, dt, tw); }
 
-  /* After the intent arm's step: the root from its frame, the rest shape from its bends, then the rod's own step.
-     ambient(x, y, z, out) is the water's velocity. */
+  /* Run after the intent arm step. */
   step(dt, ambient) {
     this.prepare(dt, ambient, false);
     this.commit();
   }
 
-  /* step() up to the rod's own step. With join, a started rod skips that step and returns true: the shared solve
-     (rod-coupler-core.js) steps it with her body, at the root frame _q built here, and commit() follows. */
+  /* True leaves stepping to the shared solve using _q. Call commit after either solve. */
   prepare(dt, ambient, join) {
     const arm = this.intent;
     this._joined = false;
     if (arm.valid === false) return false;
     this._sync();
     const rod = this.rod, F = arm.frame, q = frameQuat(F.u, F.v, F.d, this._q);
-    // A root that jumped (a reset, a teleport) laid the intent chain afresh; dragged there, the rod would whip.
+    // Re-seat on a root jump so the new anchor cannot whip the rod.
     if (arm._jumped) { this.started = false; this._ride = null; this._hold = null; }
     this._rest(dt);
     if (!this.started) {
-      // On the intent chain as it lies, which its own contact has already laid clear at full length.
       rod.setRoot(F.p, q, true);
       rod.poseFromPoints(arm.X);
       this._fresh = true;
@@ -195,20 +183,18 @@ export class RodArm {
     return false;
   }
 
-  /* The rest of step() once the rod has stepped, alone or in the shared solve. */
   commit() {
     if (this.intent.valid === false) return;
     const rod = this.rod, resets = rod.resets ?? 0;
-    // Either solve starts a non-finite rod over from its rest pose.
     if (resets !== this._resets) { this._resets = resets; this._fresh = true; }
-    // A rod laid out afresh may lie inside something; that push-out is a placement, not a shove, so it leaves no speed.
+    // Treat fresh contact corrections as placement so they add no velocity.
     this._placed = this._fresh;
     if (this.started) this.P.set(this.X);
     this.X.set(rod.x);
     if (!this.started) this.P.set(this.X);
     this.Q.set(this.P);
     this._radii();
-    // Arm-on-arm contact reads the sucker side before settle does, so it gets this tick's.
+    // Update sucker frames before arm-on-arm contact reads them.
     this._frames();
     this._touched.fill(0);
     this._berth.fill(0);
@@ -229,8 +215,7 @@ export class RodArm {
 
   _radii() {
     this.rod.radii(this.drawRad);
-    // A segment squeezed shorter than girthFloor keeps that girth: contact did the squeezing, and up to 3× its girth (the
-    // rod's own floor) would swell back into whatever squeezed it.
+    // Limit girth after compression so contact cannot swell the arm back into a solid.
     const g = this.k.girthFloor > 0 ? 1 / Math.sqrt(this.k.girthFloor) : Infinity;
     for (let i = 0; i < this.n; i++) {
       this.drawRad[i] = Math.min(this.drawRad[i], this.drawRad0[i] * g);
@@ -238,7 +223,6 @@ export class RodArm {
     }
   }
 
-  /* Each segment's live stretch, and its sucker side from the rod's own frame, as poseFromBends lays it on the posed one. */
   _frames() {
     const rod = this.rod, X = this.X, F = this.intent.frame, f = this._f9, SK = this.SK, l0 = this.intent.len0;
     for (let j = 0; j < this.n - 1; j++) {
@@ -250,16 +234,15 @@ export class RodArm {
     }
   }
 
-  /* The contact this chain lay against this tick, as the intent arm's _feedback takes it. */
+  /* Returns live buffers used by the intent arm's _feedback. */
   get contactHold() { return { X: this.X, touched: this._touched, hit: this._hit }; }
 
-  /* Seat the rod on the intent chain again, at rest. */
   reset() { this.started = false; this._ride = null; this._hold = null; this.rod.gripRate.fill(0); this.rod._gLive = false; }
 
-  /* Ends a gesture's ride at once, without the fade a program taking the arm gets. */
+  /* Clears the ride immediately without the program handover fade. */
   dropRide() { this._ride = null; }
 
-  /* The same report as Arm.health, measured on the rod: lengths against its rest stretch, bends against the intent's limits. */
+  /* Mirrors the Arm.health fields. Lengths use rod rest stretch and bends use intent limits. */
   health() {
     const X = this.X, rod = this.rod, lim = this.intent.lim, n = this.n;
     let nan = 0, lenErr = 0, bend = 0, over = -Infinity, smax = 0, smin = Infinity, px = 0, py = 0, pz = 0;
@@ -281,7 +264,7 @@ export class RodArm {
     return { nan, lenErr, bend, bendOver: over, stretchMax: smax, stretchMin: smin, twistMax: tmax };
   }
 
-  /* J of motion in the rod: its nodes' kinetic energy. */
+  /* J of nodal kinetic energy. */
   kinetic() {
     const rod = this.rod, v = rod.v;
     let e = 0;

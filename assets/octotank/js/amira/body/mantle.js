@@ -3,51 +3,46 @@ import { buildShell, rootPatches, uniqueEdges, restLengths, edgeStrain, signedVo
 import { rigidState, addRigidVelocity, addRigidMomentum, newRigid } from '../arms/rod-coupler-core.js';
 import { ringFrame, ringOffsets, ringFit, ringPoint, ringMotion, turnError, anchorStep, undoImpulse, newFrame, movingSpring } from '../locomotion/stance-core.js';
 
-/* Her pressurized soft body: mantle, head, and arm crown in one shell. Vertex positions live in Jolt's heap and are
-   read in place each frame; with mUpdatePosition off and the body at `origin`, a vertex's local position is world
-   minus origin. */
+/* Jolt soft body; sync() copies heap vertices, world = local + origin (mUpdatePosition off). */
 
 export const MANTLE_KNOBS = {
-  mass: null,             // kg in the soft body; null takes her drawn rest volume at tissueDensity, so a reshape moves it
+  mass: null,             // kg; null uses restVolume × tissueDensity
   tissueDensity: 1040,    // kg/m³
-  pressurePa: null,       // gauge pressure; null takes the shell's own from LEVEL_PRESSURE
-  compliance: 0.002,      // m/N on the mantle's edges, the shear term the same; this and the bend's sit in XPBD's live
-  bendCompliance: 0.1,    // range at her mass, so her skin gives under a press instead of moving her whole
-  headStiffness: 4,       // the head's and crown's compliance is the mantle's divided by these; the crown, all arm-base
-  crownStiffness: 8,      // muscle, is firmer so her roots hold their ring, but not so firm it can't fold through a slot
-  headDensity: 2.5,       // mass per vertex against the mantle's, standing in for the brain capsule and beak
+  pressurePa: null,       // Pa gauge; null uses LEVEL_PRESSURE
+  compliance: 0.002,      // m/N edge/shear
+  bendCompliance: 0.1,    // m/N bend
+  headStiffness: 4,       // compliance divisors
+  crownStiffness: 8,
+  headDensity: 2.5,       // relative vertex mass
   crownDensity: 2.5,
-  bend: 'distance',       // dihedral folds past flat at a hole's lip and the shell explodes; distance does not
+  bend: 'distance',       // dihedral explodes past flat at hole lips
   iterations: 5,
-  damping: 2.0,           // 1/s; stands in for water drag
-  gravityFactor: 0.04,    // slightly heavier than water: cuttlefish tissue without its float is 4% denser than seawater
-  righting: 16,           // 1/s²: the dome's lift per meter of rest height, which rights her and nets to zero
-  rollDamp: 4,            // 1/s: water's drag on her tumbling about a level axis, so righting settles, not swings
-  addedMass: 2,           // water she shoves along, over her body's mass: her springs and arms start her moving slowly, not at a snap
-  addedSpin: 10,          // the same on her turning; high because a one-way arm lends her none of its own turning inertia
-  wetRest: 1,             // share of that water her own springs answer to with nowhere to go; a stroke keeps her bare inertia, or she stalls
+  damping: 2.0,           // 1/s
+  gravityFactor: 0.04,    // 4% denser than seawater
+  righting: 16,           // 1/s²
+  rollDamp: 4,            // 1/s
+  addedMass: 2,           // added water mass multiplier
+  addedSpin: 10,          // added rotational inertia multiplier
+  wetRest: 1,             // 0–1 added-mass share resisted when idle
   vertexRadius: 0.004,
   friction: 0.4,
   pinSpeed: 1.2,          // m/s cap on a pinned root, so one step cannot cross a panel
-  forceK: 4000,           // force drive: an implicit PD pull on each arm's skin patch, in 1/s² and 1/s, so per unit
-  forceDamp: 90,          // mass: the newtons scale with the patch's mass by themselves
-  forceN: 71,             // newtons one arm base can exert, spread over its patch: the in-vivo 40 N on a 0.5 kg body,
-                          // raised with her drawn mass so a stroke still moves her as fast
-  patchRadius: 0.02,      // meters around a root that one arm base grips
-  lateralDamp: 0,         // 1/s across a spring arm's own line when set (0 keeps forceDamp on every axis)
-  strokeK: 400,           // 1/s², a swim crew stroke's undamped spring (armMode 3); forceK's stiffness jerks her
-  breathPa: null,         // muscle pressure per unit of breath depth on the mantle's front; null takes LEVEL_BREATH
+  forceK: 4000,           // 1/s²
+  forceDamp: 90,          // 1/s
+  forceN: 71,             // N per arm patch (40 N scaled to drawn mass)
+  patchRadius: 0.02,      // m around root
+  lateralDamp: 0,         // 1/s across armAxis (0 = forceDamp)
+  strokeK: 400,           // 1/s² undamped swim stroke (armMode 3)
+  breathPa: null,         // Pa per unit breath depth; null uses LEVEL_BREATH
   ...BREATH_KNOBS,
-  rootDroop: 0.6,         // radians below the crown ring's plane that an arm leaves the body
+  rootDroop: 0.6,         // rad below crown ring plane
   ...SHAPE_KNOBS,
 };
 
-/* Gauge pressure per shell, keyed by vertex count: each holds her at about 1.10–1.15× her drawn volume at rest, and a
-   mantle-first squeeze pops back out at all three. The coarsest shell's long edges need more to stay round. */
+/* Pa per vertex count (1.10–1.15× rest volume). */
 export const LEVEL_PRESSURE = { 152: 250, 296: 200, 488: 200 };
 
-/* Calibrated per shell in the sim: the muscle pressure on the breathing skin that moves her volume by its whole
-   amount, so a breath of depth d swings it by d. Stiffer shells (higher rest pressure, fewer edges) need more. */
+/* Pa per vertex count calibrated so breath depth d swings volume by d. */
 export const LEVEL_BREATH = { 152: 11000, 296: 7900, 488: 6100 };
 
 const DRIVES = ['pin', 'force', 'free'];
@@ -70,13 +65,12 @@ export class Mantle {
     this.rest = restLengths(this.shell.positions, this.edges);
     this.restVolume = signedVolume6(this.shell.positions, this.shell.faces) / 6;
     const mass = this.knobs.mass > 0 ? this.knobs.mass : this.restVolume * this.knobs.tissueDensity;
-    // A zero, negative, or endless mass or density from the URL falls back to the canon tissue, never into Jolt.
     this.knobs.mass = mass > 0 && Number.isFinite(mass) ? mass : this.restVolume * MANTLE_KNOBS.tissueDensity;
     this.neighbors = vertexNeighbors(this.shell.faces, this.shell.count);
     this.patches = rootPatches(this.shell.positions, this.roots, this.knobs.patchRadius, this.neighbors);
     this.vertexMass = regionMasses(this.shell, this.knobs);
     this.dome = domeWeights(this.shell.positions, this.vertexMass);
-    this.positions = new Float32Array(this.shell.count * 3);   // local, copied out of the heap each frame
+    this.positions = new Float32Array(this.shell.count * 3);
     this.positions.set(this.shell.positions);
     this._ring = { c: [0, 0, 0], down: [0, -1, 0] };
     this.fieldFit = new BodyFieldFit(this.shell);
@@ -84,39 +78,36 @@ export class Mantle {
     this._areas = new Float32Array(this.shell.count * 3);
     this._acc = new Float32Array(this.shell.count * 3);
     this.pace = { rate: 0, depth: 0 };
-    // Start halfway through the exhale, where the muscles' push crosses zero, so the first tick has no kick.
+    // Start mid-exhale where breath push = 0.
     const a = inhaleShare(this.knobs.breathInhale);
     this.breathT = a + (1 - a) / 2;
-    this.exhale = 0.5;        // 0 drawn in, 1 breathed out
-    this.outflow = 1;         // 0–1, how fast the breath is leaving through the siphon, which flares with it
-    this.armForce = new Float32Array(this.shell.roots.length);   // newtons each arm base pulled with last tick
-    // Per arm: 0 free (its patch is left alone), 1 spring (the patch follows armTarget, its root's target), 2 rigid (the
-    // posture's per-vertex targets), 3 stroke (the spring alone, undamped, toward armTarget). armAxis splits lateralDamp's damper.
+    this.exhale = 0.5;        // 0 inhaled → 1 exhaled
+    this.outflow = 1;         // 0–1 siphon flow
+    this.armForce = new Float32Array(this.shell.roots.length);   // N per arm last tick
+    // armMode: 0 free, 1 spring→armTarget, 2 rigid→targets, 3 undamped stroke→armTarget.
     const arms = this.roots.length;
     this.armMode = new Uint8Array(arms).fill(2);
     this.armCap = new Float32Array(arms).fill(Infinity);
     this.armTarget = new Float64Array(arms * 3);
     this.armAxis = new Float64Array(arms * 3);
-    // A spring arm's target velocity: its damper works against motion relative to a moving target, not to the world.
+    // Target velocity for relative damping in armMode 1.
     this.armVel = new Float64Array(arms * 3);
-    // Locomotion sets armFrame for one tick where armTarget is that arm's point in stance ({ P, kT, dT, kY, dY, kL, dL, holdN });
-    // with all eight set and untouched, the stance keeps the ring's shape in a frame fitted to her roots and holds her as a body.
+    // Locomotion supplies one-tick stance flags. The fitted frame holds only if all eight arm targets still match their stance points.
     this.armFrame = new Uint8Array(arms);
     this.stance = null;
-    this.breathHold = null;   // { exhale, depth, outflow? }: the breathing muscles held at a phase instead of cycling
+    this.breathHold = null;   // { exhale, depth, outflow? }
     this._extra = new Float32Array(this.shell.count * 3);
     this._extraOn = false;
     this._grip = new Float32Array(this.shell.count * 3);
     this._gripOn = false;
-    // Momentum the arms' shared solve gave her beyond the velocity it wrote, added first thing next tick.
+    // Deferred momentum from shared arm solve, applied next tick.
     this._oweP = [0, 0, 0];
     this._oweL = [0, 0, 0];
     this._owed = false;
-    this.wetOff = false;                // her righting: she answers as her bare body while she rolls over
-    this.wetIdle = false;               // nowhere to go, so her springs answer with the water too (Locomotion sets it)
+    this.wetOff = false;                // disables added mass during righting
+    this.wetIdle = false;               // true when idle so springs resist added mass (set by Locomotion)
     this._scratch = new Float32Array(this.shell.count * 3);
     this._delta = new Float64Array(arms * 3);
-    // Mass-weighted shares of the mantle and the head, for the axis between them.
     this._wMantle = Float32Array.from(this.vertexMass, (m, i) => m * this.shell.regions[i * 3]);
     this._wHead = Float32Array.from(this.vertexMass, (m, i) => m * this.shell.regions[i * 3 + 1]);
     this._build();
@@ -142,7 +133,7 @@ export class Mantle {
       settings.AddFace(f);
     }
     J.destroy(f);
-    // One attribute per vertex, blended by region in log space; Jolt gives each constraint the mean of its ends.
+    // Blended in log space per vertex; Jolt averages endpoints per constraint.
     const list = new J.ArraySoftBodySharedSettingsVertexAttributes();
     const attrs = new J.SoftBodySharedSettingsVertexAttributes();
     this.softness = new Float32Array(shell.count);
@@ -183,16 +174,13 @@ export class Mantle {
     this.mp = J.castObject(this.body.GetMotionProperties(), J.SoftBodyMotionProperties);
     const verts = this.mp.GetVertices();
     const base = J.getPointer(verts.at(0));
-    this.stride = (J.getPointer(verts.at(1)) - base) >> 2;      // in floats
+    this.stride = (J.getPointer(verts.at(1)) - base) >> 2;      // floats
     this.posAt = (base >> 2) + (J.SoftBodyVertexTraits.prototype.mPositionOffset >> 2);
     this.velAt = (base >> 2) + (J.SoftBodyVertexTraits.prototype.mVelocityOffset >> 2);
     this.setDrive(this.drive);
     this.sync();
   }
 
-  /* pin: the eight roots carry inverse mass 0 and are moved by velocity. force: every vertex keeps its mass and
-     each arm's patch is pulled toward its target (the posture's, or its spring's) with a newton cap. free: nothing pulls; she drifts and
-     rights herself. `driven` lists whichever vertices are live. */
   setDrive(mode) {
     this.drive = DRIVES.includes(mode) ? mode : 'pin';
     for (const i of this.roots) this.mp.GetVertex(i).mInvMass = this.drive === 'pin' ? 0 : 1 / this.vertexMass[i];
@@ -200,7 +188,7 @@ export class Mantle {
       this.driven = Int32Array.from(this.roots);
       this.drivenArm = Int32Array.from(this.roots, (_, r) => r);
     } else if (this.drive === 'force') {
-      // Each root belongs to its own arm first; on a coarse shell a root can sit in its neighbor's patch.
+      // Roots claim their own arm before neighbors' patches overlap.
       const seen = new Map(this.roots.map((i, r) => [i, r]));
       this.patches.forEach((p, r) => { for (const i of p) if (!seen.has(i)) seen.set(i, r); });
       this.driven = Int32Array.from(seen.keys());
@@ -209,7 +197,7 @@ export class Mantle {
       this.driven = new Int32Array(0);
       this.drivenArm = new Int32Array(0);
     }
-    // Weigh each arm's patch as the vertices it actually drives, so overlapping patches never overspend forceN.
+    // Sum only owned vertices so overlapping patches don't overspend forceN.
     this.patchSize = this.roots.map(() => 0);
     this.patchMass = this.roots.map(() => 0);
     for (let d = 0; d < this.driven.length; d++) { this.patchSize[this.drivenArm[d]]++; this.patchMass[this.drivenArm[d]] += this.vertexMass[this.driven[d]]; }
@@ -217,8 +205,7 @@ export class Mantle {
     for (let d = 0; d < this.driven.length; d++) {
       for (let k = 0; k < 3; k++) fresh[d * 3 + k] = this.positions[this.driven[d] * 3 + k] + this.origin[k];
     }
-    this.targets = fresh;   // world-space, one per driven vertex; the rigid posture rewrites them every tick
-    // A spring arm with no target yet holds where its root is, never the world origin.
+    this.targets = fresh;   // world-space per driven vertex
     const p = [0, 0, 0];
     for (let r = 0; r < this.roots.length; r++) { this.rootWorld(r, p); this.armTarget.set(p, r * 3); }
   }
@@ -226,23 +213,24 @@ export class Mantle {
   setPressurePa(pa) { this.knobs.pressurePa = pa; this.mp.SetPressure(pa * this.restVolume); }
   setIterations(n) { this.knobs.iterations = n; this.mp.SetNumIterations(n); }
 
-  /* Copy the live vertex positions out of the heap (re-read each time: WASM growth swaps the buffer). */
-  sync() {
+  /* Re-reads J.HEAPF32 every call because WASM memory growth swaps the buffer. */
+  sync(revision) {
+    if (revision !== undefined && revision === this.publishedStep && this.publishedMove === this.moved) return this.positions;
     const H = this.J.HEAPF32, p = this.positions, s = this.stride, at = this.posAt;
     for (let i = 0, n = this.shell.count; i < n; i++) {
       const o = at + i * s;
       p[i * 3] = H[o]; p[i * 3 + 1] = H[o + 1]; p[i * 3 + 2] = H[o + 2];
     }
+    this._publishRing();
+    this.publishedStep = this.phys.stepTotal;
+    this.publishedMove = this.moved;
     return p;
   }
 
-  /* Each fixed tick: momentum the shared solve owes her, her breathing muscles, the dome's lift, then every driven vertex toward its world target.
-     Pinned roots keep sliding at whatever velocity they last had (Jolt integrates inverse-mass-0 vertices too), so the
-     velocity is written every tick, after the rest so a pin always wins; the roots' share of the lift is lost. */
-  tick(dt) {
+  /* Writes pin velocities every tick after lift because Jolt integrates mInvMass=0 vertices. */
+  tick(dt, revision) {
     const H = this.J.HEAPF32, s = this.stride, k = this.knobs;
-    this.sync();
-    // The pin drive and the force readout divide by dt; a zero step would write NaN into Jolt's velocities.
+    this.sync(revision);
     if (!(dt > 0)) return;
     if (this._owed) {
       if (this.drive !== 'pin') addRigidMomentum(H, this.posAt, this.velAt, s, this.shell.count, this.vertexMass, this.origin, this._oweP, this._oweL, this._oweScratch ??= newRigid());
@@ -263,7 +251,7 @@ export class Mantle {
       this._extraOn = false;
     }
     if (this._gripOn) {
-      // Braced only if the stance frame runs this tick; neutralized against the positions just synced.
+      // Neutralize net force/torque only when stance frame holds this tick.
       const G = this._grip;
       if (this._stanceReady()) neutralizeAccel(G, this.positions, this.vertexMass, this.shell.count, 'both', this._nspin ??= [0, 0, 0]);
       for (let i = 0, n = this.shell.count; i < n; i++) {
@@ -276,13 +264,12 @@ export class Mantle {
     if (k.rollDamp) this._dampRoll(Math.min(1, k.rollDamp * dt));
     const pin = this.drive === 'pin', F = this._armF ??= new Float64Array(this.roots.length * 3);
     F.fill(0);
-    // A spring arm's whole patch moves by its root's error, so the patch translates and keeps its shape.
     const mode = this.armMode, delta = this._delta, P = this.positions;
     for (let r = 0; r < this.roots.length; r++) {
       const ri = this.roots[r] * 3;
       for (let a = 0; a < 3; a++) delta[r * 3 + a] = this.armTarget[r * 3 + a] - this.origin[a] - P[ri + a];
     }
-    // Implicit in the spring and the damper, so any gain is stable at the fixed step: v' = (v + dt·K·dx) / (1 + dt·D + dt²·K).
+    // Implicit Euler spring-damper: v' = (v + dt·K·dx) / (1 + dt·D + dt²·K).
     const K = k.forceK, D = k.forceDamp, den = 1 + dt * D + dt * dt * K, lat = k.lateralDamp > 0 ? 1 + dt * k.lateralDamp + dt * dt * K : 0;
     const wetDrive = !pin && !this.wetOff && this.wetIdle && k.wetRest > 0 && (k.addedMass > 0 || k.addedSpin > 0);
     const frame = !pin && this._stanceFrame(), sum = wetDrive || frame, mo = this._sMo, rc = this._sFr?.c;
@@ -307,19 +294,16 @@ export class Mantle {
         H[vo] = vx; H[vo + 1] = vy; H[vo + 2] = vz;
       } else {
         const capV = (Math.min(k.forceN, this.armCap[arm]) / this.patchMass[arm]) * dt;
-        // With a moving target: v' = (v + dt·K·dx + dt·D·vt) / den.
         let ux = (H[vo] + dt * K * dx + wx) / den - H[vo], uy = (H[vo + 1] + dt * K * dy + wy) / den - H[vo + 1], uz = (H[vo + 2] + dt * K * dz + wz) / den - H[vo + 2];
-        // A stroke's target rides the vertex: v' = v + dt·K·dx / (1 + dt²·K), so it brakes none of the patch's motion.
+        // Undamped implicit spring: brakes none of patch velocity.
         if (am === 3) { const Ks = k.strokeK, g = (dt * Ks) / (1 + dt * dt * Ks); ux = g * dx; uy = g * dy; uz = g * dz; }
         else if (frame) {
-          // The stance's spring runs in the ring's moving frame, at this vertex's own rigid velocity.
           const v = mo.v, w = mo.w, rx = H[po] - rc[0], ry = H[po + 1] - rc[1], rz = H[po + 2] - rc[2];
           ux = movingSpring(H[vo], v[0] + w[1] * rz - w[2] * ry, dx, K, D, dt) - H[vo];
           uy = movingSpring(H[vo + 1], v[1] + w[2] * rx - w[0] * rz, dy, K, D, dt) - H[vo + 1];
           uz = movingSpring(H[vo + 2], v[2] + w[0] * ry - w[1] * rx, dz, K, D, dt) - H[vo + 2];
         }
         if (lat && am === 1) {
-          // Across the arm's line the damper runs at lateralDamp: the same update with that denominator, minus its axial part.
           const ax = this.armAxis[arm * 3], ay = this.armAxis[arm * 3 + 1], az = this.armAxis[arm * 3 + 2];
           if (ax * ax + ay * ay + az * az > 0.5) {
             let lx = (H[vo] + dt * K * dx) / lat - H[vo], ly = (H[vo + 1] + dt * K * dy) / lat - H[vo + 1], lz = (H[vo + 2] + dt * K * dz) / lat - H[vo + 2];
@@ -345,10 +329,8 @@ export class Mantle {
     else if (wetDrive && (jx || jy || jz || lx || ly || lz)) this._wetDrive(jx, jy, jz, lx, ly, lz);
   }
 
-  /* Forget everything the stance learned before (the last reliable up, any pending flags), so a scenario reset replays. */
   stanceReset() { this._sUp = null; this.armFrame.fill(0); }
 
-  /* True when every arm is on 1 with armTarget still its stance point. */
   _stanceReady() {
     const st = this.stance, n = this.roots.length, T = this.armTarget, on = this.armFrame;
     let all = this.drive === 'force' && !!st?.P;
@@ -359,8 +341,7 @@ export class Mantle {
     return all;
   }
 
-  /* When ready, each patch's error and damped velocity are taken in the frame fitted to her live roots; otherwise the stance points
-     stay world pins. Consumes armFrame. */
+  /* Consumes armFrame. Without a complete matching stance, patch targets stay pinned in world space. */
   _stanceFrame() {
     const st = this.stance, n = this.roots.length, on = this.armFrame;
     const all = this._stanceReady();
@@ -373,7 +354,7 @@ export class Mantle {
       for (let c = 0; c < 3; c++) { Q[a * 3 + c] = st.P[a * 3 + c] - o[c]; X[a * 3 + c] = P[i * 3 + c]; V[a * 3 + c] = H[vo + c]; }
     }
     const f0 = ringFrame(Q, n, this._sF0 ??= newFrame()), O = ringOffsets(Q, n, f0, this._sO ??= new Float64Array(n * 3));
-    // A ring crushed flat keeps the last up it fitted, so the frame can't flip for a tick.
+    // Keep last up when ring is crushed flat to prevent 1-tick flips.
     const fr = ringFit(X, n, O, this._sFr ??= newFrame(), this._sUp);
     if (fr.ok) { this._sUp ??= [0, 0, 0]; this._sUp[0] = fr.u[0]; this._sUp[1] = fr.u[1]; this._sUp[2] = fr.u[2]; }
     ringMotion(X, V, n, this._sMo ??= { v: [0, 0, 0], w: [0, 0, 0] });
@@ -389,8 +370,7 @@ export class Mantle {
     return true;
   }
 
-  /* The shape springs' push (J, and L about the local origin) is taken back as a rigid field, so they only keep the ring's shape;
-     then one rigid hold on the fitted frame moves her as a body. */
+  /* Cancels patch springs' net rigid impulse so only the fitted frame's hold moves her. */
   _stanceHold(jx, jy, jz, lx, ly, lz, dt, wet) {
     const k = this.knobs, st = this.stance, r = this.rigidState(), o = this.origin, cx = r.c[0] - o[0], cy = r.c[1] - o[1], cz = r.c[2] - o[2];
     const J = this._sJ ??= [0, 0, 0], L = this._sL ??= [0, 0, 0], dv = this._sDv ??= [0, 0, 0], dw = this._sDw ??= [0, 0, 0];
@@ -404,7 +384,6 @@ export class Mantle {
     const ax = s.c[0] - r.c[0], ay = s.c[1] - r.c[1], az = s.c[2] - r.c[2];
     v[0] += w[1] * az - w[2] * ay; v[1] += w[2] * ax - w[0] * az; v[2] += w[0] * ay - w[1] * ax;
     turnError(fr, f0, s.turn);
-    // _wetDrive's shares: resting, the hold moves her and the water she drags.
     const sv = wet ? k.wetRest * Math.max(0, k.addedMass) / (1 + Math.max(0, k.addedMass)) : 0;
     const sw = wet ? k.wetRest * Math.max(0, k.addedSpin) / (1 + Math.max(0, k.addedSpin)) : 0;
     s.M = r.M / Math.max(1e-3, 1 - sv);
@@ -416,8 +395,7 @@ export class Mantle {
     this.addRigidVelocity(out.dv, out.dw, s.c);
   }
 
-  /* The springs' rigid push this tick (impulse J and L about the local origin) answered as her body plus the water she drags:
-     only the rigid part is taken back, so a patch still dents and shifts her skin as far as it did. */
+  /* Removes added-mass share of rigid spring impulse while keeping local patch compliance. */
   _wetDrive(jx, jy, jz, lx, ly, lz) {
     const k = this.knobs, r = this.rigidState(), o = this.origin, cx = r.c[0] - o[0], cy = r.c[1] - o[1], cz = r.c[2] - o[2];
     const sv = k.wetRest * Math.max(0, k.addedMass) / (1 + Math.max(0, k.addedMass)), sw = k.wetRest * Math.max(0, k.addedSpin) / (1 + Math.max(0, k.addedSpin));
@@ -428,7 +406,6 @@ export class Mantle {
     this.addRigidVelocity(dv, dw, r.c);
   }
 
-  /* Her rigid state as the shared solve should push against it, with the water she drags; the state itself when she drags none. */
   wetRigid(r) {
     if (this.wetOff) return r;
     const m = 1 + Math.max(0, this.knobs.addedMass), s = 1 + Math.max(0, this.knobs.addedSpin);
@@ -446,14 +423,11 @@ export class Mantle {
     this.breathW.start = this.knobs.breathStart;
   }
 
-  /* Ventilation by her own muscles: the front of the mantle swells on the quick inhale and squeezes in on the slow
-     exhale, as a pressure on that skin alone. Muscles are internal, so the net force and torque come out and breathing
-     never walks or rocks her. Her gas pressure stays at its rest value. */
+  /* Internal breath pressure on front mantle (net force and torque removed). */
   _breathe(dt) {
     const k = this.knobs, pace = breathPace(k, this.pace), hold = this.breathHold;
     let depth = pace.depth;
     if (hold) {
-      // Held: the muscles stay at one phase and depth (a full exhale, a jet's pulse) while the cycle waits.
       depth = Number.isFinite(hold.depth) ? Math.max(0, hold.depth) : 0;
       this.exhale = Number.isFinite(hold.exhale) ? Math.max(0, Math.min(1, hold.exhale)) : 0.5;
       this.outflow = Number.isFinite(hold.outflow) ? Math.max(0, Math.min(1, hold.outflow)) : 0;
@@ -462,7 +436,6 @@ export class Mantle {
       if (!(pace.depth > 0 && pace.rate > 0)) { this.exhale = 0; this.outflow = 0; return; }
       this.breathT = (this.breathT + (dt * pace.rate) / 60) % 1;
       this.exhale = exhaleAt(this.breathT, k.breathInhale);
-      // Water leaves through the funnel only on the exhale, fastest halfway through it.
       this.outflow = this.breathT >= inhaleShare(k.breathInhale) ? 4 * this.exhale * (1 - this.exhale) : 0;
     }
     if (k.breathFull !== this.breathW.full || k.breathStart !== this.breathW.start) this._weighBreath();
@@ -493,8 +466,7 @@ export class Mantle {
     }
   }
 
-  /* Per-vertex accelerations (m/s², count × 3), consumed by the next mantle.tick() whatever order callers tick in.
-     neutral 'both' takes out their net force and torque, 'force' the force alone, false applies them raw. */
+  /* m/s² (count × 3), consumed next tick(); neutral: 'both' | 'force' | false. */
   addAccel(acc, { neutral = 'both' } = {}) {
     const n = this.shell.count, A = this._scratch;
     if (!acc || acc.length < n * 3) return false;
@@ -506,7 +478,7 @@ export class Mantle {
     return true;
   }
 
-  /* A grip's pull (m/s² per vertex), applied raw next tick, or with its net force and turn taken out if the stance frame holds her then. */
+  /* m/s² per vertex, neutralized next tick() if stance frame is active. */
   addGripAccel(acc) {
     const n = this.shell.count, G = this._grip;
     if (!acc || acc.length < n * 3) return false;
@@ -515,8 +487,7 @@ export class Mantle {
     return true;
   }
 
-  /* Arm r's root wrench (N, and N·m about its root) through addAccel raw, so the next tick takes it: on the patch that
-     arm drives (the force drive only), or with `body` on all of her. A pinned drive ignores it. */
+  /* Applies wrench (N, N·m at root) to arm r's patch (or whole body) next tick(); ignored when pinned. */
   addWrench(r, F, T, body = false) {
     if (this.drive === 'pin' || (!body && this.drive !== 'force') || !(r >= 0 && r < this.roots.length)) return false;
     if (this._wFor !== this.driven) {
@@ -532,21 +503,16 @@ export class Mantle {
     return true;
   }
 
-  /* Her rigid state from the heap (rod-coupler-core.js): mass, center, velocity, angular momentum, inertia, spin. */
   rigidState(out) {
     return rigidState(this.J.HEAPF32, this.posAt, this.velAt, this.stride, this.shell.count, this.vertexMass, this.origin, out ?? (this._rigid ??= newRigid()));
   }
 
-  /* Every vertex gains dv + dw × (x − c) before Jolt steps, so this tick's step carries it. False under the pin drive,
-     whose roots ignore it, or for anything not finite. */
   addRigidVelocity(dv, dw, c) {
     if (this.drive === 'pin' || !Number.isFinite(dv[0] + dv[1] + dv[2] + dw[0] + dw[1] + dw[2] + c[0] + c[1] + c[2])) return false;
     addRigidVelocity(this.J.HEAPF32, this.posAt, this.velAt, this.stride, this.shell.count, this.origin, c, dv, dw);
     return true;
   }
 
-  /* The patches her force drive holds toward the world this tick (an arm on 1 or 2), for the arms' shared solve: each
-     patch's center and mass, and the spring's gains per unit mass. Empty under any other drive. */
   springAnchors() {
     const R = this.roots.length, out = this._anchors ??= { n: 0, x: new Float64Array(3 * R), m: new Float64Array(R), K: 0, D: 0 };
     out.n = 0; out.K = this.knobs.forceK; out.D = this.knobs.forceDamp;
@@ -557,7 +523,6 @@ export class Mantle {
     }
     const P = this.positions, o = this.origin, V = this.vertexMass;
     for (let r = 0; r < R; r++) {
-      // A patch whose cap is spent pushes nothing, so it can't brace her against the arms either.
       if (this.armMode[r] === 0 || this.armMode[r] === 3 || !(this.armCap[r] > 0)) continue;
       let m = 0, x = 0, y = 0, z = 0;
       for (const i of this._aVerts[r]) { const w = V[i]; m += w; x += w * P[3 * i]; y += w * P[3 * i + 1]; z += w * P[3 * i + 2]; }
@@ -568,7 +533,7 @@ export class Mantle {
     return out;
   }
 
-  /* Momentum and angular momentum about her center still owed her, taken as a rigid field at the start of the next tick. */
+  /* Queues rigid momentum (dP, dL about COM) for start of next tick(). */
   owe(dP, dL) {
     if (!Number.isFinite(dP[0] + dP[1] + dP[2] + dL[0] + dL[1] + dL[2])) return false;
     const P = this._oweP, L = this._oweL, keep = this._owed ? 1 : 0;
@@ -577,10 +542,9 @@ export class Mantle {
     return true;
   }
 
-  /* Her net weight in water, N: the soft body's, or with `whole` the animal's, since her arms weigh what her body does. */
+  /* N in water (whole doubles mantle mass for arms). */
   weightInWater(whole = false) { return (whole ? 2 : 1) * this.knobs.mass * 9.81 * this.knobs.gravityFactor; }
 
-  /* The unit axis from her head toward the far end of her mantle, from the two regions' mass-weighted centroids. */
   mantleAxis(out = [0, 0, 0]) {
     const P = this.positions, wm = this._wMantle, wh = this._wHead;
     let mx = 0, my = 0, mz = 0, Mm = 0, hx = 0, hy = 0, hz = 0, Mh = 0;
@@ -595,7 +559,6 @@ export class Mantle {
     return out;
   }
 
-  /* The crown ring's span: the mean, least, and greatest distance between opposite roots, live or (rest) at rest. */
   ringSpan(rest = false, out = { mean: 0, min: 0, max: 0 }) {
     const R = this.roots, P = rest ? this.shell.positions : this.positions, half = R.length >> 1;
     let sum = 0, lo = Infinity, hi = 0;
@@ -607,8 +570,7 @@ export class Mantle {
     return out;
   }
 
-  /* Take away a share of her rigid spin about level axes, leaving her yaw rate, drift, and every deformation alone.
-     Spin comes from the full inertia tensor, so a tilted or squashed body's yaw never reads as roll. */
+  /* Damps roll/pitch spin via full inertia tensor so yaw never leaks into roll. */
   _dampRoll(share) {
     const H = this.J.HEAPF32, s = this.stride, m = this.vertexMass, n = this.shell.count;
     let M = 0, cx = 0, cy = 0, cz = 0, vx = 0, vy = 0, vz = 0;
@@ -625,7 +587,6 @@ export class Mantle {
       lx += w * (ry * uz - rz * uy); ly += w * (rz * ux - rx * uz); lz += w * (rx * uy - ry * ux);
       xx += w * rx * rx; yy += w * ry * ry; zz += w * rz * rz; xy += w * rx * ry; xz += w * rx * rz; yz += w * ry * rz;
     }
-    // I = (tr(S) − S) for the second-moment matrix S; solve I·ω = L by its adjugate.
     const a = yy + zz, b = -xy, c = -xz, d = xx + zz, e = -yz, f = xx + yy;
     const A = d * f - e * e, B = c * e - b * f, C = b * e - c * d;
     const det = a * A + b * B + c * C;
@@ -635,19 +596,17 @@ export class Mantle {
     for (let i = 0; i < n; i++) {
       const po = this.posAt + i * s, vo = this.velAt + i * s;
       const rx = H[po] - cx, ry = H[po + 1] - cy, rz = H[po + 2] - cz;
-      // Subtract (ω × r) with ω = (wx, 0, wz).
       H[vo] -= -wz * ry; H[vo + 1] -= wz * rx - wx * rz; H[vo + 2] -= wx * ry;
     }
   }
 
-  /* Turn her by `angle` radians about a world axis through her mass center (the rigid state's), at rest, so righting can be watched. */
   tip(angle, axis = [0, 0, 1]) {
     this.sync();
     const H = this.J.HEAPF32, s = this.stride;
     const l = Math.hypot(axis[0], axis[1], axis[2]);
     if (!(l > 0) || !Number.isFinite(angle)) return;
     this._owed = false;
-    // Counts her explicit moves, so a reader of her pose can tell a jump from motion.
+    // Teleports increment `moved` so sync/readers distinguish jumps from motion.
     this.moved = (this.moved ?? 0) + 1;
     const ax = axis[0] / l, ay = axis[1] / l, az = axis[2] / l;
     const c = Math.cos(angle), sn = Math.sin(angle), t = 1 - c;
@@ -659,7 +618,6 @@ export class Mantle {
       const po = this.posAt + i * s, vo = this.velAt + i * s;
       const x = H[po] - m[0], y = H[po + 1] - m[1], z = H[po + 2] - m[2];
       const dot = ax * x + ay * y + az * z;
-      // Rodrigues: v cos θ + (a × v) sin θ + a (a · v)(1 − cos θ).
       H[po] = m[0] + x * c + (ay * z - az * y) * sn + ax * dot * t;
       H[po + 1] = m[1] + y * c + (az * x - ax * z) * sn + ay * dot * t;
       H[po + 2] = m[2] + z * c + (ax * y - ay * x) * sn + az * dot * t;
@@ -668,10 +626,10 @@ export class Mantle {
     this.sync();
   }
 
-  /* The force (N) each arm base pulled its patch with last tick, as x, y, z per arm; null before the first tick. */
+  /* Last tick's patch force (N, x/y/z per arm), or null before first tick. */
   get armForces() { return this._armF ?? null; }
 
-  /* Into out, the force (N) armMode 3 puts on arm r's patch this tick at step dt, by the patch update tick() applies. */
+  /* Expected armMode 3 force (N) for arm r at step dt. */
   strokeForce(r, dt, out) {
     const k = this.knobs, i = this.roots[r] * 3, P = this.positions, o = this.origin, T = this.armTarget;
     const dx = T[r * 3] - o[0] - P[i], dy = T[r * 3 + 1] - o[1] - P[i + 1], dz = T[r * 3 + 2] - o[2] - P[i + 2], l = Math.hypot(dx, dy, dz);
@@ -680,7 +638,6 @@ export class Mantle {
     return out;
   }
 
-  /* World position of a root vertex right now (the arms hang off these). */
   rootWorld(r, out) {
     const i = this.roots[r] * 3;
     out[0] = this.positions[i] + this.origin[0];
@@ -689,13 +646,14 @@ export class Mantle {
     return out;
   }
 
-  /* The crown ring's world center and its unit normal pointing out of her underside, from the live roots. */
-  ring() {
+  /* { c, down } from last sync(), with down pointing out of the crown’s underside. */
+  ring() { return this._ring; }
+
+  _publishRing() {
     const R = this.roots, P = this.positions, m = R.length, o = this.origin, out = this._ring;
     let cx = 0, cy = 0, cz = 0;
     for (const i of R) { cx += P[i * 3]; cy += P[i * 3 + 1]; cz += P[i * 3 + 2]; }
     cx /= m; cy /= m; cz /= m;
-    // Roots turn from +x toward +z, clockwise seen from above, so the summed cross products point down.
     let dx = 0, dy = 0, dz = 0;
     for (let k = 0; k < m; k++) {
       const a = R[k] * 3, b = R[(k + 1) % m] * 3;
@@ -704,21 +662,18 @@ export class Mantle {
       dx += ay * bz - az * by; dy += az * bx - ax * bz; dz += ax * by - ay * bx;
     }
     const l = Math.hypot(dx, dy, dz);
-    if (l > 1e-12) { out.down[0] = dx / l; out.down[1] = dy / l; out.down[2] = dz / l; }
+    if (Number.isFinite(l) && l > 1e-12) { out.down[0] = dx / l; out.down[1] = dy / l; out.down[2] = dz / l; }
     out.c[0] = cx + o[0]; out.c[1] = cy + o[1]; out.c[2] = cz + o[2];
     return out;
   }
 
-  /* Her body's up in world space: the crown ring's normal, flipped. */
   up(out = [0, 0, 0]) {
     const d = this.ring().down;
     out[0] = -d[0]; out[1] = -d[1]; out[2] = -d[2];
     return out;
   }
 
-  /* Root r's frame for the arm hung on it: p its world position, n the unit direction the arm leaves along (outward
-     from the crown ring, tipped down by rootDroop), t the unit tangent around the ring with r increasing.
-     r = 0 is front-right and r grows around her right side, so 3 is back-right and 7 front-left. */
+  /* Root r frame: { p: world pos, n: outward unit dir tilted by rootDroop, t: CW tangent }. */
   rootFrame(r, out = {}) {
     const p = out.p ?? (out.p = [0, 0, 0]), n = out.n ?? (out.n = [0, 0, 0]), t = out.t ?? (out.t = [0, 0, 0]);
     this.rootWorld(r, p);
@@ -730,7 +685,6 @@ export class Mantle {
     const l = Math.hypot(rx, ry, rz);
     if (l > 1e-9) { rx /= l; ry /= l; rz /= l; }
     else {
-      // A ring crushed to a point has no outward; fall back to the root's rest bearing.
       const az = (2 * Math.PI * (r + 0.5)) / this.roots.length;
       rx = Math.cos(az); ry = 0; rz = Math.sin(az);
     }
@@ -744,7 +698,7 @@ export class Mantle {
     return out;
   }
 
-  /* Her head's axes in world space, from the crown ring: f toward her front pair, u her up, s her right side. */
+  /* World axes { f: forward, u: up, s: right } from crown ring. */
   bodyFrame(out = {}) {
     const f = out.f ?? (out.f = [1, 0, 0]), u = out.u ?? (out.u = [0, 1, 0]), sd = out.s ?? (out.s = [0, 0, 1]);
     const { c, down } = this.ring(), P = this.positions, o = this.origin, a = this.roots[0] * 3, b = this.roots[this.roots.length - 1] * 3;
@@ -783,7 +737,6 @@ export class Mantle {
   }
 }
 
-/* Each vertex's mass in kg, by region density, summing to the body's mass. */
 function regionMasses(shell, k) {
   const out = new Float32Array(shell.count);
   let total = 0;

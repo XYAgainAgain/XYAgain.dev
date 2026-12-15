@@ -1,17 +1,14 @@
-/* Learning bookkeeping: opinions that move on surprise, their slow forgetting, and tactic skill as two bounded
-   tallies chosen between by Thompson sampling. Pure functions and one small class; nothing here reads a clock. */
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 const part = (x) => (Number.isFinite(+x) ? clamp(+x, 0, 1) : 0);
 
-/* One meaningful encounter judged alone, −1–1. Each part is 0–1: varied play or a satisfying discovery, a completed
-   intended result (true or 1), repeated obstruction, noxious discomfort. A part that isn't a number counts as 0. */
+/* Returns −1–1; inputs 0–1 (non-numbers count as 0). */
 export function encounterOutcome({ varied = 0, completed = 0, obstruction = 0, noxious = 0 } = {}, T) {
   const L = T.learn;
   return clamp(L.varied * part(varied) + L.completed * part(completed) - L.obstruction * part(obstruction) - L.noxious * part(noxious), -1, 1);
 }
 
-/* The outcome's valid parts clamped 0–1, or null when none is a number, so a malformed report teaches nothing. */
+// Returns null when no outcome part is usable, so malformed reports teach nothing.
 export function cleanOutcome(o) {
   if (!o || typeof o !== 'object') return null;
   let out = null;
@@ -19,8 +16,6 @@ export function cleanOutcome(o) {
   return out;
 }
 
-/* Opinion moves by `step` of the surprise (outcome − expectation), at most `cap`; the expectation moves `expect` of the
-   way to the outcome. Julia's opinion takes the whole surprise up to juliaCap. Returns the new pair and the surprise. */
 export function learnOpinion({ opinion = 0, expectation }, outcome, T, julia = false) {
   const L = T.learn, step = julia ? L.juliaStep : L.step, cap = julia ? L.juliaCap : L.cap;
   const e = Number.isFinite(expectation) ? expectation : L.baseline, o = clamp(outcome, -1, 1), surprise = o - e;
@@ -31,16 +26,14 @@ export function learnOpinion({ opinion = 0, expectation }, outcome, T, julia = f
   };
 }
 
-/* Her baseline, the slow average every kind's expectation starts from. */
 export const nextBaseline = (baseline, outcome, T) => baseline + T.learn.baselineRate * (clamp(outcome, -1, 1) - baseline);
 
-/* Over `days`, opinion drifts decayPerDay toward neutral and the expectation as much back toward the baseline. */
 export function forget({ opinion, expectation }, days, baseline, T) {
   const k = Math.pow(1 - T.learn.decayPerDay, Math.max(0, days));
   return { opinion: opinion * k, expectation: baseline + (expectation - baseline) * k };
 }
 
-/* Standard normal and gamma (Marsaglia–Tsang, shape ≥ 1) from a uniform source `u` in [0, 1). */
+/* Marsaglia–Tsang (shape ≥ 1); u in [0, 1). */
 function normal(u) {
   const a = Math.max(1e-12, u()), b = u();
   return Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * b);
@@ -60,8 +53,6 @@ function gamma(shape, u) {
 
 export const betaDraw = (a, b, u) => { const x = gamma(a, u), y = gamma(b, u); return x / (x + y); };
 
-/* Per mechanism and tactic, favorable and unfavorable tallies from 1 and 1. Evidence above that pair is capped at
-   skillCap (both sides scaled together) and halves every skillHalfLife seconds. */
 export class SkillBook {
   constructor(T) { this.T = T; this.m = new Map(); }
 
@@ -72,7 +63,7 @@ export class SkillBook {
     return s;
   }
 
-  /* The tactic whose drawn success estimate is highest; ties keep the earlier tactic in `tactics`. */
+  /* Thompson-sampled tactic; ties keep earlier entry. */
   choose(mech, tactics, u) {
     let best = null, top = -1;
     for (const t of tactics) {
@@ -95,8 +86,6 @@ export class SkillBook {
     for (const s of this.m.values()) { s.good = 1 + (s.good - 1) * k; s.bad = 1 + (s.bad - 1) * k; }
   }
 
-  /* A late reward shared back along the episode's last `trail` tactic choices, newest weight 1, then ×trailDecay each
-     step back, normalized to `amount`. */
   credit(trail, amount = 1) {
     const L = this.T.learn, last = trail.slice(-L.trail);
     let total = 0;

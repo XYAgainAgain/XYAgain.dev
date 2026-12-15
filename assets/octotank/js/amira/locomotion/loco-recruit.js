@@ -3,9 +3,8 @@ import {
 } from './locomotion-core.js';
 
 const { idle: IDLE, seek: SEEK, planted: PLANTED, recover: RECOVER, station: STATION, busy: BUSY, cool: COOL } = ROLE;
-// A pool arm's word for its suckers in Arms.assigned: INTENT none; an arm left without a word resolves to touch.
+// Arms.assigned word for a pool arm: intent none; no word resolves to touch.
 export const QUIET = Object.freeze({ intent: 0 });
-// A feeler keeps its place on her leading side until another arm leads by this much more.
 const FEELER_KEEP = 0.25;
 
 /* Sleepy: resting, held in her den, or for sleepyWake after a rest of sleepyLong or more, as she wakes. */
@@ -19,12 +18,10 @@ export function _sleepTick() {
   this.sleepy = rest || this.time < this._wakeUntil;
 }
 
-/* What each pool arm means with its suckers and how much life it keeps: while she travels, feelers on her leading side at touch,
-   the rest low on initiative, turned off her travel and the crew, quiet on the floor (on a climb their touch helps her hang). */
+/* Pool arms: feelers lead at touch, the rest sit low on initiative and quiet (not on a climb: touch helps her hang). */
 export function _lives(d) {
   const k = this.knobs, A = this.arms, n = this.n, F = this.feeler, out = A.assigned, rank = this._rank ??= [], lead = this._leadS ??= new Float64Array(n);
   const pool = (a) => this.task[a] === null && !A.arms[a].goal && (A.owner?.[a] ?? 'idle') === 'idle' && (this.role[a] === IDLE || this.role[a] === RECOVER || this.role[a] === COOL);
-  // The leading arms (outward bearing along the travel) feel ahead, a feeler keeping its place by FEELER_KEEP.
   const want = d && !this.sleepy ? Math.max(0, Math.round(k.feelers)) : 0, hang = !!d && this._climbing(d);
   rank.length = 0;
   for (let a = 0; a < n; a++) if (want && pool(a)) { lead[a] = this._lead(a) + (F[a] ? FEELER_KEEP : 0); rank.push(a); }
@@ -33,21 +30,20 @@ export function _lives(d) {
   for (let i = 0; i < Math.min(want, rank.length); i++) F[rank[i]] = 1;
   for (let a = 0; a < n; a++) {
     const arm = A.arms[a], quiet = !!d && !F[a] && pool(a), still = k.restQuiet && !!A.resting && pool(a);
-    // Only its own words: anything else written into assigned (a fixture's job) stands.
+    // Only its own words; a fixture's stand.
     if (out && (out[a] === null || out[a] === QUIET)) out[a] = A.owner?.[a] === 'reflex' || ((quiet || still) && !hang) ? QUIET : null;
     this._life(arm, quiet ? Math.max(0.05, k.restInitiative) : 1);
     arm.avoid = quiet ? this._avoid(a) : null;
   }
 }
 
-/* The curiosity break: an assigned arm's fresh touch, scored by its curiosity, earns one within breakAllowed's limits; the arm
-   suspends its task, reaches and tastes the thing at touch, and resumes after. */
+/* A fresh touch scored by curiosity earns an assigned arm a break (within breakAllowed's limits): suspend, taste, resume. */
 export function _breaks(d, turning) {
   const k = this.knobs, A = this.arms;
   if (this.breakArm >= 0) {
     const a = this.breakArm, arm = A.arms[a], b = this.breakLog[this.breakLog.length - 1], P = this._breakP, r = arm.frame.p;
     b.ticks++; b.alongSum += this.state.along; b.plantedSum += this.state.planted;
-    // Out of reach once she has carried it past the arm's length, or past its start distance when it began farther than that.
+    // Out of reach: carried past the arm's length, or past its start distance if that was farther.
     const far = Math.hypot(P[0] - r[0], P[1] - r[1], P[2] - r[2]) > Math.max(arm.length, b.d0) + 0.1;
     const grip = !!A.episodes?.[a]?.h, taken = this._breakTaken(a, b);
     const why = !d ? 'desire ended' : this.time - b.t0 >= k.breakMax ? 'breakMax' : far ? 'out of reach' : grip ? 'gripped' : taken ? 'taken' : b.goal && !arm.goal ? 'tasted' : null;
@@ -66,13 +62,12 @@ export function _breaks(d, turning) {
   }
 }
 
-/* Whether something else has the break's arm: another goal, a grip, a reflex, a hold, or a whole-body mode. */
 export function _breakTaken(a, b) {
   const A = this.arms, goal = A.arms[a].goal, owner = A.owner?.[a];
   return (!!goal && !(b?.goal && goal === b.goal)) || !!A.episodes?.[a]?.h || owner === 'reflex' || owner === 'held' || owner === 'mode';
 }
 
-/* Ends the break under way, however it ends: only its own reach is let go, and its task resumes if the break still holds it. */
+/* Only the break's own reach is let go; its task resumes if the break still holds it. */
 export function _breakEnd(why) {
   const a = this.breakArm;
   if (a < 0) return;
@@ -88,14 +83,14 @@ export function _breakEnd(why) {
   }
 }
 
-/* The touch's novelty as it was tasted: the familiarity record already counts this tick's touch. */
+/* The familiarity record already counts this tick's touch. */
 export function _novelty(o) {
   const A = this.arms, fam = A.familiar, g = o.arm * A.S + o.seg;
   const key = A.touchKind?.[g] === 3 ? 'self' : A.touchEntry?.[g] ?? A.touchTaste?.[g], e = fam?.m?.get(key);
   return e ? Math.pow(0.5, Math.max(0, e.s - this._dt) / Math.max(1e-3, A.suckerKnobs?.familiarTime ?? 40)) : 1;
 }
 
-/* Arm a is the hold she can't spare: anything the slot holds her by, or a wall hold with no spare beyond minWallHolds. */
+/* Arm a is the hold she can't spare: a slot hold, or a wall hold with no spare beyond minWallHolds. */
 export function _lastHold(a) {
   if (this.task[a] === 'squeeze') return true;
   const role = this.role[a];
@@ -104,8 +99,7 @@ export function _lastHold(a) {
   return !pull || pull.walls - 1 < this.knobs.minWallHolds;
 }
 
-/* Its stroke lets go (a planted foot through the voluntary peel) and it reaches the touched point briefly, a reach keeping any toy
-   it meets a discovery rather than a grip. No claim: whatever would take the arm skips one on a break. */
+/* Releases its stroke and reaches the touched point; no claim, so whatever would take the arm skips a breaking one. */
 export function _breakStart(a, o, score, d) {
   const A = this.arms, arm = A.arms[a], role = this.role[a], owner = A.owner?.[a] ?? 'idle';
   if (!(owner === 'idle' || owner === 'stroke') || A.episodes?.[a]?.h || (arm.goal && arm.goal.loco !== this)) return false;
@@ -130,13 +124,13 @@ export function _breakStart(a, o, score, d) {
   return true;
 }
 
-/* How far arm a's outward bearing points along her travel (−1 to 1). */
+/* −1 to 1 along her travel. */
 export function _lead(a) {
   const rf = this.mantle.rootFrame(a, this._rf), nl = Math.hypot(rf.n[0], rf.n[2]);
   return nl > 1e-6 ? (rf.n[0] * this.dFlat[0] + rf.n[2] * this.dFlat[2]) / nl : 0;
 }
 
-/* What arm a's wander should turn from: her travel, and the crew's arms near it, as one direction at most 1 long. */
+/* One direction at most 1 long. */
 export function _avoid(a) {
   const V = this._avoidV[a], A = this.arms, p = this.mantle.rootWorld(a, this._p3);
   V[0] = this.dFlat[0] * 0.7; V[1] = 0; V[2] = this.dFlat[2] * 0.7;
@@ -151,26 +145,24 @@ export function _avoid(a) {
   return V;
 }
 
-/* Each tick starts with no word on any arm's suckers; _lives says it again if the controller runs this tick, so a mode
-   holding her body (a jet, her den) never inherits a quiet arm from before it. */
+/* Cleared each tick; _lives says it again if the controller runs, so a mode holding her body never inherits a quiet arm. */
 export function _quietOff() {
   const out = this.arms.assigned;
   if (out) for (let a = 0; a < this.n; a++) if (out[a] === QUIET) out[a] = null;
 }
 
-/* Sets an arm's wander rate; on a rise, a pick that low initiative put off past wanderMax comes due within it. */
+/* On a rise, a pick that low initiative put off past wanderMax comes due within it. */
 export function _life(arm, ini) {
   if (ini > arm.initiative && arm.wanderAt > arm.time + arm.knobs.wanderMax) arm.wanderAt = arm.time + arm.knobs.wanderMax;
   arm.initiative = ini;
 }
 
-/* The recruiter switched off live. */
 export function _recruitOff() {
   this._recruitWas = false;
   this._poolOff('recruit off');
 }
 
-/* Every assignment ends, a break with them, and every arm gets its own life back; only the recruiter's own quiet words are cleared. */
+/* Ends every assignment and the break; only the recruiter's own quiet words are cleared. */
 export function _poolOff(why) {
   const out = this.arms.assigned;
   for (let a = 0; a < this.n; a++) this._unassign(a, why);
@@ -183,7 +175,7 @@ export function _poolOff(why) {
   }
 }
 
-/* Gives arm a a task, or (null) returns it to the pool; each counts as one change, recorded with its reason. */
+/* Null returns the arm to the pool. */
 export function _assign(a, task, why) {
   const was = this.task[a];
   if (was === task && !(this.suspT[a] === this.suspT[a])) return;
@@ -196,8 +188,7 @@ export function _assign(a, task, why) {
 
 export function _unassign(a, why) { if (this.task[a] !== null) this._assign(a, null, why); }
 
-/* Whether arm a may answer a mode's request (the squeeze's sends, the climb's holds): with the recruiter on, a pool or crew arm or
-   one already on that task, never one suspended or on a break. The mode keeps its own picker; this only says who is free. */
+/* A pool or crew arm or one on that task, never suspended or on a break; the mode keeps its own picker. */
 export function freeFor(a, task) {
   if (!this.knobs.recruit) return true;
   if (this.suspT[a] === this.suspT[a] || a === this.breakArm) return false;
@@ -205,15 +196,14 @@ export function freeFor(a, task) {
   return t === null || t === 'stroke' || t === task;
 }
 
-/* A mode's request granted. A quiet word _lives wrote earlier this tick goes with it: the mode's goal speaks now. */
+/* The mode's goal speaks now, so a quiet word _lives wrote this tick goes. */
 export function grant(a, task, why) {
   if (!this.knobs.recruit) return;
   this._assign(a, task, why);
   if (this.arms.assigned?.[a] === QUIET) this.arms.assigned[a] = null;
 }
 
-/* Each tick, before anything moves: an assigned stroke arm something stronger now holds (a reflex, a grip, a whole-body mode,
-   the righting, anything else's goal) is suspended, and resumes if let go within resumeWindow; past it, back to the pool. */
+/* Before anything moves: an assigned stroke arm something stronger holds is suspended, resumed if let go within resumeWindow, else pooled. */
 export function _interrupts() {
   const k = this.knobs, A = this.arms, now = this.time, m = this.mantle;
   const whole = this.hold ? 'hold' : this.flipped ? 'righting' : this.pose.rigid || m.drive !== 'force' || !k.enabled ? 'off' : null;
@@ -231,8 +221,6 @@ export function _interrupts() {
   }
 }
 
-/* The tasks a mode holds an arm for follow its role: a station is the climb's hold, the slot's, or a turn's; a stroke the
-   squeeze sends is the squeeze's. When the role ends, so does the task. */
 export function _modeTasks() {
   const sq = this.modes.get('squeeze'), pull = this.modes.get('pull'), threading = !!sq?.active && this.desire === sq.desire;
   for (let a = 0; a < this.n; a++) {
@@ -247,7 +235,6 @@ export function _modeTasks() {
   }
 }
 
-/* How much arm a would help the stroke its mode chooses for it now. */
 export function _use(a) {
   const rf = this.mantle.rootFrame(a, this._rf), n = this._nf, nl = Math.hypot(rf.n[0], rf.n[2]);
   if (!(nl > 1e-6)) return -Infinity;
@@ -257,8 +244,7 @@ export function _use(a) {
   return mode.usefulness(this, a, n);
 }
 
-/* Every recruitEvery while a desire runs, the crew for wantPushers pushing at once, incumbents first. On the floor a member
-   recovering from a stroke keeps its seat beside the want; on a climb the idle arms are the climb's reserve for its holds. */
+/* Every recruitEvery: the crew for wantPushers, incumbents first. On the floor a recovering member keeps its seat; on a climb idle arms are the climb's reserve. */
 export function _recruit(d, helpMin) {
   const k = this.knobs, A = this.arms, n = this.n;
   if (!d) return;
@@ -270,7 +256,6 @@ export function _recruit(d, helpMin) {
     S[a] = -Infinity; E[a] = 0; Q[a] = 0;
     const t = this.task[a], role = this.role[a], g = A.arms[a].goal;
     if ((t !== null && t !== 'stroke') || a === this.breakArm) continue;
-    // Suspended, it keeps its assignment but no seat; the crew is backfilled meanwhile.
     if (t === 'stroke' && this.suspT[a] === this.suspT[a]) continue;
     const stroking = (role === SEEK || role === PLANTED) && !!g && g.loco === this;
     if (t === 'stroke') {
@@ -283,7 +268,7 @@ export function _recruit(d, helpMin) {
     E[a] = S[a] >= helpMin - (Q[a] ? k.keepBonus : 0) ? 1 : 0;
   }
   const climbing = this._climbing(d);
-  // An incumbent kept by the margin but under helpMin can't stroke, so any newcomer that can takes its seat.
+  // An incumbent kept by the margin but under helpMin can't stroke, so a newcomer that can takes its seat.
   const able = this._able ??= new Uint8Array(n);
   for (let a = 0; a < n; a++) able[a] = S[a] >= helpMin ? 1 : 0;
   const crew = pickCrew(S, E, Q, wantPushers(d.urgency, k) + (climbing ? 0 : resting), k.keepBonus, this._crew, able);
@@ -296,8 +281,7 @@ export function _recruit(d, helpMin) {
   }
 }
 
-/* An idle arm under the recruiter: only an assigned one strokes, once its wait is up, strokeStagger has passed since any
-   stroke began, and fewer than the want are seeking or planted. With nowhere to go it may still hold her as a station. */
+/* An idle arm strokes only if assigned, waited out, staggered, and under the want; with nowhere to go it may hold as a station. */
 export function _ready(a, dt, d, helpMin, active) {
   const k = this.knobs, A = this.arms;
   if (!this.canPlant || this.flipped) return;

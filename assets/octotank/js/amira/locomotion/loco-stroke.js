@@ -4,9 +4,8 @@ import {
 } from './locomotion-core.js';
 import { IDLE, SEEK, PLANTED, RECOVER, STATION, COOL, QUIET } from './loco-recruit.js';
 
-/* The floor push: a foot near the body behind the travel, a rest length that grows, a release at full extension.
-   Other modes (the climb's pull) register beside it with the same five calls, plus optional hooks: choose, release,
-   travel, arrived, finish, holdStation, cap (a planted arm's cap), and describe (the Gait line while a mode holds her). */
+/* Modes (the climb's pull) register beside it with the same five calls plus optional hooks:
+   choose, release, travel, arrived, finish, holdStation, cap (a planted arm's cap), describe (the Gait line). */
 export const PUSH = {
   name: 'push',
   usefulness: (loco, a, n) => usefulness(n, loco.dFlat, loco.knobs.pairWeights[a] ?? 1, loco.lat, loco.knobs.steer),
@@ -21,8 +20,7 @@ export const PUSH = {
   accept(loco, a, o) {
     const k = loco.knobs, arm = loco.arms.arms[a], mid = arm.arc0[o.seg] + arm.len0[o.seg] / 2;
     if (!(Math.abs(mid - k.footArc) <= k.footTol)) return false;
-    // Any furniture face will do, the floor or a wall she's backed against, as long as the foot lies behind her: its line
-    // to the root must point along the travel.
+    // Any furniture face will do, as long as the foot lies behind her: its line to the root points along the travel.
     const p = loco.mantle.rootWorld(a, loco._p3), ux = p[0] - o.p[0], uy = p[1] - o.p[1], uz = p[2] - o.p[2], l = Math.hypot(ux, uy, uz);
     return l > 1e-6 && (ux * loco.dFlat[0] + uz * loco.dFlat[2]) / l >= k.helpMin;
   },
@@ -30,8 +28,7 @@ export const PUSH = {
   max: (loco, a) => ellMax(loco.arms.arms[a].len0, loco.arms.arms[a].lamMax, loco.anchorSeg[a], loco.knobs.extend),
 };
 
-/* Any role outside a stroke gives the arm's claim back, however the stroke ended; the assignment outlives it, and an
-   arm back from a stroke draws its wait before the next. */
+/* Any role outside a stroke gives the arm's claim back; the assignment outlives it, and an arm back from a stroke draws its wait before the next. */
 export function _set(a, role) {
   this.role[a] = role; this.roleT[a] = 0;
   if (role === STATION && this.knobs.stationCalmZero) this._calmT = 0;
@@ -44,7 +41,6 @@ export function _idle(a, dt, d, helpMin, crowdF, widen) {
   const k = this.knobs, A = this.arms;
   if (!this.canPlant || this.flipped) return;
   if (!d) {
-    // Settled: an idle arm sealed on the furniture may hold her where she is.
     if (this.state.stations >= k.stations || !(A.anchorCount?.[a] > 0) || !fires(this.rng[a], k.stationRate, dt)) return;
     const o = A.anchorList[a][0];
     if (this._plant(a, o)) { this.ell[a] = this.chord[a]; this._set(a, STATION); this.state.stations++; }
@@ -60,7 +56,6 @@ export function _idle(a, dt, d, helpMin, crowdF, widen) {
   if (!(use >= helpMin) || !fires(this.rng[a], hazard(d.urgency, use, crowdF, k, widen), dt)) return;
   const foot = this._t3, opts = mode.seek(this, a, rf.p, n, foot);
   if (!opts) { this._set(a, COOL); return; }
-  // A stroke never takes an arm a stronger owner holds.
   if (A.claim && !A.claim(a, 'stroke')) return;
   const arm = A.arms[a];
   const speed = lerp(arm.knobs.reachSpeed, arm.knobs.bendSpeedMax, d.urgency);
@@ -98,7 +93,7 @@ export function _plant(a, o) {
   this.holdF[a] = o.force ?? 0;
   this.lostT[a] = 0; this.slipT[a] = 0;
   this.chord[a] = this._chordNow(a);
-  // A plant made after _lives (a listener's top-up or dab) must not keep a pool arm's quiet word through this step.
+  // A plant made after _lives (a listener's top-up or dab) drops a pool arm's quiet word.
   if (this.knobs.recruit && A.assigned?.[a] === QUIET) A.assigned[a] = null;
   return true;
 }
@@ -108,7 +103,7 @@ export function _chordNow(a) {
   return Math.hypot(p[0] - this.anchorP[a * 3], p[1] - this.anchorP[a * 3 + 1], p[2] - this.anchorP[a * 3 + 2]);
 }
 
-/* The anchor's segment and its two neighbors: lost only when none of them has a sealed sucker for anchorGrace. */
+/* The anchor's segment and its two neighbors: lost only when none has a sealed sucker for anchorGrace. */
 export function _anchorHold(a, dt) {
   const A = this.arms, list = A.anchorList?.[a], cnt = A.anchorCount?.[a] ?? 0, s = this.anchorSeg[a];
   let f = 0;
@@ -132,7 +127,7 @@ export function _planted(a, dt, d, helpMin) {
   W.ell = this.ell[a]; W.max = this.max[a]; W.chord = c; W.along = along; W.helpMin = helpMin; W.lostT = this.lostT[a];
   W.grace = k.anchorGrace; W.t = this.roleT[a]; W.tMax = k.strokeMax;
   let why = mode.release ? mode.release(this, a, c) : releaseReason(W);
-  // Under loads a floor push lets its foot go short of the pop when strokeSpan asks; a climb's or squeeze's holds keep their own rules.
+  // Floor pushes let go at strokeSpan; climb and squeeze holds keep their own rules.
   if (!why && k.recruit && k.strokeSpan > 0 && mode === PUSH && this.arms.rodKnobs?.seals && this.arms.sealAnat?.[a] >= k.strokeSpan) why = 'span';
   if (why) return this._release(a, why);
   const st = this.state;
@@ -152,15 +147,14 @@ export function _station(a, d, dt, turning) {
   for (const m of this._modeList) if (m.holdStation?.(this, a)) return this.lostT[a] > k.anchorGrace ? this._release(a, 'lost') : undefined;
   // Turning, a station's line gives way and only its tangential term pulls; at rest it holds its length.
   if (turning) this.ell[a] = this.chord[a];
-  // With somewhere to go a station passes no force (its rest length is the chord) and soon lets go.
+  // With somewhere to go a station passes no force (rest length is the chord) and lets go.
   if (d) { this.ell[a] = this.chord[a]; if (this.roleT[a] > 0.3) this._release(a, 'done'); return; }
   if (this.lostT[a] > k.anchorGrace) return this._release(a, 'lost');
   if (this.roleT[a] > k.stationMax || (this._calmT > k.stationLinger && (k.stationCalmCmd ? !Number.isFinite(this.pose.command) : !this.pose.command))) return this._release(a, 'done');
   if (this.anchorN[a * 3 + 1] > k.floorCos) this.state.floorT += dt;
 }
 
-/* A firm station seals its foot on purpose (arms.js holds those suckers hard), so the flicker can't lose it; what
-   can is the arm's point there sliding off the anchor, which counts toward anchorGrace as a lost seal does. */
+/* A firm station seals on purpose (arms.js holds those suckers hard); what can lose it is the arm's point sliding off the anchor, which counts toward anchorGrace like a lost seal. */
 export function _firm(a, dt) {
   const k = this.knobs, g = this.arms.arms[a].goal;
   if (g?.loco === this && g.kind === 'plant') g.firm = !!k.stationFirm;
@@ -184,7 +178,6 @@ export function _spring(a, eYaw, cap) {
   }
   m.armTarget[a * 3] = out[0]; m.armTarget[a * 3 + 1] = out[1]; m.armTarget[a * 3 + 2] = out[2];
   m.armAxis[a * 3] = u[0]; m.armAxis[a * 3 + 1] = u[1]; m.armAxis[a * 3 + 2] = u[2];
-  // A stroke's target runs along the line at the rest length's rate; a station's stands still.
   const r = this.role[a] === PLANTED ? this.rate[a] : 0;
   m.armVel[a * 3] = u[0] * r; m.armVel[a * 3 + 1] = u[1] * r; m.armVel[a * 3 + 2] = u[2] * r;
   m.armCap[a] = Math.max(0, cap);
@@ -206,7 +199,7 @@ export function _release(a, why) {
   this._set(a, role === SEEK ? COOL : role === STATION ? IDLE : RECOVER);
 }
 
-/* Hold arm a on one of its anchors ({ seg, p, n, force, taste }) as a station; false if the arm can't be had. */
+/* The anchor is { seg, p, n, force, taste }; false if the arm can't be had. */
 export function plantStation(a, anchor) {
   if (!anchor || this.role[a] !== IDLE || !this._plant(a, anchor)) return false;
   this.ell[a] = this.chord[a];
@@ -215,7 +208,7 @@ export function plantStation(a, anchor) {
   return true;
 }
 
-/* Plant every arm already sealed on the furniture as a station, up to max; for a turn on the spot. */
+/* Plants every sealed arm as a station, up to max; for a turn on the spot. */
 export function anchorDown(max) {
   let n = 0;
   for (let a = 0; a < this.n && this.state.stations + n < max; a++) {

@@ -9,7 +9,7 @@ export function worldName(params, fallback = 'rockwork') {
 
 export const ROCK_COLLIDERS = ['single', 'chunks'];
 
-/* ?rock=single: the rock as a plain mesh body. The default hands it over as culled pieces; one piece covers the grid. */
+// 'single' = one mesh body; 'chunks' = culled pieces.
 export function rockCollider(params, fallback = 'chunks') {
   const r = params.get('rock');
   return ROCK_COLLIDERS.includes(r) ? r : fallback;
@@ -37,4 +37,23 @@ export const wantSnails = (params) => params.get('snails') !== '0';
 
 export const WORLD_SWITCHES = {
   tunnel: (c, p) => { if (p.get('tunnel') === '0' && c.loco) c.loco.knobs.tunnels = false; },
+};
+
+export const WORLD_SWITCH_INFO = {
+  world: { group: 'sw-world', label: 'World', pick: [['', 'Rockwork', 'rockwork'], ['divider', 'Divider']] },
+  rock: { group: 'sw-world', label: 'Rock collider', pick: [['', 'Culled pieces', 'chunks'], ['single', 'One mesh']] },
+  water: { group: 'sw-world', label: 'Seawater physics' },
+  sand: { group: 'sw-world', label: 'Sand bed' },
+  snails: { group: 'sw-world', label: 'Snails' },
+  snailmove: { group: 'sw-world', label: 'Snail body motion' },
+  snaillook: { group: 'sw-world', label: 'Snail look', pick: [['', 'Model', 'model'], ['old', 'Old']] },
+  toyden: { group: 'sw-world', label: 'Toys start in her den', on: '1' },
+  armtoys: { group: 'sw-world', label: 'Arm-on-toy contact through Jolt', on: '1' },
+  toys: { group: 'sw-world', label: 'Toy count', shown: true },
+  floaters: { group: 'sw-world', label: 'Floater count', shown: true },
+  sandseed: { group: 'sw-world', label: 'Sand seed', shown: true },
+  gap: { group: 'sw-world', label: 'Divider gap', shown: true },
+  bullnose: { group: 'sw-world', label: 'Rounded divider lips', hint: 'Applies to the divider world.' },
+  tunnel: { group: 'sw-move', label: 'Tunnel passages', hint: 'Off removes passage routes and trips through them.' },
+  seed: { group: 'sw-setup', label: 'Seed', shown: true },
 };

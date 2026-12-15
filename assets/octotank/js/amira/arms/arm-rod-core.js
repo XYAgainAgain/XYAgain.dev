@@ -1,35 +1,35 @@
 import { SEAWATER, CD } from '../../water/buoyancy-core.js';
 
-/* One arm as a position-based Cosserat rod, free of THREE and Jolt: Kugelstadt and Schömer's (SCA 2016) particles and
-   quaternions with XPBD compliance (Macklin et al. 2016), each substep a Newton solve that is block tridiagonal (Deul et al. 2018). */
+/* Rod constraints from SCA 2016 (Position and Orientation Based Cosserat Rods) with XPBD (2016).
+   CGF 2018 (Direct Position-Based Solver for Stiff Rods) supplies the block solve. */
 
 export const ROD_KNOBS = {
   E0: 1e6,               // Pa at the root
-  tipStiff: 1,           // the modulus's multiplier at the tip, geometric along the arc
-  shearFactor: 27 / 28,  // PyElastica's shear correction for a circular section
-  density: 1040,         // kg/m³ when no mass budget is given
-  weightFactor: 0.04,    // net weight over mass, the mantle's gravityFactor
+  tipStiff: 1,           // modulus multiplier at the tip, geometric along the arc
+  shearFactor: 27 / 28,  // PyElastica circular-section shear correction
+  density: 1040,         // kg/m³ without a mass budget
+  weightFactor: 0.04,    // Same as the mantle's gravityFactor.
   gravity: -9.81,
-  addedMass: 1,          // share of the sideways water each element drags along; 0 turns it off
+  addedMass: 1,          // fraction of transverse water mass
   cdCross: CD.cylinderCross,
-  cfSkin: 0.02,          // skin friction along the arm
-  tipCap: true,          // a tip leading the way meets sphere drag
-  damp: 0,               // 1/s of plain velocity decay on top of the water's drag, for settling tests
+  cfSkin: 0.02,
+  tipCap: true,
+  damp: 0,               // 1/s
   substeps: 1,
   iterations: 1,
   maxSpeed: 6,           // m/s per node
   maxSpin: 60,           // rad/s per element
-  stepTurn: 0.3,         // rad the most any element may turn in one Newton step; a bigger step is scaled down
-  rootStep: 0.01,        // m the root may travel in one substep before the step takes more of them
-  rootTurn: 0.1,         // rad, the same for its turn
+  stepTurn: 0.3,         // rad per Newton step
+  rootStep: 0.01,        // m per substep before subdivision
+  rootTurn: 0.1,         // rad per substep before subdivision
   maxSubsteps: 8,
-  sealBreak: false,      // a seal pulled past its maxForce lets go; off, a seal holds whatever it bears
-  sealComp: 1,           // gain on a limited seal's learned overshoot, taken off its clip each substep; 0 clips at the bare cap
-  sealCompTau: 0.1,      // s for a learned overshoot to fade by 1/e while its seal isn't clipping
-  sealPeelSoft: true,    // a peeling seal's compliance grows as 1/k with its falling limits
+  sealBreak: false,
+  sealComp: 1,           // 0 uses the uncompensated force cap.
+  sealCompTau: 0.1,      // s for unclipped overshoot to decay by 1/e
+  sealPeelSoft: true,
 };
 
-// 3×3 row-major blocks at offsets; outputs never alias inputs.
+// 3×3 row-major blocks. Outputs must not alias inputs.
 function mm(A, a, B, b, O, o) {
   for (let i = 0; i < 3; i++) {
     const r0 = A[a + 3 * i], r1 = A[a + 3 * i + 1], r2 = A[a + 3 * i + 2];
@@ -45,19 +45,17 @@ function mmt(A, a, B, b, O, o) {
   }
 }
 
-/* Adds s·M (3×3 at m) into the 6×6 block at o, rows from r0 and columns from c0; `t` adds its transpose instead. */
 function put(Blk, o, r0, c0, M, m, s, t = false) {
   for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++) Blk[o + 6 * (r0 + i) + c0 + k] += s * (t ? M[m + 3 * k + i] : M[m + 3 * i + k]);
 }
 
-/* The speed s left after one step of drag a·s² + b·s from speed w (a, b already times dt over mass): the root of
-   a·s² + (1 + b)·s = w, in the form that stays exact as a goes to 0. */
+/* Use the quadratic root that stays valid at a = 0. */
 function slow(w, a, b) {
   const c = 1 + b;
   return 2 * w / (c + Math.sqrt(c * c + 4 * a * w));
 }
 
-/* q ← exp(h)·q into out at o, for the world rotation vector 2h; exact for any turn, so a big one cannot fold a frame. */
+/* h is half the world rotation vector. */
 function turn(q, qo, hx, hy, hz, out, o) {
   const a = Math.hypot(hx, hy, hz), s = a > 1e-12 ? Math.sin(a) / a : 1, c = Math.cos(a);
   const ex = hx * s, ey = hy * s, ez = hz * s, qx = q[qo], qy = q[qo + 1], qz = q[qo + 2], qw = q[qo + 3];
@@ -66,7 +64,6 @@ function turn(q, qo, hx, hy, hz, out, o) {
   out[o] = nx * il; out[o + 1] = ny * il; out[o + 2] = nz * il; out[o + 3] = nw * il;
 }
 
-/* A knob that must be a positive number, else its default: a zero or a NaN here would stall or reverse the solver. */
 const positive = (v, d) => (v > 0 && Number.isFinite(v) ? v : d);
 
 function crossMat(x, y, z, O) {
@@ -75,7 +72,7 @@ function crossMat(x, y, z, O) {
   O[6] = -y; O[7] = x; O[8] = 0;
 }
 
-/* The quaternion (x, y, z, w) whose rotation takes the axes to the orthonormal frame (u, v, d), d along the arm. */
+/* Unit quaternion in x, y, z, w order from orthonormal u, v, d. */
 export function frameQuat(u, v, d, out = [0, 0, 0, 1]) {
   const m00 = u[0], m11 = v[1], m22 = d[2], tr = m00 + m11 + m22;
   let x, y, z, w;
@@ -88,8 +85,7 @@ export function frameQuat(u, v, d, out = [0, 0, 0, 1]) {
   return out;
 }
 
-/* The rest relative rotation for a joint: the roll left by the segment before it, then its bend (ku, kv), which tips
-   the arm toward ku·u + kv·v as the arm's bendFrame does: a rotation vector (−kv, ku, 0) in the material frame. */
+/* Mirrors bendFrame in arm-chain-core.js. Roll precedes bend about (−kv, ku, 0). */
 export function jointQuat(ku, kv, roll, out, o = 0) {
   const phi = Math.hypot(ku, kv), sb = phi > 1e-12 ? Math.sin(phi / 2) / phi : 0.5;
   const bx = -kv * sb, by = ku * sb, bw = Math.cos(phi / 2);
@@ -99,8 +95,7 @@ export function jointQuat(ku, kv, roll, out, o = 0) {
 }
 
 export class Rod {
-  /* len per element and rad per node (the arm's rest geometry); mass is the rod's whole budget, else density sets it.
-     A fixed root makes node 0 and the root frame kinematic, set by setRoot; a free one leaves the whole rod loose. */
+  /* len is in m per element, rad in m per node, and mass in kg for the whole rod. */
   constructor({ len, rad, mass = null, fixedRoot = true }, knobs = ROD_KNOBS) {
     const n = this.n = len.length, N = n + 1;
     if (!(n >= 1) || rad.length !== N) throw new Error(`rod: ${n} elements need ${N} radii, got ${rad.length}`);
@@ -111,14 +106,14 @@ export class Rod {
     this.len0 = Float64Array.from(len);
     this.rad0 = Float64Array.from(rad);
     this.lam = new Float64Array(n).fill(1);
-    this.bendScale = new Float64Array(n).fill(1);    // per joint: a braced stretch of arm is stiffer, a relaxed one softer
-    this.limitScale = new Float64Array(n).fill(1);   // per joint: a bend limit's spring, stiffening the bend alone
-    this.twistScale = new Float64Array(n).fill(1);   // and the share of it the joint's twist takes, on purpose (limitTwist)
+    this.bendScale = new Float64Array(n).fill(1);
+    this.limitScale = new Float64Array(n).fill(1);
+    this.twistScale = new Float64Array(n).fill(1);
     this.stretchScale = new Float64Array(n).fill(1);
     this.rest = new Float64Array(4 * n);
     for (let j = 0; j < n; j++) this.rest[4 * j + 3] = 1;
     this.x = new Float64Array(3 * N); this.v = new Float64Array(3 * N); this.p = new Float64Array(3 * N);
-    this.ext = new Float64Array(3 * N);              // newtons per node, set by the caller and kept until changed
+    this.ext = new Float64Array(3 * N);              // N per node. The caller sets and clears these forces.
     this.q = new Float64Array(4 * n); this.qp = new Float64Array(4 * n); this.om = new Float64Array(3 * n);
     this.mN = new Float64Array(N); this.maE = new Float64Array(n); this.J1 = new Float64Array(n); this.rE = new Float64Array(n);
     this.GA = new Float64Array(n); this.EA = new Float64Array(n); this.EIv = new Float64Array(n); this.GJv = new Float64Array(n); this.lv = new Float64Array(n);
@@ -132,32 +127,29 @@ export class Rod {
     this.d3 = new Float64Array(3 * n); this.ll = new Float64Array(n); this.A = new Float64Array(9 * n); this.alS = new Float64Array(9 * n);
     this.root0 = [0, 0, 0]; this.root1 = [0, 0, 0];
     this.qr0 = [0, 0, 0, 1]; this.qr1 = [0, 0, 0, 1]; this.qg = new Float64Array([0, 0, 0, 1]);
-    this.rootForce = [0, 0, 0];   // N the rod puts on its mount, with node 0's own weight and any force put on it
+    this.rootForce = [0, 0, 0];   // N on the mount, including node 0's weight and applied force
     this.rootTorque = [0, 0, 0];  // N·m about node 0
     this._k = new Float64Array(9); this._t1 = new Float64Array(9); this._t2 = new Float64Array(9); this._t3 = new Float64Array(9);
     this._u6 = new Float64Array(6); this._v6 = new Float64Array(6); this._amb = [0, 0, 0];
     this.sealed = new Uint8Array(N); this.nSeals = 0;
-    this.sealBroke = new Uint8Array(N);              // set when a seal lets go on its own (a break or a reset); the caller clears it
+    this.sealBroke = new Uint8Array(N);              // The caller clears break and reset flags.
     this.sA = new Float64Array(3 * N); this.sA0 = new Float64Array(3 * N); this.sC = new Float64Array(N); this.sMax = new Float64Array(N);
     this.sF = new Float64Array(3 * N); this._sAcc = new Float64Array(3 * N); this._sP = new Float64Array(3 * N); this._sLive = false;
-    // A force-limited seal (sLim 1): shear and adhesion limits, the surface normal (zero for none), the peel's remaining
-    // share and its rate per second, the slide booked since sealing; sealOver and sealPeeled are the caller's to clear.
+    // The caller clears sealOver and sealPeeled.
     this.sLim = new Uint8Array(N); this.sShear = new Float64Array(N).fill(Infinity); this.sAdh = new Float64Array(N).fill(Infinity);
     this.sN = new Float64Array(3 * N); this.sPeelK = new Float64Array(N).fill(1); this.sPeelRate = new Float64Array(N); this.sSlip = new Float64Array(N);
-    this.sSlipAt = new Float64Array(N);             // the slip at the last placeAnchor, so a reprojection knows how far it slid since
+    this.sSlipAt = new Float64Array(N);
     this.sealOver = new Uint8Array(N); this.sealPeeled = new Uint8Array(N);
-    // The learned overshoot along and off the surface (N), its value when a peel began, the clip's force targets this
-    // substep, and which of them clipped (1 along, 2 off).
+    // Overshoot and clip targets in N. sClip bits 1 and 2 mark shear and adhesion.
     this.sCompT = new Float64Array(N); this.sCompN = new Float64Array(N); this.sComp0T = new Float64Array(N); this.sComp0N = new Float64Array(N);
     this.sTgtT = new Float64Array(N); this.sTgtN = new Float64Array(N); this.sClip = new Uint8Array(N); this.sU = new Float64Array(3 * N);
-    this.addM = new Float64Array(N); this._aIn = new Float64Array(N); this._aLive = false;   // kg carried at a node: a held toy's inertia
-    // A node lying on the floor, set from outside each tick: its grip's rate (1/s), the most it bears (N), and the floor's normal.
+    this.addM = new Float64Array(N); this._aIn = new Float64Array(N); this._aLive = false;   // kg per node, inertia only
+    // The caller sets gripRate (1/s), gripMax (N), and gripN each tick.
     this.gripRate = new Float64Array(N); this.gripMax = new Float64Array(N); this.gripN = new Float64Array(3 * N); this._gLive = false;
     this.configure();
     this.poseFromRest();
   }
 
-  /* Masses, inertias, and stiffnesses from the rest geometry and the knobs; cheap enough to rerun when a knob moves. */
   configure() {
     const k = this.knobs, n = this.n, l0 = this.len0, r0 = this.rad0;
     this._sig = [k.E0, k.tipStiff, k.shearFactor, k.density, k.addedMass, this.mass];
@@ -170,7 +162,7 @@ export class Rod {
     let s = 0;
     for (let j = 0; j < n; j++) {
       const r = this.rE[j], A = Math.PI * r * r, I = Math.PI * r ** 4 / 4, m = rho * A * l0[j];
-      // Incompressible tissue: G = E/3.
+      // Incompressible tissue sets G = E/3.
       const E = k.E0 * Math.pow(k.tipStiff, (s + l0[j] / 2) / L), G = E / 3;
       s += l0[j];
       this.mN[j] += m / 2; this.mN[j + 1] += m / 2;
@@ -179,7 +171,7 @@ export class Rod {
       this.GA[j] = k.shearFactor * G * A; this.EA[j] = E * A;
       EIe[j] = E * I; GJe[j] = G * 2 * I;
     }
-    // Joint j bends element j against the one before it (the root frame for j = 0), weighted by length as PyElastica does.
+    // PyElastica length weighting. Joint 0 bends against the root frame.
     this.EIv[0] = EIe[0]; this.GJv[0] = GJe[0]; this.lv[0] = l0[0];
     for (let j = 1; j < n; j++) {
       const a = l0[j - 1], c = l0[j];
@@ -189,8 +181,7 @@ export class Rod {
     }
   }
 
-  /* Where the root goes by the end of the next step: a position and the frame quaternion (frameQuat of the arm's
-     root frame). snap places it there now, for a first pose or a teleport. */
+  /* Target the end of the next step. snap sets both interpolation endpoints immediately. */
   setRoot(p, q, snap = false) {
     const ql = Math.hypot(q[0], q[1], q[2], q[3]);
     if (!Number.isFinite(p[0] + p[1] + p[2]) || !(ql > 1e-6) || !Number.isFinite(ql)) return;
@@ -205,15 +196,13 @@ export class Rod {
     }
   }
 
-  /* The rest shape from an arm's bends (two per joint), twists (one per segment), and stretches (one per segment). */
+  /* B has two bends per joint. twist and lam each have one value per segment. */
   setRestFromBends(B, twist, lam) {
     const n = this.n;
     for (let j = 0; j < n; j++) jointQuat(B[2 * j], B[2 * j + 1], j > 0 && twist ? twist[j - 1] : 0, this.rest, 4 * j);
-    // A stretch the solver cannot divide by is ignored; the arm's own stay within 0.8–1.8.
     if (lam) for (let j = 0; j < n; j++) if (lam[j] >= 0.05 && lam[j] <= 20) this.lam[j] = lam[j];
   }
 
-  /* Lays the rod out along its rest shape from the root, at rest. */
   poseFromRest() {
     const n = this.n, x = this.x, q = this.q, R = this.rest, g = this.qg;
     let ax = g[0], ay = g[1], az = g[2], aw = g[3];
@@ -235,8 +224,7 @@ export class Rod {
     this._mOld = false;
   }
 
-  /* Lays the rod at rest on the points X (a chain that already lies clear of everything), its root where it is and
-     each frame turned onto its segment from the rest shape's; a non-finite X leaves it on its rest shape. */
+  /* Uses the stored root and clears velocities. Non-finite coordinates select the rest pose. */
   poseFromPoints(X) {
     this.poseFromRest();
     const x = this.x, m = 3 * (this.n + 1);
@@ -246,7 +234,7 @@ export class Rod {
     this.p.set(x); this.qp.set(this.q);
   }
 
-  /* Element j's directors (d1, d2, d3) into out[0..8]; d3 runs along the arm, and d1, d2 carry the arm's u, v. */
+  /* Writes the three frame axes in order u, v, d. */
   frame(j, out, o = 0) {
     const q = this.q, x = q[4 * j], y = q[4 * j + 1], z = q[4 * j + 2], w = q[4 * j + 3];
     out[o] = 1 - 2 * (y * y + z * z); out[o + 1] = 2 * (x * y + w * z); out[o + 2] = 2 * (x * z - w * y);
@@ -255,7 +243,7 @@ export class Rod {
     return out;
   }
 
-  /* A contact correction: node i moves by (dx, dy, dz) and keeps it as velocity over dt, so it does not push back in. */
+  /* Adds the displacement as velocity for dt > 0. */
   displace(i, dx, dy, dz, dt) {
     if (this.fixedRoot && i === 0) return;
     const x = this.x, v = this.v, inv = dt > 0 ? 1 / dt : 0;
@@ -263,10 +251,8 @@ export class Rod {
     v[3 * i] += dx * inv; v[3 * i + 1] += dy * inv; v[3 * i + 2] += dz * inv;
   }
 
-  /* Holds node i at the world point (x, y, z), compliance in m/N; sealing it again moves the anchor, which the next step
-     follows across its substeps, and a new seal draws its node in from where it is. shear and adhesion (N) limit it along
-     and off the surface of outward `normal` (none: shear limits the whole pull) and, unlike compliance and maxForce,
-     persist until named again. Re-issued at sealAnchor(), a limited seal stays where its slides left it. */
+  /* Compliance is in m/N. Shear and adhesion limits are in N and persist across calls.
+     The anchor moves across substeps. Without a stored normal, shear limits the full pull. */
   seal(i, x, y, z, { compliance = 0, maxForce = Infinity, shear, adhesion, normal } = {}) {
     if (!Number.isInteger(i) || i < (this.fixedRoot ? 1 : 0) || i > this.n || !Number.isFinite(x + y + z)) return false;
     if (!(compliance >= 0) || !Number.isFinite(compliance) || !(maxForce > 0)) return false;
@@ -275,7 +261,7 @@ export class Rod {
     const nl = normal ? Math.hypot(normal[0], normal[1], normal[2]) : 0;
     if (normal && !(nl > 1e-9 && Number.isFinite(nl))) return false;
     const fresh = !this.sealed[i], sh = shear ?? (fresh ? Infinity : this.sShear[i]), ad = adhesion ?? (fresh ? Infinity : this.sAdh[i]);
-    // A rigid seal has no gap to limit: the anchor would ride onto its node every substep and hold nothing.
+    // Force limits require compliance because clipping needs a nonzero spring gap.
     const lim = sh < Infinity || ad < Infinity;
     if (lim && !(compliance > 0)) return false;
     const o = 3 * i;
@@ -291,8 +277,6 @@ export class Rod {
     return true;
   }
 
-  /* A learned overshoot is the node's carry over the compliance, so it scales with a new compliance, never exceeds a new
-     capacity, and means nothing on a surface turned more than 20° from the one it was learned on. */
   _restate(i, c, sh, ad, normal, nl) {
     const T = this.sCompT, Nn = this.sCompN, T0 = this.sComp0T, N0 = this.sComp0N, o = 3 * i, N = this.sN;
     if (normal && (N[o] || N[o + 1] || N[o + 2]) && (N[o] * normal[0] + N[o + 1] * normal[1] + N[o + 2] * normal[2]) / nl < 0.94) {
@@ -317,15 +301,13 @@ export class Rod {
     return true;
   }
 
-  /* Lets seal i go over `time` seconds: both its limits fall linearly to zero inside the substeps, the anchor following
-     its node off the surface at the falling adhesion, then it unseals and sets sealPeeled. A faster peel overrides a
-     slower one. A limit still infinite starts its ramp from the force the seal bore last step. */
+  /* time is in s. A faster peel overrides a slower one and completion sets sealPeeled. */
   peel(i, time) {
     if (!Number.isInteger(i) || i < 0 || i > this.n || !this.sealed[i] || !(time >= 0)) return false;
     if (!(time > 0)) { this.unseal(i); this.sealPeeled[i] = 1; return true; }
     if (!(this.sShear[i] < Infinity && this.sAdh[i] < Infinity)) {
       const f = this.sF, o = 3 * i, F = Math.hypot(f[o], f[o + 1], f[o + 2]);
-      // A seal that bore nothing, or a rigid one, has nothing to ramp down: it lets go now.
+      // An unbounded limit ramps from the last measured force. A rigid seal releases immediately.
       if (!(F > 0) || !(this.sC[i] > 0)) { this.unseal(i); this.sealPeeled[i] = 1; return true; }
       if (!(this.sShear[i] < Infinity)) this.sShear[i] = F;
       if (!(this.sAdh[i] < Infinity)) this.sAdh[i] = F;
@@ -338,10 +320,10 @@ export class Rod {
 
   sealPeeling(i) { return !!this.sealed[i] && this.sPeelRate[i] > 0; }
 
-  /* The slide booked along the surface since the seal formed (m); a peel's travel off the surface is not counted. */
+  /* m of surface slide, excluding outward peel travel. */
   sealSlip(i) { return this.sealed[i] ? this.sSlip[i] : 0; }
 
-  /* Where seal i's spring pulls now, after the last step's slides: the anchor to re-issue. */
+  /* Reissue this anchor to preserve the seal's accumulated slide. */
   sealAnchor(i, out = [0, 0, 0]) {
     const o = 3 * i;
     out[0] = this.sA[o]; out[1] = this.sA[o + 1]; out[2] = this.sA[o + 2];
@@ -354,8 +336,7 @@ export class Rod {
     return out;
   }
 
-  /* Moves seal i's anchor now, with no sweep across the next step and no slip booked (a reprojection onto its surface),
-     and optionally its normal. */
+  /* Moves both sweep endpoints without adding slip. */
   placeAnchor(i, x, y, z, normal = null) {
     if (!this.sealed[i] || !Number.isFinite(x + y + z)) return false;
     const o = 3 * i;
@@ -372,8 +353,7 @@ export class Rod {
     for (let i = 0; i <= this.n; i++) this.unseal(i);
   }
 
-  /* kg node i carries besides its own, inertia only (its weight is the caller's, through ext); set each tick, so a held
-     thing's mass follows its grip along the arm. Velocity is kept across a change, so letting go flings nothing. */
+  /* The caller supplies weight through ext. A change in kg preserves node velocity. */
   addMass(i, kg) {
     if (!Number.isInteger(i) || i < 0 || i > this.n || !(kg >= 0) || !Number.isFinite(kg)) return false;
     this.addM[i] = kg;
@@ -383,8 +363,7 @@ export class Rod {
 
   clearMass() { if (this._aLive) this.addM.fill(0); }
 
-  /* N the seal put on the rod at node i, averaged over the last step's substeps; a seal that broke in that step
-     reports what it bore before letting go. Opposite in sense to rootForce, which is what the rod puts on its mount. */
+  /* N on the rod, averaged over the last step, including force before a seal breaks. */
   sealForce(i, out = [0, 0, 0]) {
     const f = this.sF, o = 3 * i;
     if (!Number.isInteger(i) || i < 0 || i > this.n) { out[0] = out[1] = out[2] = 0; return out; }
@@ -392,7 +371,6 @@ export class Rod {
     return out;
   }
 
-  /* After corrections, turns each element by the smallest rotation that lays its d3 back along its segment. */
   alignFrames() {
     const n = this.n, x = this.x, q = this.q;
     for (let j = 0; j < n; j++) {
@@ -403,7 +381,7 @@ export class Rod {
       const qx = q[4 * j], qy = q[4 * j + 1], qz = q[4 * j + 2], qw = q[4 * j + 3];
       const dx = 2 * (qx * qz + qw * qy), dy = 2 * (qy * qz - qw * qx), dz = 1 - 2 * (qx * qx + qy * qy);
       const c = dx * tx + dy * ty + dz * tz;
-      // Past about 170° the turn has no clear axis; the element keeps its frame for the solver to sort out.
+      // Near-opposite tangents lack a stable rotation axis. Leave their alignment to the solver.
       if (c > 1 - 1e-12 || c < -0.985) continue;
       let rx = dy * tz - dz * ty, ry = dz * tx - dx * tz, rz = dx * ty - dy * tx, rw = 1 + c;
       const rl = Math.hypot(rx, ry, rz, rw);
@@ -415,7 +393,6 @@ export class Rod {
     }
   }
 
-  /* Live radii per node from each segment's actual length, keeping its volume. */
   radii(out) {
     const n = this.n, x = this.x;
     const seg = (j) => Math.hypot(x[3 * j + 3] - x[3 * j], x[3 * j + 4] - x[3 * j + 1], x[3 * j + 5] - x[3 * j + 2]) / this.len0[j];
@@ -426,13 +403,12 @@ export class Rod {
     return out;
   }
 
-  /* Advances dt; ambient(x, y, z, out) gives the water's velocity at a point, still water without it. */
+  /* ambient(x, y, z, out) writes the water velocity in m/s. */
   step(dt, ambient = null) {
     if (!(dt > 0) || !Number.isFinite(dt)) return;
     const k = this.knobs;
     const sg = this._sig;
     if (sg[0] !== k.E0 || sg[1] !== k.tipStiff || sg[2] !== k.shearFactor || sg[3] !== k.density || sg[4] !== k.addedMass || sg[5] !== this.mass) this.configure();
-    // A root that moves or turns far in one tick (a fast drag) is followed in more substeps, up to a limit.
     let S = Math.max(1, Math.round(k.substeps) || 1);
     if (this.fixedRoot) {
       const r0 = this.root0, r1 = this.root1, a = this.qr0, b = this.qr1;
@@ -453,12 +429,11 @@ export class Rod {
       this._predict(ds);
       if (this.nSeals) this._pin((s + 1) / S, ds2);
       lS.fill(0); lB.fill(0);
-      // A step that had to be scaled down left the rod short of its constraints: a few more catch it up.
+      // A scaled-down Newton step leaves constraints short, so allow extra iterations.
       for (let it = 0, extra = 0; it < its + extra; it++) if (this._newton(ds2) < 1 && extra < 3) extra++;
       if (this.nSeals) this._held(ds2);
       this._finish(ds);
       if (!this.fixedRoot) continue;
-      // The reaction on the mount is the constraints' generalized force on what holds still: node 0 and the root frame.
       fx -= lS[0] / (ll[0] * ds2); fy -= lS[1] / (ll[0] * ds2); fz -= lS[2] / (ll[0] * ds2);
       if (this.on[0]) {
         tx -= (A[0] * lB[0] + A[3] * lB[1] + A[6] * lB[2]) / ds2;
@@ -468,13 +443,12 @@ export class Rod {
     }
     for (let i = 0; i < 3; i++) { this.root0[i] = this.root1[i]; this.qr0[i] = this.qr1[i]; }
     this.qr0[3] = this.qr1[3];
-    // A rod gone non-finite (a bad force from outside) starts over from its rest pose rather than poison the arm.
     if (!Number.isFinite(this.x[3 * this.n] + this.x[3 * this.n + 1] + this.x[3 * this.n + 2] + this.q[0] + this.q[4 * this.n - 1])) {
       if (this.fixedRoot) this._placeRoot(1);
       this.poseFromRest();
       this.resets = (this.resets ?? 0) + 1;
       fx = fy = fz = tx = ty = tz = 0;
-      // Anchors far from the rest pose would yank it straight back, so a reset rod starts with nothing held.
+      // Clear anchors on reset so they cannot pull the rod back out of its rest pose.
       for (let i = 0; i <= this.n; i++) if (this.unseal(i)) this.sealBroke[i] = 1;
       this._sAcc.fill(0);
     }
@@ -484,7 +458,6 @@ export class Rod {
       this.sA0.set(this.sA);
     }
     this._sLive = sealing;
-    // Node 0 is held, so what acts on it goes straight to the mount.
     const held = this.fixedRoot ? 1 : 0, e = this.ext;
     F[0] = fx / S + held * e[0]; F[1] = fy / S + held * (e[1] + k.weightFactor * this.mN[0] * k.gravity); F[2] = fz / S + held * e[2];
     T[0] = tx / S; T[1] = ty / S; T[2] = tz / S;
@@ -498,9 +471,7 @@ export class Rod {
     g[0] = gx * il; g[1] = gy * il; g[2] = gz * il; g[3] = gw * il;
   }
 
-  /* A seal is a point constraint, linear in its node, so it folds exactly into the direct solve: a spring k = ds²/compliance
-     joins the node's inertia (inverse mass (M + kI)⁻¹, target drawn to the anchor), and a rigid one pins it like the root.
-     A projection after the solve stalls at a light tip, where each Newton step hands the correction back to the sealed node. */
+  /* Include the seal spring in the solve because a separate projection stalls at light tips. */
   _pin(t, ds2) {
     const n = this.n, p = this.p, Wp = this.Wp, M = this.Mp, A = this.sA, A0 = this.sA0, P = this._sP;
     for (let i = 0; i <= n; i++) {
@@ -529,10 +500,7 @@ export class Rod {
     }
   }
 
-  /* A limited seal's substep before its spring: the gap from the predicted node to the anchor (ax, ay, az), split along the
-     normal. Past its target (the limit less the learned overshoot) times compliance, the tangential part slides the anchor
-     toward the node; the normal pull only flags sealOver, unless peeling, when the anchor follows off the surface. Returns
-     the anchor's move (also applied to both ends of its sweep), or null once a peel has let go. */
+  /* Apply anchor slide to both sweep endpoints. Return null when the peel releases. */
   _limit(i, ax, ay, az, ds2) {
     const o = 3 * i, p = this.p, A = this.sA, A0 = this.sA0, c = this.sC[i], d = this._sD ??= [0, 0, 0], U = this.sU;
     const peeling = this.sPeelRate[i] > 0;
@@ -545,14 +513,12 @@ export class Rod {
     let gn = 0, tx = gx, ty = gy, tz = gz;
     if (nx || ny || nz) { gn = gx * nx + gy * ny + gz * nz; tx -= gn * nx; ty -= gn * ny; tz -= gn * nz; }
     const lt = Math.hypot(tx, ty, tz), ux = lt > 1e-12 ? tx / lt : 0, uy = lt > 1e-12 ? ty / lt : 0, uz = lt > 1e-12 ? tz / lt : 0;
-    // A peel takes in what it learns as it goes, (1 − k) of it. Targets never go below zero: a sucker only pulls, so the
-    // anchor may come up to the node but never cross it, and the spring keeps its sense.
+    // Keep force targets nonnegative so the spring cannot reverse direction.
     const on = this.knobs.sealComp > 0, oT = !on ? 0 : peeling ? this.sComp0T[i] + (1 - k) * (this.sCompT[i] - this.sComp0T[i]) : this.sCompT[i];
-    // A peeling seal also softens as 1/k, the rim letting go: the clip's gap holds while what the solve's carry adds shrinks.
+    // Increase compliance as limits fall to preserve the clip gap.
     const ce = this._ce = peeling && this.knobs.sealPeelSoft ? c / k : c;
     let tgtT = Math.max(0, this.sShear[i] * k - oT), limT = tgtT * ce;
-    // Learned sliding one way, the overshoot says nothing about a slide turned more than 60° from it: a clip that way
-    // clears it first and takes the bare target.
+    // Drop learned shear overshoot when the slide direction changes sharply.
     if (lt > limT && lt > 1e-12 && (U[o] || U[o + 1] || U[o + 2]) && ux * U[o] + uy * U[o + 1] + uz * U[o + 2] < 0.5) {
       this.sCompT[i] = this.sComp0T[i] = 0;
       tgtT = Math.max(0, this.sShear[i] * k); limT = tgtT * ce;
@@ -566,7 +532,7 @@ export class Rod {
       this.sSlip[i] += lt - limT; this.sClip[i] = 1;
     }
     if (nx || ny || nz) {
-      // gn < 0 is the node pulled off the surface; a push into it is contact's business, never the seal's.
+      // A negative gap is outward pull. Contact handles compression.
       if (peeling) {
         const oN = on ? this.sComp0N[i] + (1 - k) * (this.sCompN[i] - this.sComp0N[i]) : 0, tgtN = this.sTgtN[i] = Math.max(0, this.sAdh[i] * k - oN), off = -gn - tgtN * ce;
         if (off > 0) { d[0] += off * nx; d[1] += off * ny; d[2] += off * nz; this.sClip[i] |= 2; }
@@ -576,9 +542,7 @@ export class Rod {
     return d;
   }
 
-  /* The clip bounds the spring at the predicted node, then the solve carries the node on, so the realized force rides past
-     the clip's target by that carry; each clipped substep measures it (along the surface, and off it while peeling) and
-     eases the learned overshoot toward it. Unclipped, it fades over sealCompTau; a peel's snapshot only ever falls with it. */
+  /* Learn from solved force because clipping acts on the predicted position. */
   _learn(i, fx, fy, fz, ds) {
     const g = Math.min(1, this.knobs.sealComp), f = this.sClip[i], T = this.sCompT, Nn = this.sCompN;
     if (!(g > 0)) { T[i] = Nn[i] = this.sComp0T[i] = this.sComp0N[i] = 0; return; }
@@ -588,14 +552,12 @@ export class Rod {
       const U = this.sU, ft = fx * U[o] + fy * U[o + 1] + fz * U[o + 2];
       T[i] = Math.max(0, T[i] + g * (ft - this.sTgtT[i] - T[i]));
     } else T[i] *= fade;
-    // The seal pulls its node back toward the surface, so a pull off it reads as a force along −n.
     if (f & 2) Nn[i] = Math.max(0, Nn[i] + g * (-fn - this.sTgtN[i] - Nn[i]));
     else Nn[i] *= fade;
     this.sComp0T[i] = Math.min(this.sComp0T[i], T[i]); this.sComp0N[i] = Math.min(this.sComp0N[i], Nn[i]);
   }
 
-  /* Each seal's force from momentum: what moved its node off its prediction, less the stretch-shear multipliers' share,
-     the same multipliers rootForce reads. Over its ceiling, with sealBreak on, the seal lets go before the next substep. */
+  /* Subtract stretch/shear reactions from the momentum change to isolate seal force. */
   _held(ds2) {
     const n = this.n, p = this.p, M = this.Mp, P = this._sP, lS = this.lamS, ll = this.ll, acc = this._sAcc, brk = this.knobs.sealBreak;
     for (let i = 0; i <= n; i++) {
@@ -613,8 +575,6 @@ export class Rod {
     }
   }
 
-  /* Each node's inverse mass, with the water dragged sideways by each element it touches along that element's own
-     tangent, and each element's inverse inertia in the world (torsion twice the bending inertia); plus drag terms. */
   _masses() {
     const n = this.n, x = this.x, q = this.q, tE = this.tE, lE = this.lE, Wp = this.Wp, Wt = this.Wt, ma = this.maE;
     const k = this.knobs, rho = SEAWATER.rho, mu = SEAWATER.mu, cd = Math.max(0, k.cdCross), cf = Math.max(0, k.cfSkin);
@@ -636,7 +596,7 @@ export class Rod {
         a00 += c * (1 - t0 * t0); a01 -= c * t0 * t1; a02 -= c * t0 * t2;
         a11 += c * (1 - t1 * t1); a12 -= c * t1 * t2; a22 += c * (1 - t2 * t2);
         perp += c;
-        // Crossflow ½ρ·Cd·(2rl)·v² with Cd = cd + 24/Re (the tank's own law for blunt bodies), skin ½ρ·cf·(2πrl)·v².
+        // Crossflow uses Cd = cd + 24/Re, matching the tank's blunt-body drag law.
         ap += 0.5 * rho * cd * r * l; bp += cd > 0 ? 6 * mu * l : 0; apar += 0.5 * Math.PI * rho * cf * r * l;
         nx += t0; ny += t1; nz += t2;
       }
@@ -646,8 +606,7 @@ export class Rod {
       Wp[o] = c00 * id; Wp[o + 1] = c01 * id; Wp[o + 2] = c02 * id;
       Wp[o + 3] = c01 * id; Wp[o + 4] = c11 * id; Wp[o + 5] = c12 * id;
       Wp[o + 6] = c02 * id; Wp[o + 7] = c12 * id; Wp[o + 8] = c22 * id;
-      // The water's share turns with the arm, so a node keeps its momentum, not its velocity: holding the velocity
-      // while transverse mass swings to axial pumps energy in, and the arm wobbles out of its plane.
+      // Conserve momentum as added mass rotates so the mass change cannot inject energy at fixed velocity.
       const M = this.Mp, v = this.v;
       if (this._mOld) {
         const vx = v[3 * i], vy = v[3 * i + 1], vz = v[3 * i + 2];
@@ -673,8 +632,7 @@ export class Rod {
     }
   }
 
-  /* External forces and net weight, then water drag on the velocity relative to the water: across and along each
-     node's tangent on their own, each implicit in its speed so drag damps instead of overshooting and terminal speed is exact. */
+  /* Solve drag implicitly so large steps cannot reverse relative velocity. */
   _forces(ds, ambient) {
     const n = this.n, x = this.x, v = this.v, ext = this.ext, Wp = this.Wp, k = this.knobs, u = this._amb, gy = k.weightFactor * k.gravity;
     const rho = SEAWATER.rho, mu = SEAWATER.mu, rt = this.rad0[n];
@@ -693,13 +651,13 @@ export class Rod {
       const sp = pl > 0 ? slow(pl, ds * this.aPerp[i] / mp, ds * this.bPerp[i] / mp) / pl : 1;
       let qa = this.aPar[i], qb = 0;
       if (i === n && k.tipCap && wa > 0) {
-        // White's sphere curve, its Stokes term written out so a creeping tip needs no 1/Re.
+        // Mirrors sphereCd in buoyancy-core.js. Expand the Stokes term to avoid 1/Re.
         const re = rho * wa * 2 * rt / mu;
         qa += 0.5 * rho * Math.PI * rt * rt * (6 / (1 + Math.sqrt(re)) + 0.4); qb = 6 * Math.PI * mu * rt;
       }
       const al = Math.abs(wa), sa = al > 0 ? Math.sign(wa) * slow(al, ds * qa / ma, ds * qb / ma) : 0;
       vx = u[0] + px * sp + sa * t0; vy = u[1] + py * sp + sa * t1; vz = u[2] + pz * sp + sa * t2;
-      // Grip on the floor, against the floor and not the water: speed along it only ever falls, implicit like the drag above.
+      // Floor grip uses world velocity so current does not move the gripped node.
       if (this._gLive && this.gripRate[i] > 0 && !this.sealed[i]) {
         const G = this.gripN, nx = G[3 * i], ny = G[3 * i + 1], nz = G[3 * i + 2], vn = vx * nx + vy * ny + vz * nz;
         const tx = vx - vn * nx, ty = vy - vn * ny, tz = vz - vn * nz, tl = Math.hypot(tx, ty, tz), h = ds * this.gripRate[i];
@@ -719,8 +677,7 @@ export class Rod {
     for (let j = 0; j < n; j++) turn(q, 4 * j, 0.5 * ds * om[3 * j], 0.5 * ds * om[3 * j + 1], 0.5 * ds * om[3 * j + 2], qp, 4 * j);
   }
 
-  /* One Newton step on every constraint at once. Group j holds stretch-shear j (nodes j, j+1 and element j) and
-     bend-twist j (element j against the one before it, or the root frame), so the system is block tridiagonal. */
+  /* Each block groups stretch/shear j and bend/twist j. Mirrors CoupledRod.assemble in arm-rod-coupled.js. */
   _newton(ds2) {
     const n = this.n, p = this.p, qp = this.qp, D = this.D, E = this.E, b = this.b, d3 = this.d3, ll = this.ll, A = this.A, alS = this.alS;
     const Wp = this.Wp, Wt = this.Wt, lS = this.lamS, lB = this.lamB, on = this.on, R = this.rest, g = this.qg;
@@ -731,7 +688,6 @@ export class Rod {
       const ex = 2 * (qx * qz + qw * qy), ey = 2 * (qy * qz - qw * qx), ez = 1 - 2 * (qx * qx + qy * qy);
       d3[3 * j] = ex; d3[3 * j + 1] = ey; d3[3 * j + 2] = ez;
       const gx = (p[3 * j + 3] - p[3 * j]) / l - ex, gy = (p[3 * j + 4] - p[3 * j + 1]) / l - ey, gz = (p[3 * j + 5] - p[3 * j + 2]) / l - ez;
-      // Compliance is shear across the arm and stretch along it, so the world matrix turns with the element.
       const ss = this.stretchScale[j] * l * ds2, cs = 1 / (this.GA[j] * ss), ca = 1 / (this.EA[j] * ss), dc = ca - cs, o = 9 * j;
       alS[o] = cs + dc * ex * ex; alS[o + 1] = dc * ex * ey; alS[o + 2] = dc * ex * ez;
       alS[o + 3] = alS[o + 1]; alS[o + 4] = cs + dc * ey * ey; alS[o + 5] = dc * ey * ez;
@@ -747,18 +703,17 @@ export class Rod {
       const P = j > 0 ? qp : g, pa = j > 0 ? 4 * (j - 1) : 0;
       const ax = P[pa], ay = P[pa + 1], az = P[pa + 2], aw = P[pa + 3];
       const bx = qp[4 * j], by = qp[4 * j + 1], bz = qp[4 * j + 2], bw = qp[4 * j + 3];
-      // r = conj(a)·b, the joint's rotation in a's frame
       const rx = aw * bx - ax * bw - ay * bz + az * by, ry = aw * by + ax * bz - ay * bw - az * bx;
       const rz = aw * bz - ax * by + ay * bx - az * bw, rw = aw * bw + ax * bx + ay * by + az * bz;
       const r0x = R[4 * j], r0y = R[4 * j + 1], r0z = R[4 * j + 2], r0w = R[4 * j + 3];
-      // The rest rotation is ± a quaternion; the nearer sign by the full four-vector (the imaginary part alone flips cells).
+      // Compare full quaternions to choose the rest rotation's sign.
       const dp = (rx - r0x) ** 2 + (ry - r0y) ** 2 + (rz - r0z) ** 2 + (rw - r0w) ** 2;
       const dm = (rx + r0x) ** 2 + (ry + r0y) ** 2 + (rz + r0z) ** 2 + (rw + r0w) ** 2, sg = dp <= dm ? 1 : -1;
       const ib = this.lv[j] / (4 * this.bendScale[j] * ds2), cb = ib / (this.EIv[j] * this.limitScale[j]), ct = ib / (this.GJv[j] * this.twistScale[j]);
       b[6 * j + 3] = -(rx - sg * r0x + cb * lB[3 * j]);
       b[6 * j + 4] = -(ry - sg * r0y + cb * lB[3 * j + 1]);
       b[6 * j + 5] = -(rz - sg * r0z + ct * lB[3 * j + 2]);
-      // A = ½(rw·I − [r]×)·R_aᵀ; the rows of R_aᵀ are a's directors.
+      // Bend/twist Jacobian A = ½(rw·I − [r]×)·R_aᵀ.
       const xx = ax * ax, yy = ay * ay, zz = az * az, xy = ax * ay, xz = ax * az, yz = ay * az, wx = aw * ax, wy = aw * ay, wz = aw * az;
       const R0 = 1 - 2 * (yy + zz), R1 = 2 * (xy + wz), R2 = 2 * (xz - wy);
       const R3 = 2 * (xy - wz), R4 = 1 - 2 * (xx + zz), R5 = 2 * (yz + wx);
@@ -771,13 +726,13 @@ export class Rod {
     for (let j = 0; j < n; j++) {
       const o = 36 * j, l = ll[j], w = 1 / (l * l), pa = 9 * j, pb = 9 * j + 9, ta = 9 * j;
       crossMat(d3[3 * j], d3[3 * j + 1], d3[3 * j + 2], K);
-      mm(K, 0, Wt, ta, T1, 0);              // T1 = [d3]×·Wθ
+      mm(K, 0, Wt, ta, T1, 0);
       mmt(T1, 0, K, 0, T2, 0);
       for (let i = 0; i < 3; i++) for (let c = 0; c < 3; c++) {
         D[o + 6 * i + c] = (Wp[pa + 3 * i + c] + Wp[pb + 3 * i + c]) * w + T2[3 * i + c] + alS[ta + 3 * i + c];
       }
       if (on[j]) {
-        mmt(T1, 0, A, 9 * j, T2, 0);         // stretch-shear against bend-twist, through element j
+        mmt(T1, 0, A, 9 * j, T2, 0);         // Diagonal coupling between stretch/shear and bend/twist at j.
         put(D, o, 0, 3, T2, 0, 1); put(D, o, 3, 0, T2, 0, 1, true);
         for (let i = 0; i < 9; i++) T3[i] = Wt[ta + i] + (j > 0 ? Wt[ta - 9 + i] : 0);
         mm(A, 9 * j, T3, 0, T2, 0);
@@ -789,7 +744,7 @@ export class Rod {
       if (j === n - 1) continue;
       const e = o, w2 = 1 / (l * ll[j + 1]);
       for (let i = 0; i < 3; i++) for (let c = 0; c < 3; c++) E[e + 6 * i + c] = -Wp[pb + 3 * i + c] * w2;
-      mmt(T1, 0, A, 9 * j + 9, T2, 0);        // stretch-shear j against bend-twist j+1, through element j
+      mmt(T1, 0, A, 9 * j + 9, T2, 0);        // Upper-block coupling between stretch/shear j and bend/twist j+1.
       put(E, e, 0, 3, T2, 0, -1);
       if (on[j]) {
         mm(A, 9 * j, Wt, ta, T2, 0);
@@ -799,8 +754,7 @@ export class Rod {
     }
     this._solveBlocks();
     const dl = this.dl, dP = this.dP, dT = this.dT, turnMax = positive(this.knobs.stepTurn, ROD_KNOBS.stepTurn);
-    // Damped Newton: far from its shape (a hard yank) a full step overshoots and the rod thrashes, so the whole step
-    // shrinks until no element turns more than stepTurn and no node moves more than half a segment.
+    // Scale the whole Newton step together so a large local correction cannot overshoot.
     let alpha = 1;
     for (let i = this.fixedRoot ? 1 : 0; i <= n; i++) {
       let gx = 0, gy = 0, gz = 0;
@@ -842,7 +796,7 @@ export class Rod {
     return alpha;
   }
 
-  /* The symmetric block-tridiagonal system (diagonal blocks D, upper blocks E) by block Thomas with a 6×6 Cholesky. */
+  /* Symmetric block Thomas solve with 6×6 Cholesky pivots. */
   _solveBlocks() {
     const n = this.n, D = this.D, E = this.E, L = this.L, Z = this.Z, b = this.b, dl = this.dl, t = this._u6, y = this._v6;
     for (let j = 0; j < n; j++) {
@@ -920,7 +874,6 @@ export class Rod {
       const ax = qp[4 * j], ay = qp[4 * j + 1], az = qp[4 * j + 2], aw = qp[4 * j + 3];
       const bx = -q[4 * j], by = -q[4 * j + 1], bz = -q[4 * j + 2], bw = q[4 * j + 3];
       const rx = aw * bx + ax * bw + ay * bz - az * by, ry = aw * by - ax * bz + ay * bw + az * bx, rz = aw * bz + ax * by - ay * bx + az * bw;
-      // The exact turn between the two, matching the exact turns that made it.
       const rw = aw * bw - ax * bx - ay * by - az * bz, sl = Math.hypot(rx, ry, rz), sw = rw >= 0 ? 1 : -1;
       const g = (sl > 1e-12 ? 2 * Math.atan2(sl, Math.abs(rw)) / sl : 2) * sw / ds;
       let wx = rx * g, wy = ry * g, wz = rz * g;
@@ -931,16 +884,12 @@ export class Rod {
   }
 }
 
-/* What reprojectSeal found: the anchor back on its surface; an edge or lip crossed (the normal turned past maxTurn at
-   once, or faster along the slide than maxCurve allows); the anchor farther off than maxShift; or no distance, or no seal. */
 export const REPROJECT = { on: 0, edge: 1, off: 2, lost: 3 };
 
 const _rn = [0, 0, 0];
 
-/* Lays seal i's anchor back `radius` out from the surface it formed on and stores the normal there. `surface(x, y, z, out)`
-   is that one primitive's signed distance and outward normal, never the world's nearest. maxCurve (1/m) is the sharpest
-   bend a slide may follow: an edge rounds off at the node's radius, so it turns at 1/radius at any speed; a turn under
-   minTurn passes unslid. Only REPROJECT.on moves the anchor, and a peeling one, meant to leave its surface, is left alone. */
+/* surface takes x, y, z, and an output normal. Query the original primitive only.
+   maxCurve is in 1/m. Peeling anchors skip reprojection. */
 export function reprojectSeal(rod, i, surface, radius, { maxTurn = 0.35, maxCurve = 0.5 / radius, maxShift = radius, minTurn = 1e-6 } = {}) {
   if (!rod.sealed[i]) return REPROJECT.lost;
   if (rod.sealPeeling(i)) return REPROJECT.on;

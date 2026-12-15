@@ -1,12 +1,10 @@
-/* Her body as the arms see it, THREE-free: the fitted ellipsoid core, the live shell, and the grid hash the shell uses. */
 
 import { len3 } from './arm-chain-core.js';
 
-/* Ramps from 0 at the root to r at point `ramp`: the arm grows out of her skin, so near the root only its center has to stay out. */
+/* Ramps 0→r up to `ramp` so arm roots emerging from skin only keep centers outside. */
 export function bodyRadius(r, i, ramp) { return i >= ramp ? r : (r * i) / ramp; }
 
-/* An axis-aligned ellipsoid fitted to the shell's spread, then shrunk until every
-   root sits outside it, so an arm can leave the crown without being shoved off it. */
+/* Axis-aligned ellipsoid fitted to shell variance and shrunk inside all arm roots. */
 export class BodyEllipsoid {
   constructor() { this.c = [0, 0, 0]; this.R = [1, 1, 1]; this.active = false; }
 
@@ -19,7 +17,7 @@ export class BodyEllipsoid {
       const a = positions[i * 3] - x, b = positions[i * 3 + 1] - y, c = positions[i * 3 + 2] - z;
       vx += a * a; vy += b * b; vz += c * c;
     }
-    // A shell spread evenly over a sphere of radius r has variance r²/3 along each axis.
+    // Sphere shell variance is r²/3 per axis.
     const R = this.R, C = this.c;
     R[0] = Math.max(1e-3, Math.sqrt(3 * vx / count) * scale);
     R[1] = Math.max(1e-3, Math.sqrt(3 * vy / count) * scale);
@@ -35,7 +33,7 @@ export class BodyEllipsoid {
     return this;
   }
 
-  /* Signed distance (Inigo Quilez's ellipsoid bound: exact in sign, close near the surface); kept for `normal`. */
+  /* The ellipsoid distance bound has exact sign and is approximate near the surface. `normal()` uses the cached gradient. */
   distance(x, y, z) {
     if (!this.active) return Infinity;
     const C = this.c, R = this.R, g = this._g ??= [0, 0, 0];
@@ -52,7 +50,7 @@ export class BodyEllipsoid {
     return out;
   }
 
-  /* Penetration of a sphere of radius r, outward normal into out; approximate off the axes, exact on them. */
+  /* Sphere penetration and outward normal into out (exact on axes, approximate off-axis). */
   collide(x, y, z, r, out) {
     if (!this.active) return 0;
     const C = this.c, R = this.R;
@@ -61,7 +59,6 @@ export class BodyEllipsoid {
     const k = len3(dx / ax, dy / ay, dz / az);
     if (k >= 1) return 0;
     if (k < 1e-9) { out[0] = 0; out[1] = -1; out[2] = 0; return Math.min(ay, ax, az); }
-    // Gradient of the scaled radius, and the radial step that lands the point on the inflated surface.
     let gx = dx / (ax * ax), gy = dy / (ay * ay), gz = dz / (az * az);
     const gl = len3(gx, gy, gz);
     gx /= gl; gy /= gl; gz /= gl;
@@ -71,9 +68,7 @@ export class BodyEllipsoid {
   }
 }
 
-/* The live shell, squashed or not. Skin vertices near a point, weighted by distance,
-   give its depth along their blended normal; past the skin's reach a `core` answers (signed `distance(x, y, z)` and
-   `normal(out)`), and the two blend by the skin's weight so depth never jumps between them. */
+/* Live skin collider; blends vertex-normal depth with `core` SDF (`distance`, `normal`) past skin reach. */
 export class ShellBody {
   constructor(count, edge, core = new BodyEllipsoid()) {
     this.edge = edge;
@@ -119,7 +114,6 @@ export class ShellBody {
     return this;
   }
 
-  /* Penetration of a sphere of radius r into her, outward normal into out. */
   collide(x, y, z, r, out) {
     if (!this.active) return 0;
     const lo = this.lo, hi = this.hi, m = r + this.edge;
@@ -136,7 +130,6 @@ export class ShellBody {
         sw += w; nx += w * a; ny += w * b; nz += w * c; sd += w * (dx * a + dy * b + dz * c);
       }
     }
-    // The skin's share runs from 0 at the edge of its reach to 1 once a vertex's worth of weight is near.
     const l = len3(nx, ny, nz);
     const t = l > 1e-9 ? Math.min(1, sw) : 0;
     const d = t < 1 ? (t > 0 ? t * (sd / sw) : 0) + (1 - t) * this.core.distance(x, y, z) : sd / sw;
@@ -154,7 +147,6 @@ export class ShellBody {
   }
 }
 
-/* Uniform-grid hash over her skin vertices: heads per bucket, a next link per vertex. */
 export class SpatialHash {
   constructor(capacity, buckets = 1024) {
     this.mask = buckets - 1;

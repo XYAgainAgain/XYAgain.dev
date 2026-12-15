@@ -3,24 +3,23 @@ import { ROLE, ellMax, releaseReason, capFor, springTarget, clamp, lerp } from '
 import { CLIMB_KNOBS, ellMin, pullRelease, holdAhead } from './loco-climb-core.js';
 import { section } from '../../diag/panel.js';
 
-/* A swim's crew: trailing arms leave the wake for a spot the contact reading finds, seal, and stroke her along her course at the
-   swim's pace, inside the swim's hold, through locomotion's stroke machinery; the squeezes count their push as thrust. */
+/* A swim's crew: trailing arms seal on spots the contact reading finds and stroke her along the course. */
 
 const { idle: IDLE, seek: SEEK, planted: PLANTED, station: STATION } = ROLE;
-const STROKE = 3;         // Mantle.armMode: the spring alone, riding the patch, so it pushes toward its target and never damps
+const STROKE = 3;         // Mantle.armMode: spring only, never damps
 
 export const REACH_KNOBS = {
-  swimTouch: false,       // ?swimtouch=1: a swim's crew strokes on the rock she passes
-  touchGrab: 1,           // 0 off, 1 spots that help along her course, 2 any spot in reach (taste call)
-  touchCrew: 2,           // arms stroking on the rock at once in a swim (taste call)
-  touchPace: 1,           // share of the swim's speed a stroke's rest length moves at, never past the arm's reach speed (design)
-  touchOnto: true,        // the crew strokes on through the glide onto a top at or above her (taste call)
-  touchSeek: 1.5,         // s a crew arm has to seal where it helps (design)
-  touchAge: 0.1,          // s a spot must stand before an arm goes for it (design)
-  touchTau: 0.3,          // s over which the squeeze plan smooths the arms' push (design)
-  ontoDrop: 0.02,         // m under her centroid a top may lie and be pulled onto (design)
-  landBand: 0.05,         // m off the landing top's height a crew hold may lie and become a foot (design)
-  touchEase: true,        // a stroke's push eases in after its plant and out before its release, each over a seal's peel (design)
+  swimTouch: false,       // ?swimtouch=1
+  touchGrab: 1,           // 0 off, 1 helpful spots, 2 any spot in reach
+  touchCrew: 2,           // arms stroking at once
+  touchPace: 1,           // × swim speed, capped at the arm's reach speed
+  touchOnto: true,
+  touchSeek: 1.5,         // s a crew arm has to seal
+  touchAge: 0.1,          // s a spot must stand first
+  touchTau: 0.3,          // s, smooths the squeeze plan's push
+  ontoDrop: 0.02,         // m under her centroid
+  landBand: 0.05,         // m off the landing top's height
+  touchEase: true,        // eases over a seal's peel at plant and release
 };
 
 export class Reach {
@@ -33,11 +32,11 @@ export class Reach {
     this.crew = new Uint8Array(n);
     this.kind = new Uint8Array(n);
     this.seekP = new Float64Array(n * 3);
-    this.on = false;          // a swim the crew may touch down in, this tick
+    this.on = false;
     this.planted = 0; this.seeking = 0;
-    this.armA = 0;            // m/s², the planted crew's push along her course last tick
-    this.armPlan = 0;         // armA smoothed over touchTau, for the squeeze plan
-    this.lift = 1;            // share of her weight the swim's lift bears, what the holds don't
+    this.armA = 0;            // m/s²
+    this.armPlan = 0;         // armA smoothed over touchTau
+    this.lift = 1;            // 0–1, share of her weight the swim's lift bears
     this.stats = { swimT: 0, plantedT: 0, seats: 0, plants: 0, releases: {} };
     this._F = new Float64Array(n * 3); this._was = new Uint8Array(n);
     this._trail = new Uint8Array(n); this._back = new Uint8Array(n); this._anat = new Float64Array(n).fill(1); this._sRate = new Float64Array(n);
@@ -48,17 +47,15 @@ export class Reach {
     this._listen = (dt) => this._tick(dt);
     this._listen.reset = () => { this._dropAll('reset'); this._trail.fill(0); this._back.fill(0); this._landed.fill(0); };
     loco.listeners.add(this._listen);
-    // A fresh jet stands the crawl down, crew and all, and claims every arm again.
     jet.listeners.add((what) => { if (what === 'start') this._forget(); });
     loco.registerMode('reach', this);
     loco.reachMode = this;
   }
 
-  /* Whether the crew may work this tick: a pulsing swim on its route, its thrust, or its glide onto a top at or above her. */
   _active() {
     const L = this.loco, J = this.jet, S = L.swimMode, k = this.k, T = S?.trip;
     if (!k.swimTouch || !k.hybrid || !k.touchGrab || !(k.touchCrew > 0)) return false;
-    // Unjoined rods (?couple=0) feed their root wrench back, which a one-way crew arm can't stop.
+    // Unjoined rods (?couple=0) feed back a root wrench a one-way crew arm can't stop.
     if (!J.busy || !J.pulsing || !J.guide || J.guide !== S?.guide || !T || T.failed || !L.contact || !L.canPlant || L.flipped || !L.arms.coupling) return false;
     if (J.phase === 'thrust') return true;
     return !!k.touchOnto && T.target.kind === 'top' && T.target.p[1] >= J.c[1] - k.ontoDrop;
@@ -67,7 +64,6 @@ export class Reach {
   _tick(dt) {
     if (!(dt > 0)) return;
     this._trailing();
-    // A jump of her body (Tip her) leaves every hold's line and last push meaningless.
     if (this.loco.mantle.moved !== this._moved) { this._moved = this.loco.mantle.moved; this._dropAll('moved'); this._was.fill(0); }
     this.on = this._active();
     if (!this.on) {
@@ -76,7 +72,6 @@ export class Reach {
       return;
     }
     const L = this.loco, R = L.contact, k = this.k, course = R.has ? R.course : null, T = L.swimMode.trip;
-    // A new route keeps no push the old course was credited with.
     if (T !== this._trip) { this._trip = T; this.armPlan = 0; this.jet.engine._armDv = 0; }
     this.stats.swimT += dt;
     this._work(course, dt);
@@ -85,23 +80,19 @@ export class Reach {
     for (let a = 0; a < L.n; a++) {
       if (!this.crew[a]) continue;
       const role = L.role[a];
-      // A reflex or a grip took the arm: its new owner's program runs untouched.
       if (!this._owns(a) || L.arms.episodes?.[a]?.h) { this._drop(a, 'taken'); continue; }
-      // A desire's finish can make a planted arm a station (the climb's finish hook); in a swim it lets go instead.
       if (role === STATION) { this._drop(a, 'finish'); continue; }
-      // A finish or a stand-down took the stroke over.
       if (role !== SEEK && role !== PLANTED) { this._end(a); continue; }
-      // Locomotion's own loop, which clocks every role, waits out the swim's hold.
+      // Locomotion's loop waits out the swim's hold, so roleT ticks here.
       L.roleT[a] += dt;
       if (role === SEEK) this._seek(a, course);
       else this._stroke(a, dt, course, pace);
       if (L.role[a] === PLANTED) planted++; else if (L.role[a] === SEEK) seeking++;
-      // Crew arms ride her one-way (Arms.carried) like a crawl's seeking arm: only a lagging stroke's patch spring moves her.
+      // Crew arms ride her one-way (Arms.carried): only a lagging stroke's patch spring moves her.
       if (this.crew[a] && L.arms.carried) L.arms.carried[a] = 1;
     }
     this.planted = planted; this.seeking = seeking;
     if (course && planted + seeking < k.touchCrew) this._seat(course);
-    // The holds bear what this tick's strokes lift, net, eased and capped as the mantle will apply them.
     let up = 0;
     for (let a = 0; a < L.n; a++) if (this.crew[a] && L.role[a] === PLANTED && L.mantle.armMode[a] === STROKE) up += L.mantle.strokeForce(a, dt, this._f3)[1];
     this.lift = liftShare(Math.max(0, up), L.knobs.weightN ?? CLIMB_KNOBS.weightN, 1);
@@ -110,8 +101,7 @@ export class Reach {
     if (planted) this.stats.plantedT += dt;
   }
 
-  /* The push the crew planted last tick put on her along her course: each arm's patch spring, the whole of it, since crew rods
-     ride her one-way. */
+  /* The course push the planted crew applied last tick: the patch springs only, since crew rods ride her one-way. */
   _work(course, dt) {
     const L = this.loco, m = L.mantle, P = m.armForces, F = this._F, on = this._was;
     F.fill(0);
@@ -129,7 +119,6 @@ export class Reach {
 
   _owns(a) { const A = this.loco.arms; return !A.owner || A.owner[A.slotOf(a)] === 'stroke'; }
 
-  /* The best trailing arm with a spot that has stood touchAge leaves the wake for it, one every strokeStagger. */
   _seat(course) {
     const L = this.loco, J = this.jet, A = L.arms, R = L.contact, k = this.k;
     if (L.time - this._seatAt < L.knobs.strokeStagger) return;
@@ -153,7 +142,7 @@ export class Reach {
     const arm = A.arms[a], speed = lerp(arm.knobs.reachSpeed, arm.knobs.bendSpeedMax, this._urgency());
     if ((A.claim && !A.claim(a, 'stroke')) || !A.reach(a, root, { face: f, speed, hold: k.touchSeek + 1 })) { A.unclaim?.(a, 'stroke'); J.take(a); return; }
     arm.goal.loco = L;
-    // lend clears the jet's carry after this tick's crew loop sets it, and one tick two-way loads her with the rod's drag.
+    // lend clears the jet's carry after the crew loop sets it; two-way would load her with the rod's drag.
     if (A.carried) A.carried[a] = 1;
     L.strokeMode[a] = this;
     L._set(a, SEEK);
@@ -177,12 +166,10 @@ export class Reach {
       this.stats.plants++;
       return;
     }
-    // A seal that doesn't help holds her back as she swims past: it lets go, as the swim's trailing arms' do.
     if (cnt > 0) A.releaseSeals?.(a);
   }
 
-  /* A sealed anchor on the rock that helps as the spot would: within holdTol of it, or ahead of her root within a pull's reach
-     and the reading's cone for a pull, behind within a push's for a push. */
+  /* A sealed anchor that helps as the spot would: within holdTol, else in a pull's cone ahead of her root or a push's behind. */
   accept(L, a, o, course = L.contact?.has ? L.contact.course : null) {
     const A = L.arms, s = this.seekP, K = L.contact.knobs;
     if (A.touchEntry?.[a * A.S + o.seg]?.tag === 'toy') return false;
@@ -193,8 +180,7 @@ export class Reach {
     return l <= (pull ? K.pullReach : K.pushReach) + K.reachSlack && (pull ? c >= K.helpCos : c <= -K.helpCos);
   }
 
-  /* A pull shortens and a push lengthens its rest length at her course's pace along the arm's line; a pull lets go by the
-     climb's rule (short, behind, full, lost, long), a push by the floor's (full, blocked, no help, lost, long). */
+  /* Pull shortens, push lengthens the rest length at the course's pace; a pull releases by the climb's rule, a push by the floor's. */
   _stroke(a, dt, course, pace) {
     const L = this.loco, k = this.k, m = L.mantle, arm = L.arms.arms[a], pull = this.kind[a] === PULL;
     L._anchorHold(a, dt);
@@ -206,10 +192,9 @@ export class Reach {
     const rate = course ? Math.min(k.touchPace * pace, arm.knobs.reachSpeed) * along : 0;
     L.rate[a] = rate;
     const min = pull ? ellMin(arm.len0, L.anchorSeg[a], k) : 0.02;
-    // One way only: a pull's rest length never runs past the chord, a push's never short of it, so a stroke pushes while she
-    // lags its pace and never holds her back.
+    // One way only: a stroke pushes while she lags its pace and never holds her back.
     L.ell[a] = pull ? clamp(L.ell[a] + rate * dt, Math.max(min, c - k.leadMax), Math.min(L.max[a], c)) : clamp(L.ell[a] + rate * dt, Math.max(min, c), Math.min(L.max[a], c + k.leadMax));
-    // A hold her swim draws out lets go while its peel can still beat the anatomical pop.
+    // Lets go while the peel can still beat the anatomical pop.
     if (this._popping(a, dt)) return this._drop(a, 'stretch');
     const why = pull
       ? pullRelease({ ell: L.ell[a], min: min + 1e-9, max: L.max[a] - 1e-9, ahead: course ? holdAhead(An, p, course) : 0, lostT: L.lostT[a], grace: k.anchorGrace, t: L.roleT[a], tMax: k.strokeMax }, k)
@@ -217,7 +202,6 @@ export class Reach {
     if (why) return this._drop(a, why);
     if (!(pull ? L.ell[a] < c : L.ell[a] > c)) { m.armMode[a] = 0; m.armCap[a] = Infinity; return; }
     const ell = L.ell[a], e = k.touchEase ? this._ease(a, strokeEase(L.roleT[a], this._left(a, pull, ell, min, rate, course ? holdAhead(An, p, course) : Infinity, course), this._peel()), dt) : 1;
-    // The push scales with the lag, so easing the rest length toward the chord eases the push.
     if (e < 1) L.ell[a] = c + e * (ell - c);
     L._spring(a, 0, capFor(this._urgency(), L.holdF[a], k));
     L.ell[a] = ell;
@@ -231,8 +215,7 @@ export class Reach {
     return s + Math.max(0, rate) * (this._peel() || dt) >= rk.popStretch;
   }
 
-  /* The engagement applied, moving toward target e by at most one peel's worth a tick, so a forecast that recedes or jumps
-     doesn't swing the push in one tick. */
+  /* Moves toward target e by at most one peel a tick, so a jump doesn't swing the push. */
   _ease(a, e, dt) {
     const peel = this._peel(), g = this._eng;
     if (!(peel > 0)) return e;
@@ -240,11 +223,10 @@ export class Reach {
     return (g[a] = Math.min(g[a] + s, Math.max(g[a] - s, e)));
   }
 
-  /* s a seal group takes to let go, tip first; 0 without peeling. */
+  /* s; 0 without peeling. */
   _peel() { const rk = this.loco.arms.rodKnobs; return rk?.peel ? rk.peelTime + rk.peelStagger * 3 : 0; }
 
-  /* s until the soonest release a planted stroke can see coming: its seal's pop at this stretch rate (less the peel the stretch
-     release keeps in hand), its rest length's end, a pull's hold falling behind her, or its time limit. */
+  /* s until the soonest release: seal pop (less the peel), rest length's end, a pull's hold behind her, or the time limit. */
   _left(a, pull, ell, min, rate, ahead, course) {
     const L = this.loco, A = L.arms, rk = A.rodKnobs, k = this.k, s = A.sealAnat?.[a] ?? 1, sr = this._sRate[a];
     let t = k.strokeMax - L.roleT[a];
@@ -256,16 +238,13 @@ export class Reach {
     return t;
   }
 
-  /* Locomotion's stroke hooks, for a crew arm it reads after the swim: it lets go. */
   rate() { return 0; }
   release() { return 'done'; }
   max(L, a) { const arm = L.arms.arms[a]; return ellMax(arm.len0, arm.lamMax, L.anchorSeg[a], this.k.extend); }
 
-  /* On a real touchdown, crew strokes held on rock facing up, near the top she lands on, become stations, which a perch
-     takes as feet; the rest let go. Returns how many became stations. */
+  /* Upward-rock crew strokes near the landing top become stations (a perch's feet); the rest let go. Returns the station count. */
   land(onTop) {
     const L = this.loco, T = L.swimMode?.trip?.target, k = this.k, m = L.mantle;
-    // A jump of her body since the crew's last tick leaves no hold worth standing on.
     const moved = m.moved !== this._moved;
     let n = 0;
     for (let a = 0; a < L.n; a++) {
@@ -278,7 +257,7 @@ export class Reach {
         L._set(a, STATION);
         L.state.stations++;
         this.crew[a] = 0; this._was[a] = 0;
-        // Locomotion waits out this tick's hold, so the foot's spring goes in here; otherwise the mantle runs the stroke's.
+        // Locomotion waits out this tick's hold, so the foot's spring goes in here.
         let cap = L.knobs.stationN;
         for (const mo of L._modeList) cap = mo.cap?.(L, a, cap) ?? cap;
         m.armMode[a] = 1;
@@ -290,15 +269,13 @@ export class Reach {
     return n;
   }
 
-  /* Whether arm a's planted anchor is among the seals its arm last published. */
   _live(a) {
     const A = this.loco.arms, list = A.anchorList?.[a], cnt = A.anchorCount?.[a] ?? 0, P = this.loco.anchorP, tol = this.loco.knobs.holdTol;
     for (let i = 0; i < cnt; i++) { const p = list[i].p; if (Math.hypot(p[0] - P[a * 3], p[1] - P[a * 3 + 1], p[2] - P[a * 3 + 2]) <= tol) return true; }
     return false;
   }
 
-  /* Whether arm a's anchor lies on the top she lands on: rock all the way along the line 1 cm under the landing point and the
-     anchor, traced by the field's depth, so no seam wider than the 2 mm floor step slips between samples. */
+  /* Rock all along the line 1 cm under the landing point and the anchor, stepped under the 2 mm floor step so no seam slips through. */
   _onTop(a, T) {
     const sdf = this.loco.arms.sdf, P = this.loco.anchorP, o = a * 3;
     if (!T || T.kind !== 'top' || !sdf) return true;
@@ -312,13 +289,13 @@ export class Reach {
     }
   }
 
-  /* A route replaced in flight keeps no push the old course was credited with; called before the jet reads them. */
+  /* A route replaced in flight drops the old course's push; called before the jet reads it. */
   rerouted() {
     if (!this.on) return;
     this.armA = 0; this.armPlan = 0; this.jet.engine._armDv = 0;
   }
 
-  /* With `stay`, a released arm keeps locomotion's release role, so no fallback seats it as a foot on this touchdown. */
+  /* With `stay`, a released arm keeps locomotion's release role, so no fallback seats it as a foot. */
   _drop(a, why, stay = false) {
     const L = this.loco;
     this.stats.releases[why] = (this.stats.releases[why] ?? 0) + 1;
@@ -327,14 +304,13 @@ export class Reach {
     if (stay && held) {
       const A = L.arms;
       this.crew[a] = 0; this._was[a] = 0; this._eng[a] = 0;
-      // The jet is off on touchdown, so a peeling seal rides her one-way here and in _trailing until it clears.
+      // The jet is off on touchdown: a peeling seal rides her one-way here and in _trailing.
       if (A.anchorCount?.[a] > 0) { A.releaseSeals?.(a); if (A.carried && !A.episodes?.[a]?.h) { A.carried[a] = 1; this._landed[a] = 1; } }
       return;
     }
     this._end(a);
   }
 
-  /* The arm leaves the crew; idle and free, it goes back to the swim's wake, and a peeling seal rides her one-way. */
   _end(a) {
     const L = this.loco, A = L.arms;
     this.crew[a] = 0; this._was[a] = 0; this._eng[a] = 0;
@@ -348,8 +324,7 @@ export class Reach {
     if (this.jet.busy && A.carried && A.anchorCount?.[a] > 0 && !A.episodes?.[a]?.h) A.carried[a] = 1;
   }
 
-  /* In a swim, an arm a reflex took returns to the wake once free, and arms that left the crew sealed ride her one-way until their
-     seals let go, unless a grip or a stroke holds them. */
+  /* An arm a reflex took returns to the wake once free; sealed leavers ride her one-way until their seals let go. */
   _trailing() {
     const L = this.loco, A = L.arms;
     for (let a = 0; a < L.n; a++) {
@@ -384,13 +359,27 @@ export class Reach {
 
 const GRABS = ['off', 'helpful spots', 'any spot in reach'];
 
-/* Install beside the contact reading (loco.reachMode) with its dials; ?swimtouch=1 sets loco.knobs.swimTouch true. */
 export function installReach(loco, jet) {
-  const reach = new Reach(loco, jet), k = loco.knobs, loc = section('loco');
-  loc.add({ name: 'Swim crew', label: () => `Swim crew: ${k.swimTouch ? 'on' : 'off'}`, run: () => { k.swimTouch = !k.swimTouch; } });
+  const reach = new Reach(loco, jet), k = loco.knobs, loc = section('parked');
+  loc.add({
+    name: 'Swim crew',
+    switch: 'swimtouch',
+    on: () => !!k.swimTouch,
+    label: () => `Swim crew: ${k.swimTouch ? 'on' : 'off'}`,
+    hint: 'Lets her use arm strokes on passing rock while she swims.',
+    run: () => { k.swimTouch = !k.swimTouch; },
+  });
   loc.add({ type: 'range', name: 'Grab passing rock', values: [0, 1, 2], get: () => k.touchGrab, set: (v) => { k.touchGrab = v; }, label: () => `Swims grab rock: ${GRABS[k.touchGrab] ?? 'off'}` });
   loc.add({ type: 'range', name: 'Crew in a swim', values: [0, 1, 2, 3, 4], get: () => k.touchCrew, set: (v) => { k.touchCrew = v; }, label: () => `Swim crew: ${k.touchCrew} arm${k.touchCrew === 1 ? '' : 's'} at most` });
   loc.add({ type: 'range', name: 'Touch pace', values: [0.5, 0.75, 1], get: () => k.touchPace, set: (v) => { k.touchPace = v; }, label: () => `Crew strokes at ${Math.round(k.touchPace * 100)}% of the swim's pace` });
-  loc.add({ name: 'Pull onto a perch', label: () => (k.touchOnto ? 'Crew pulls her onto a top at or above her' : 'Every top: the parachute sink'), run: () => { k.touchOnto = !k.touchOnto; } });
+  loc.add({
+    name: 'Pull onto a perch',
+    row: 'sw-parked',
+    on: () => !!k.touchOnto,
+    rowLabel: 'The swim crew pulls her onto a top',
+    label: () => `Pull onto a perch: ${k.touchOnto ? 'on' : 'off'}`,
+    hint: 'Lets the swim crew pull her onto a top at or above her. Off uses the parachute sink.',
+    run: () => { k.touchOnto = !k.touchOnto; },
+  });
   return reach;
 }

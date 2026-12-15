@@ -81,7 +81,7 @@ export class Waves {
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
       const p = j * nx + i;
       if (solid[p]) continue;
-      // A solid neighbor mirrors this cell's height: zero normal flow, so the wave reflects.
+      // Solid neighbors mirror cell height (Neumann reflection).
       const lap = (h[neighbors[p * 4]] + h[neighbors[p * 4 + 1]] - 2 * h[p]) / (dx * dx)
         + (h[neighbors[p * 4 + 2]] + h[neighbors[p * 4 + 3]] - 2 * h[p]) / (dz * dz);
       v[p] = (v[p] + lap * 0.075 * dt) * Math.exp(-dt * 0.85);

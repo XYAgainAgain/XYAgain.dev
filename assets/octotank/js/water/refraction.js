@@ -27,7 +27,6 @@ export class Refraction {
         const exit = min(min(distances.x, distances.y), distances.z).clamp(0.001, 3);
         const near = float(0).toVar(), far = exit.toVar(), found = float(0).toVar();
         const coord = vec2(0.5).toVar();
-        // View depths of the ray point and of the captured scene where that point lands on screen.
         const probe = (distance) => {
           const point = origin.add(ray.mul(distance));
           const clip = this.project.mul(vec4(point, 1));
@@ -37,8 +36,7 @@ export class Refraction {
         };
         const start = probe(float(0));
         const lastRay = start.ray.toVar(), lastScene = start.scene.toVar(), lastHidden = float(0).toVar();
-        // Going behind the depth image is a hit only where the scene is continuous with the last miss or lies between the two
-        // ray depths; a jump forward means the ray slipped behind a thin floater, which would smear it into stacked ghosts.
+        // Reject depth hits jumping forward behind thin floaters (avoids ghost smearing).
         const advance = (distance, onHit) => {
           const s = probe(distance);
           const behind = s.scene.lessThanEqual(s.ray);
@@ -48,7 +46,7 @@ export class Refraction {
             near.assign(distance); lastRay.assign(s.ray); lastScene.assign(s.scene); lastHidden.assign(behind.select(1, 0));
           });
         };
-        // A bounded depth march avoids the silhouette oscillation of repeated UV offsets.
+        // A bounded depth march avoids silhouette oscillation from repeated UV offsets.
         for (let i = 1; i <= 16; i++) {
           If(found.lessThan(0.5), () => {
             const distance = exit.mul(i / 16).toVar();
@@ -63,7 +61,7 @@ export class Refraction {
         }
         const finalClip = this.project.mul(vec4(origin.add(ray.mul(far)), 1));
         coord.assign(finalClip.xy.div(finalClip.w).mul(vec2(0.5, -0.5)).add(0.5));
-        // A ray that ends hidden behind a floater has no answer in the capture; its exit point would only paint the floater again.
+        // Fall back to water color if ray exits occluded behind a floater.
         const inside = coord.x.greaterThan(0).and(coord.x.lessThan(1)).and(coord.y.greaterThan(0)).and(coord.y.lessThan(1))
           .and(found.greaterThan(0.5).or(lastHidden.lessThan(0.5)));
         result.assign(inside.select(texture(this.target.texture, coord.clamp(0.001, 0.999)).rgb, result));

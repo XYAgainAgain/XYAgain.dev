@@ -26,9 +26,7 @@ import { _arms } from './loco-gait.js';
 export { QUIET } from './loco-recruit.js';
 export { PUSH };
 
-/* Her locomotion: a desire (a target and an urgency) solved by her arms alone. Each arm runs its own stroke machine on
-   its own seeded clock; a planted arm drives its skin patch with one spring along its own line, pushing on the floor.
-   Ticks after the pose and before the mantle, reading the arms one tick stale. */
+/* Reads the previous arm tick, after pose and before mantle. */
 
 const WINDOW = 1800;
 
@@ -41,7 +39,7 @@ export class Locomotion {
     this.toys = toys;
     this.knobs = { ...LOCO_KNOBS, ...STANCE_KNOBS, ...knobs };
     this.knobs.pairWeights = [...this.knobs.pairWeights];
-    // The climb's and squeeze's hold rule weighs her as built, whichever installs first.
+    // Climb and squeeze share the built body's submerged weight.
     if (typeof mantle.weightInWater === 'function') this.knobs.weightN ??= mantle.weightInWater(true);
     const n = this.n = mantle.roots.length;
     this.modes = new Map([['push', PUSH]]);
@@ -50,7 +48,7 @@ export class Locomotion {
     this.rng = Array.from({ length: n }, (_, a) => createRng(deriveSeed(seed, 5501 + a)));
     this.role = new Uint8Array(n);
     this.roleT = new Float64Array(n);
-    this._fadeCap = new Float64Array(n);   // a stroke's cap as it lets go, while its spring fades
+    this._fadeCap = new Float64Array(n);
     this.strokeMode = new Array(n).fill(PUSH);
     this.ell = new Float64Array(n);
     this.chord = new Float64Array(n);
@@ -65,18 +63,18 @@ export class Locomotion {
     this.anchorEntry = new Array(n).fill(null);
     this.anchorTaste = new Array(n).fill(null);
     this.desire = null;
-    this.hold = false;        // a probe holds the mantle's arm modes; the controller keeps its hands off them
-    this.holdBy = null;       // a hold that gives way to a jet (the den's settle), by its release(why)
-    this.flipped = false;     // the righting reflex has her: nothing plants and the stance stays off until she is over
-    this.perching = false;    // the perch mode has her: no stance, and no stroke starts while she lets go of a perch
-    this.routing = false;     // a routed trip's waypoint stands in the travel, so she can't arrive there
-    this.strokesHeld = false; // no new stroke starts: a command waits for the ones under way
+    this.hold = false;        // External owner controls mantle arm modes.
+    this.holdBy = null;       // A jet can preempt this hold via `release(why)`.
+    this.flipped = false;
+    this.perching = false;
+    this.routing = false;     // A routing waypoint cannot count as arrival.
+    this.strokesHeld = false;
     this.time = 0;
     this.c = [0, 0, 0]; this._cPrev = [0, 0, 0]; this._started = false;
     this.v = [0, 0, 0];
     this.dFlat = [0, 0, 0]; this.d3 = [0, 0, 0]; this.vWant = [0, 0, 0];
     this.travel = [0, 0, 0];
-    this.lat = [0, 0, 0];     // her sideways velocity across the travel, over the wanted speed
+    this.lat = [0, 0, 0];     // Lateral velocity divided by wanted speed.
     this.stall = { t: 0, ema: 0 };
     this.phase = 0;
     this.listeners = new Set();
@@ -84,7 +82,7 @@ export class Locomotion {
     this.stanceOn = false;
     this._stood = false;
     this._stance = { P: this.stanceP, kT: 0, dT: 0, kY: 0, dY: 0, kL: 0, dL: 0, holdN: 0 };
-    this.perchHold = false;   // the perch mode's hold: every arm, stations and wraps too, stands at its stanceP
+    this.perchHold = false;
     this.settleT = 0;
     this._calmT = 0;
     this.wander = null;
@@ -95,7 +93,6 @@ export class Locomotion {
     this._p3 = [0, 0, 0]; this._u3 = [0, 0, 0]; this._t3 = [0, 0, 0]; this._y3 = [0, 0, 0]; this._n3 = [0, 1, 0]; this._f3 = [0, 0, 0];
     this._nf = [0, 0, 0];
     this._toneAcc = null;
-    // The rest crown's center, which the tone's rest offsets hang from.
     const R = mantle.roots, P = mantle.shell.positions;
     this._c0 = [0, 0, 0];
     for (const i of R) for (let a = 0; a < 3; a++) this._c0[a] += P[i * 3 + a] / R.length;
@@ -107,8 +104,6 @@ export class Locomotion {
       planted: 0, seeking: 0, stations: 0, pushT: 0, pullT: 0, floorT: 0, pairPushT: new Float64Array(4), stallT: 0, strokes: 0,
       strokeDur: [], releases: { full: 0, blocked: 0, help: 0, lost: 0, long: 0, done: 0, taken: 0, span: 0 }, note: '',
     };
-    // Delegation, under knobs.recruit: each arm's task ('stroke', 'station', 'hold', 'squeeze', or null), since when and why,
-    // and while something stronger holds it, since when (NaN while it runs) and by what.
     this.knobs.curiosityWeight = { ...this.knobs.curiosityWeight };
     this.task = new Array(n).fill(null);
     this.taskSince = new Float64Array(n);
@@ -121,39 +116,55 @@ export class Locomotion {
     this._score = new Float64Array(n); this._elig = new Uint8Array(n); this._seat = new Uint8Array(n); this._crew = [];
     this.assignStats = { changes: new Float64Array(n), suspended: 0, resumed: 0, expired: 0, why: {} };
     this.feeler = new Uint8Array(n);
-    // The rest brace: each arm's part in it (ANCHOR or FEEL, kept until the brace ends) and whether it has taken hold.
+    // Brace roles persist through the brace.
     this.braceRole = new Uint8Array(n);
     this.braceHeld = new Uint8Array(n);
     this._braceT = NaN; this._stillV = 1; this._stillW = 1; this._yield = false; this._braceBore = false;
     this.sleepy = false;
     this._restAt = NaN; this._wakeUntil = -Infinity; this._recruitWas = false;
     this._avoidV = Array.from({ length: n }, () => [0, 0, 0]);
-    // The curiosity break under way (its arm, or -1), and every break granted: arm, taste, score, start, end, and its cost.
     this.breakArm = -1; this._breakP = [0, 0, 0]; this._breakRecent = [];
     this.breakLog = [];
     this._dt = 0;
-    // The crawl's assist: its spell, course, and a session tally.
     this.assist = { on: false, wait: 0, why: null, vT: 0, dir: [0, 0, 0], axis: [0, 1, 0], on8: new Uint8Array(n), acc: null, n3: [0, 0, 0], c: [0, 0, 0], v: [0, 0, 0], read: false, moved: 0, tick: 0, sqE: 0, armE: 0, paid: 0,
       stats: { spells: 0, squeezes: 0, pushT: 0, dv: 0, firstT: null, firstSqT: null, ticks: 0, why: { stall: 0, gap: 0, climb: 0 }, ends: {} } };
     if (attention) attention.taken = (a) => !!this.knobs.recruit && (this.task[a] !== null || a === this.breakArm);
-    const loc = section('loco'), k = this.knobs;
-    loc.add({ name: 'Stance', label: () => (k.stanceFrame ? 'Stance: as a body' : 'Stance: eight pins'), run: () => { k.stanceFrame = !k.stanceFrame; } });
+    const loc = section('stance'), k = this.knobs;
+    loc.add({
+      name: 'Stance',
+      switch: 'stance',
+      on: () => !!k.stanceFrame,
+      label: () => `Stance: ${k.stanceFrame ? 'on' : 'off'}`,
+      hint: 'Holds her stance as one body. Off uses eight separate pins.',
+      run: () => { k.stanceFrame = !k.stanceFrame; },
+    });
     loc.add({ type: 'range', name: 'Stance tilt hold', values: [0, 0.5, 1, 2], get: () => k.stanceTiltHz, set: (v) => { k.stanceTiltHz = v; }, label: () => (k.stanceTiltHz > 0 ? `Stance tilt hold ${k.stanceTiltHz} Hz` : 'Stance tilt hold: off') });
-    loc.add({ name: 'Station calm', label: () => (k.stationCalmCmd ? 'Stations at rest: only a commanded turn keeps them' : 'Stations at rest: any turn keeps them'), run: () => { k.stationCalmCmd = k.stationCalmZero = !k.stationCalmCmd; } });
+    section('rest').add({
+      name: 'Station calm',
+      switch: 'calm',
+      on: () => !!k.stationCalmCmd,
+      label: () => `Station calm: ${k.stationCalmCmd ? 'on' : 'off'}`,
+      hint: 'At rest, only a commanded turn keeps her stations.',
+      run: () => { k.stationCalmCmd = k.stationCalmZero = !k.stationCalmCmd; },
+    });
     loc.add({ type: 'range', name: 'Stance hold', values: [1, 3, 6, 12], get: () => k.stanceHoldN, set: (v) => { k.stanceHoldN = v; }, label: () => `Stance hold ${k.stanceHoldN} N` });
-    loc.add({ name: 'Rest brace', label: () => (k.restBrace ? 'Rest brace: on' : 'Rest brace: off'), run: () => { k.restBrace = !k.restBrace; } });
+    section('rest').add({
+      name: 'Rest brace',
+      switch: 'restbrace',
+      on: () => !!k.restBrace,
+      label: () => `Rest brace: ${k.restBrace ? 'on' : 'off'}`,
+      run: () => { k.restBrace = !k.restBrace; },
+    });
     loc.add({ type: 'range', name: 'Stance yield', values: [0, 0.5, 1, 2, 4], get: () => k.stanceYield, set: (v) => { k.stanceYield = v; }, label: () => (k.stanceYield > 0 ? `Stance yield ${k.stanceYield} s` : 'Stance yield: off') });
     installLiving(this, { seed });
     installRest(this);
   }
 
-  /* A mode beside the push (the climb's pull): an object with the same calls as PUSH. */
   registerMode(name, mode) { this.modes.set(name, mode); this._modeList = [...this.modes.values()]; }
 
   get canPlant() { return typeof this.arms.plant === 'function' && typeof this.arms.unplant === 'function'; }
 
-  /* Want a place ([x, y, z] or {x, y, z}), a toy (entry or index), or a piece of furniture. Urgency 0–1 sets speed,
-     caps, recruitment, and recovery. Returns the desire, whose `done` resolves with how it ended. */
+  /* Accepts xyz, a toy index, or a body entry. `done` resolves with the outcome. */
   want(target, { urgency = 0.3, arriveR = null, source = 'call' } = {}) {
     const t = this._resolve(target);
     if (!t) return null;
@@ -177,20 +188,18 @@ export class Locomotion {
     if (this.desire) this._finish(false, why);
   }
 
-  /* A clean slate between scenarios: the desire stops, the arms forget their stings and seal history, every listener
-     with a reset (a carry) drops what it holds, and the recruiter's assignments and break end. */
+  /* Clears the active desire, arm history, and listener state between scenarios. */
   reset(why = 'reset') {
     this.stop(why); this._assistEnd?.(why); this.arms.resetHistory?.(); for (const f of this.listeners) f.reset?.(why);
     if (this.knobs?.recruit) this._poolOff(why);
     this._fadeCap.fill(0);
-    // The stance starts over from where she lies: a held one re-anchors there, so her arms aren't freed for a settle.
+    // Re-anchor a held stance in place so reset does not unpin it.
     if (this.knobs?.stanceFrame) {
       this.settleT = 0;
       this.mantle.stanceReset?.();
       if (this.stanceOn) for (let a = 0; a < this.n; a++) this.stanceP.set(this.mantle.rootWorld(a, this._p3), a * 3);
     }
     this._stood = this.stanceOn;
-    // The brace starts over too: new parts, and every anchor drapes again before it holds.
     this.braceRole?.fill(0); this.braceHeld?.fill(0); this._braceT = NaN; this._braceBore = false;
   }
 
@@ -210,7 +219,7 @@ export class Locomotion {
     return null;
   }
 
-  /* NaN for a removed body, which ends a desire on it as a lost target. */
+  /* Removed bodies produce NaN and end the desire. */
   _entryPoint(e, out) {
     if (e.removed) { out[0] = out[1] = out[2] = NaN; return out; }
     if (e.motion === 'static') { out[0] = e.pos[0]; out[1] = e.pos[1]; out[2] = e.pos[2]; return out; }
@@ -229,12 +238,11 @@ export class Locomotion {
     if (this.pose.focus?.point === d.point) this.pose.attend(null);
     for (let a = 0; a < this.n; a++) if (this.role[a] === PLANTED || this.role[a] === SEEK) this._release(a, 'done');
     if (this.knobs.recruit) for (let a = 0; a < this.n; a++) if (this.task[a] === 'stroke') this._unassign(a, 'done');
-    // A break and an assist spell end with their desire, before a replacement desire can inherit them.
     this._breakEnd('desire ended');
     this._assistEnd?.('desire ended');
     if (this._recoverBase !== null) { this.arms.knobs.recoverRate = this._recoverBase; this._recoverBase = null; }
     const result = { arrived, failed, t: +(this.time - d.t0).toFixed(3), source: d.source };
-    if (this.knobs.go && d.goFinish) {
+    if (d.goFinish) {
       const finish = d.goFinish;
       d.goFinish = null;
       finish(result);
@@ -248,7 +256,7 @@ export class Locomotion {
     this.ms = performance.now() - t0;
     if (dt > 0) this.msBuf[this.msCount++ % WINDOW] = this.ms;
     if (dt > 0) for (const f of this.listeners) f(dt);
-    // After the listeners, so a righting, a jet, or a climb's pin started this tick stops the squeeze before the mantle takes it.
+    // Run assist after listeners so same-tick holds can cancel the squeeze.
     if (this._assistLive) this._assistTick(dt);
     this.arms.underway = !!this.desire && !this.hold;
   }
@@ -261,7 +269,6 @@ export class Locomotion {
     this._dt = dt;
     const k = this.knobs, m = this.mantle, st = this.state;
     m.wetIdle = false;
-    // Only a body going somewhere grips the floor: a resting arm keeps its shape and its wiggle, and a jet or a held rest has no use for it.
     this.arms.travelling = !!this.desire && !this.hold;
     if (k.recruit) { this._recruitWas = true; this._sleepTick(); this._interrupts(); this._quietOff(); }
     else if (this._recruitWas) this._recruitOff();
@@ -291,7 +298,6 @@ export class Locomotion {
     st.mode = this.desire ? 'crawl' : st.stations ? 'station' : 'idle';
   }
 
-  /* Off the body: everything planted lets go and the patches go back to the posture (2) or loose (0). */
   _standDown(mode) {
     this._assistEnd('stand down');
     for (let a = 0; a < this.n; a++) if (this.role[a] !== IDLE && this.role[a] !== BUSY) this._release(a, 'done');
@@ -324,10 +330,9 @@ export class Locomotion {
     if (!d.point.every(Number.isFinite)) return this._finish(false, 'lost target');
     if (!this.c.every(Number.isFinite)) return this._finish(false, 'lost body');
     const wall = d.kind === 'place' && d.point[1] > 0.05, climb = this.modes.has('pull');
-    // Up a wall with no climb registered, she goes to the floor below it and stops a standoff short.
     const T = this.travel;
     T[0] = d.point[0]; T[1] = wall && !climb ? 0 : d.point[1]; T[2] = d.point[2];
-    // A mode may set a waypoint instead (the squeeze climbs to a slot before the target behind its panel).
+    // Mode hooks may replace the travel target in place.
     for (const m of this._modeList) m.route?.(this, d, T);
     const flat = flatDir(this.c, T, this.dFlat);
     if (this._arrived(d, T, flat, wall && climb)) return this._finish(true, null);
@@ -337,7 +342,7 @@ export class Locomotion {
     for (let i = 0; i < 3; i++) this.vWant[i] = this.dFlat[i] * sp;
     st.along = this.v[0] * this.dFlat[0] + this.v[2] * this.dFlat[2];
     for (const m of this._modeList) { const al = m.travel?.(this, sp); if (Number.isFinite(al)) st.along = al; }
-    // Smoothed like the stall's speed, so one jolt doesn't swing the choice of pushers.
+    // Share the stall time constant to keep jolts from changing recruitment.
     const f = 1 - Math.exp(-dt / Math.max(1e-3, k.stallTau));
     this.lat[0] += ((this.v[0] - st.along * this.dFlat[0]) / sp - this.lat[0]) * f;
     this.lat[2] += ((this.v[2] - st.along * this.dFlat[2]) / sp - this.lat[2]) * f;
@@ -350,8 +355,7 @@ export class Locomotion {
 
   _arrived(d, T, flat, wall) {
     const k = this.knobs, A = this.arms;
-    // A thing arrives only when a sucker tastes that very thing: a taste episode on it, or any segment's sucker side
-    // touching it. Never by nearness; one she can't reach runs into the stall's give-up instead.
+    // Arrival requires touch or taste of the target.
     if (d.kind === 'toy' || d.kind === 'furniture') return arrivedEpisode(A.episodes ?? [], d.entry) >= 0 || this._touching(d.entry);
     if (this.routing) return false;
     if (k.go && d.goPerch) return this.perchMode?.arriveAt(d.goPerch, this.mantle.centroid(this._p3), d.arriveR) ?? false;
@@ -399,7 +403,6 @@ export class Locomotion {
 
   _breakStart(a, o, score, d) { return _breakStart.call(this, a, o, score, d); }
 
-  /* A desire up a wall, or her hanging on one. */
   _climbing(d) { return (d.kind === 'place' && d.point[1] > 0.05) || !!this.modes.get('pull')?.steep; }
 
   _lead(a) { return _lead.call(this, a); }
@@ -466,7 +469,6 @@ export class Locomotion {
 
   _assistEnd(why) { return _assistEnd.call(this, why); }
 
-  /* Tone: free patches pulled toward their rest shape in her live body frame, momentum-neutral. */
   _tone() {
     const k = this.knobs, m = this.mantle;
     if (!(k.toneK > 0)) return;
@@ -475,7 +477,7 @@ export class Locomotion {
     m.addAccel(acc, { neutral: 'both' });
   }
 
-  /* Let go of everything and leave the patches loose (0) or on the posture (2): for a mode that takes the whole body. */
+  /* Releases anchors and hands patch control to loose (0) or posture (2). */
   standDown(mode = 0) { this._standDown(mode); this._live = false; }
 
   unpinPerch() { return unpinPerch.call(this); }
@@ -493,8 +495,6 @@ export class Locomotion {
 
   resetStats() { this.msCount = 0; }
 
-  /* The panel's Assign line: per arm its task (or pool, feeler, break) and why, what holds it if suspended, its role, and
-     under loads its suckers' intent (– none, t touch, F firm); then the breaks this minute. */
   describeAssign() {
     if (!this.knobs.recruit) return 'off: each idle arm strokes on its own hazard';
     const A = this.arms, I = ['–', 't', 'F'], seals = !!A.rodKnobs?.seals, now = this.time;
@@ -506,7 +506,6 @@ export class Locomotion {
     return `${each.join('  ')}   breaks ${this._breakRecent.filter((t) => now - t < 60).length} this minute`;
   }
 
-  /* One line for the panel. */
   describe() {
     const st = this.state, d = this.desire;
     if (st.mode === 'held') for (const mo of this._modeList) { const t = mo.describe?.(this); if (t) return t; }
@@ -519,7 +518,6 @@ export class Locomotion {
   }
 }
 
-/* A loose or fixed thing's reach from its center, so wander skips one she is already beside. */
 export function sizeOf(e) {
   if (!e?.size) return 0;
   return e.kind === 'box' ? Math.max(e.size[0], e.size[1], e.size[2]) : e.kind === 'sphere' ? e.size[0] : e.size[0] + e.size[1];

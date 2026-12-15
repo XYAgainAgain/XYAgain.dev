@@ -2,10 +2,7 @@ import { section } from './panel.js';
 
 export const WRENCH_WINDOW = 1800;
 
-/* The rod arms' live numbers and controls, shared by the bench and her body: how far each rod lies from its arm's
-   intent chain, what its root bears, its cost, and the panel's limp, ghost, detail, rest, hold, current, aim, reset, and sliders. */
 
-/* One rod against its intent chain, into out: tip gap, shape error, root force and torque, motion, fastest node. */
 export function rodStat(arm, rod, out) {
   const A = arm.X, B = rod.X, n = arm.n, v = rod.rod.v, t = (n - 1) * 3;
   let sum = 0, max = 0, vm = 0;
@@ -22,8 +19,6 @@ export function rodStat(arm, rod, out) {
   return out;
 }
 
-/* The shared solve's last tick: the rods in it (one-way among them), the push and twist it gave her, its substeps and
-   iterations, the root gap her shell had opened since the tick before, and any rod it gave up on or handoff it refused. */
 export function coupledLine(A) {
   const c = A.coupled;
   if (!A.coupling) return 'Into her shared solve off: each rod steps alone';
@@ -34,8 +29,6 @@ export function coupledLine(A) {
   return `Into her ${n} rods, ${one} one-way   push ${mN(c.impulseP).toFixed(0)} mN   twist ${mN(c.impulseL).toFixed(1)} mN·m   S ${c.S}, ${c.iters} iters   gap ${(c.gap * 1000).toFixed(2)} mm, ${(c.gapTurn * 180 / Math.PI).toFixed(2)}°${c.failed ? `   FAILED ${c.failed}` : ''}${c.refused ? '   REFUSED' : ''}`;
 }
 
-/* Segment clearance since the page began, every rod summed: caps, pushes off a solid, cuts undone, and folds, then the
-   worst segment's stretch now. */
 export function clearLine(A) {
   const k = A.rodKnobs, t = { capped: 0, pushed: 0, reverted: 0, folded: 0 };
   let worst = 0;
@@ -51,7 +44,6 @@ export function clearLine(A) {
   return `Clear    caps ${t.capped}   pushes ${t.pushed}   undone ${t.reverted}   folds ${t.folded}   worst stretch ${worst.toFixed(2)}×${k.stretchCap > 0 ? ` of ${k.stretchCap}×` : ''}`;
 }
 
-/* The gathered rest's line: how far each rod's rest shape has let go of the chain for the relaxed one, and how fast it creeps. */
 export function gatherLine(A) {
   const k = A.rodKnobs;
   if (!k.gather) return 'Gather   off';
@@ -60,7 +52,6 @@ export function gatherLine(A) {
   return `Gather   ${w.join(' ')} %   relaxes in ${k.relaxTau} s`;
 }
 
-/* Which of several stats is worst by f: its index, or -1 for none. */
 export function worstOf(stats, f) {
   let best = -1;
   for (let i = 0; i < stats.length; i++) if (best < 0 || f(stats[i]) > f(stats[best])) best = i;
@@ -68,24 +59,19 @@ export function worstOf(stats, f) {
 }
 
 export class RodDiag {
-  /* name: the panel section; view(): the ArmView once it exists; limp: the bending scale a limp rod takes;
-     holdLocked: the hold source stays as it is (the bench's twin check needs it off). */
-  constructor(arms, { name = 'rod', view = () => null, limp = 0.15, holdLocked = false } = {}) {
+  constructor(arms, { view = () => null, limp = 0.15, holdLocked = false } = {}) {
     this.arms = arms;
     this.slots = arms.rods.map((r, s) => (r ? s : -1)).filter((s) => s >= 0);
     this.stats = this.slots.map(() => ({ tipLag: 0, shapeRms: 0, shapeMax: 0, rootN: 0, rootNm: 0, kinetic: 0, speedMax: 0 }));
-    // Each tick's root wrench, the rod's from its multipliers and the inverse-dynamics one off the intent chain (the
-    // scout's c-lite), six components each in rootForce's sense: what the arm puts on its mount. The windows are allocated once the first wrench is ready.
+    // Wrench sign follows `rootForce`: load from the arm onto the mount.
     this.wrench = this.slots.map(() => ({ rod: null, id: null, n: 0, k: 0, P: null, P2: null, last: new Float64Array(12) }));
     this.limpStiff = limp;
     this.limp = false;
-    // With several rods the readout sums them up and details one: an index into slots.
     this.pick = 0;
-    this._controls(name, view, holdLocked);
+    this._controls(view, holdLocked);
   }
 
-  /* The bench calls this after the arms each tick, with the fixed step dt: the stats and the wrench window its checks read.
-     On her body only describe() measures, at the readout's pace. */
+  /* Sample after the arm tick at fixed `dt` for the bench. */
   tick(dt) {
     if (!(dt > 0)) return;
     for (let i = 0; i < this.slots.length; i++) {
@@ -95,8 +81,7 @@ export class RodDiag {
     }
   }
 
-  /* Σ(ext + m·g_eff − m·a) over the intent chain's points past the root, a from its last three poses on the rod's own
-     masses, plus node 0's load and weight; drag and added mass left out, so its gap from the rod's is the water's share. */
+  /* Uses rod node masses and external loads. Omits drag and added mass. */
   _wrench(W, arm, rod, dt) {
     const X = arm.X, r = rod.rod, m = r.mN, e = r.ext, k = this.arms.rodKnobs, gy = k.weightFactor * k.gravity, L = W.last;
     const ready = W.k >= 2 && rod.started;
@@ -132,14 +117,11 @@ export class RodDiag {
 
   reset() { for (const s of this.slots) this.arms.rods[s].reset(); }
 
-  /* The arm number shown in detail. */
   get picked() { return this.slots.length ? this.arms.rods[this.slots[this.pick % this.slots.length]].index : -1; }
 
-  /* The readout's rod lines; rootLabel names what each root hangs from, tail rides the cost line. One rod gets its full
-     lines; several get every tip's lag on one line, the worst of the rest, and the picked arm's full lines. */
   describe(rootLabel = 'Root', tail = '') {
     const A = this.arms, k = A.rodKnobs, rs = A.rodStats(), cm = (v) => (v * 100).toFixed(1), many = this.slots.length > 1, st = this.stats;
-    // Measured now, at the readout's pace, rather than every tick on her body.
+    // Tank rod stats are sampled at readout cadence.
     this.slots.forEach((s, i) => rodStat(A.arms[s], A.rods[s], st[i]));
     const lines = [`Rod      ${many ? `${this.slots.length} arms, ` : ''}${A.shadow ? 'shadow' : 'drive'}   E ${k.E0.toExponential(1)} Pa × ${k.tipStiff} at the tip, braced +${k.braceGain}×   rest ${k.rest}   hold ${A.shadow ? 'its arm' : k.hold}${this.limp ? '   LIMP' : ''}`];
     if (many) {
@@ -163,89 +145,90 @@ export class RodDiag {
     return lines;
   }
 
-  _controls(name, view, holdLocked) {
-    const A = this.arms, k = A.rodKnobs, on = this.slots.length > 0, add = (a) => section(name).add(a);
-    add({ key: '5', name: 'Limp', label: () => (this.limp ? 'Limp: on' : 'Limp: off'), run: () => this.setLimp(!this.limp), disabled: !on });
-    add({ key: 'o', name: 'Ghost', label: () => (view()?.ghost ? 'Ghost: shown' : 'Ghost: hidden'), run: () => { const v = view(); if (v) v.ghost = !v.ghost; }, disabled: !on });
-    if (this.slots.length > 1) add({ key: 'y', name: 'Rod in detail', label: () => `Detail: arm ${this.picked}`, run: () => { this.pick = (this.pick + 1) % this.slots.length; } });
-    add({ key: 'k', name: 'Rest source', label: () => `Rest: ${k.rest}`, run: () => { k.rest = k.rest === 'bends' ? 'chain' : k.rest === 'chain' ? 'targets' : 'bends'; }, disabled: !on });
-    add({ key: 'p', name: 'Contact hold', label: () => `Hold: ${A.shadow ? 'its arm' : k.hold}`, run: () => { k.hold = k.hold === 'rod' ? 'ghost' : k.hold === 'ghost' ? 'off' : 'rod'; }, disabled: !on || holdLocked || A.shadow });
-    add({ key: 'u', name: 'Current', label: () => (k.current ? 'Current: on' : 'Current: off'), run: () => { k.current = !k.current; }, disabled: !on });
-    add({ key: '9', name: 'Aim through the rod', label: () => (k.aim ? 'Aim: through the rod' : 'Aim: as posed'), run: () => { k.aim = !k.aim; }, disabled: !on || holdLocked || A.shadow });
-    add({ key: 'x', name: 'Reset the rod', label: () => (this.slots.length > 1 ? 'Reset the rods' : 'Reset the rod'), run: () => this.reset(), disabled: !on });
-    add({ key: '8', name: 'Shared solve', label: () => (A.coupling ? 'Shared solve: on' : 'Shared solve: off'), run: () => { A.coupling = !A.coupling; if (!A.coupling) A.handReset(); }, disabled: !A.canCouple });
-    if (A.canCouple) this._coupledControls(add);
+  _controls(view, holdLocked) {
+    const A = this.arms, k = A.rodKnobs, on = this.slots.length > 0;
+    section('rod-debug').add({ key: '5', name: 'Limp', label: () => (this.limp ? 'Limp: on' : 'Limp: off'), run: () => this.setLimp(!this.limp), disabled: !on });
+    section('show').add({ key: 'o', name: 'Ghost', label: () => (view()?.ghost ? 'Ghost: shown' : 'Ghost: hidden'), run: () => { const v = view(); if (v) v.ghost = !v.ghost; }, disabled: !on });
+    if (this.slots.length > 1) section('rod').add({ key: 'y', name: 'Rod in detail', label: () => `Detail: arm ${this.picked}`, run: () => { this.pick = (this.pick + 1) % this.slots.length; } });
+    section('rod-debug').add({ key: 'k', name: 'Rest source', label: () => `Rest: ${k.rest}`, run: () => { k.rest = k.rest === 'bends' ? 'chain' : k.rest === 'chain' ? 'targets' : 'bends'; }, disabled: !on });
+    section('rod-debug').add({ key: 'p', name: 'Contact hold', label: () => `Hold: ${A.shadow ? 'its arm' : k.hold}`, run: () => { k.hold = k.hold === 'rod' ? 'ghost' : k.hold === 'ghost' ? 'off' : 'rod'; }, disabled: !on || holdLocked || A.shadow });
+    section('aim').add({ key: 'u', name: 'Current', row: 'sw-arms', rowLabel: 'Water current on the rods', on: () => !!k.current, label: () => (k.current ? 'Current: on' : 'Current: off'), run: () => { k.current = !k.current; }, disabled: !on });
+    section('aim').add({ key: '9', name: 'Aim through the rod', row: 'sw-arms', rowLabel: 'Reaches aim through the rod', on: () => !!k.aim, label: () => 'Aim through the rod: ' + (k.aim ? 'on' : 'off'), run: () => { k.aim = !k.aim; }, disabled: !on || holdLocked || A.shadow });
+    section('rod').add({ key: 'x', name: 'Reset the rod', label: () => (this.slots.length > 1 ? 'Reset the rods' : 'Reset the rod'), run: () => this.reset(), disabled: !on });
+    section('shared').add({ key: '8', name: 'Shared solve', switch: 'couple', on: () => !!A.coupling, label: () => (A.coupling ? 'Shared solve: on' : 'Shared solve: off'), run: () => { A.coupling = !A.coupling; if (!A.coupling) A.handReset(); }, disabled: !A.canCouple });
+    if (A.canCouple) this._coupledControls();
     if (!on) return;
     const sci = (v) => v.toExponential(1).replace('e+', 'e');
-    const range = (label, values, get, set, fmt) => add({ type: 'range', name: label, values, get, set, label: () => `${label} ${fmt(get())}` });
-    range('Tissue', [3e4, 1e5, 2e5, 2.6e5, 5e5, 1e6, 2e6, 5e6], () => k.E0, (v) => { k.E0 = v; }, (v) => `${sci(v)} Pa`);
-    range('Tip ×', [0.1, 0.25, 0.5, 1, 2, 4], () => k.tipStiff, (v) => { k.tipStiff = v; }, (v) => `${v}`);
-    range('Bracing', [0, 1, 2, 4, 6, 8, 12, 16], () => k.braceGain, (v) => { k.braceGain = v; }, (v) => `+${v}×`);
-    range('Reach brace', [0, 0.1, 0.25, 0.4, 0.6, 0.8, 1], () => k.reachBrace, (v) => { k.reachBrace = v; }, (v) => `${Math.round(v * 100)}%`);
-    range('Firm-up', [0.05, 0.1, 0.25, 0.5, 1], () => k.grabTau, (v) => { k.grabTau = v; }, (v) => `${v} s`);
-    range('Aim reach', [0, 0.02, 0.04, 0.08, 0.12], () => k.aimMax, (v) => { k.aimMax = v; }, (v) => `${Math.round(v * 100)} cm`);
-    range('Aim pace', [0.1, 0.2, 0.3, 0.5, 1], () => k.aimTau, (v) => { k.aimTau = v; }, (v) => `${v} s`);
-    range('Aim press', [0, 0.002, 0.004, 0.006, 0.01], () => k.aimPress, (v) => { k.aimPress = v; }, (v) => `${(v * 1000).toFixed(0)} mm`);
-    range('Weight', [0, 0.02, 0.04, 0.08, 0.15, 0.3], () => k.weightFactor, (v) => { k.weightFactor = v; }, (v) => `${Math.round(v * 100)}% g`);
-    range('Added mass', [0, 0.5, 1], () => k.addedMass, (v) => { k.addedMass = v; }, (v) => `${v}`);
-    range('Substeps', [1, 2, 3, 4], () => k.substeps, (v) => { k.substeps = v; }, (v) => `${v}`);
-    this._graceControls(add, range);
+    const range = (group, label, values, get, set, fmt) => group.add({ type: 'range', name: label, values, get, set, label: () => `${label} ${fmt(get())}` });
+    const rod = section('rod');
+    range(rod, 'Tissue', [3e4, 1e5, 2e5, 2.6e5, 5e5, 1e6, 2e6, 5e6], () => k.E0, (v) => { k.E0 = v; }, (v) => `${sci(v)} Pa`);
+    range(rod, 'Tip ×', [0.1, 0.25, 0.5, 1, 2, 4], () => k.tipStiff, (v) => { k.tipStiff = v; }, (v) => `${v}`);
+    range(rod, 'Bracing', [0, 1, 2, 4, 6, 8, 12, 16], () => k.braceGain, (v) => { k.braceGain = v; }, (v) => `+${v}×`);
+    range(rod, 'Reach brace', [0, 0.1, 0.25, 0.4, 0.6, 0.8, 1], () => k.reachBrace, (v) => { k.reachBrace = v; }, (v) => `${Math.round(v * 100)}%`);
+    range(rod, 'Firm-up', [0.05, 0.1, 0.25, 0.5, 1], () => k.grabTau, (v) => { k.grabTau = v; }, (v) => `${v} s`);
+    const aim = section('aim');
+    range(aim, 'Aim reach', [0, 0.02, 0.04, 0.08, 0.12], () => k.aimMax, (v) => { k.aimMax = v; }, (v) => `${Math.round(v * 100)} cm`);
+    range(aim, 'Aim pace', [0.1, 0.2, 0.3, 0.5, 1], () => k.aimTau, (v) => { k.aimTau = v; }, (v) => `${v} s`);
+    range(aim, 'Aim press', [0, 0.002, 0.004, 0.006, 0.01], () => k.aimPress, (v) => { k.aimPress = v; }, (v) => `${(v * 1000).toFixed(0)} mm`);
+    range(rod, 'Weight', [0, 0.02, 0.04, 0.08, 0.15, 0.3], () => k.weightFactor, (v) => { k.weightFactor = v; }, (v) => `${Math.round(v * 100)}% g`);
+    range(rod, 'Added mass', [0, 0.5, 1], () => k.addedMass, (v) => { k.addedMass = v; }, (v) => `${v}`);
+    range(rod, 'Substeps', [1, 2, 3, 4], () => k.substeps, (v) => { k.substeps = v; }, (v) => `${v}`);
+    this._graceControls(range);
   }
 
-  /* Seals sized to what each arm means (rodKnobs.grace), read only while seals run (her loads, on unless ?loads=0, or the bench). */
-  _graceControls(add, range) {
+  _graceControls(range) {
     const k = this.arms.rodKnobs, mm = (v) => `${(v * 1000).toFixed(1)} mm/N`, cm = (v) => `${(v * 100).toFixed(1)} cm`;
-    add({ name: 'Grip follows intent', label: () => `Grace: ${k.grace ? 'on' : 'off'}${k.seals ? '' : ' (loads off)'}`, run: () => { k.grace = !k.grace; } });
-    range('Touch budget', [0.1, 0.2, 0.3, 0.5, 1, 2], () => k.touchArmN, (v) => { k.touchArmN = v; }, (v) => `${v} N an arm`);
-    range('Adhesion share', [0.3, 0.4, 0.5, 0.6, 0.7, 0.8], () => k.adhesionShare, (v) => { k.adhesionShare = v; }, (v) => `${Math.round(v * 100)}%`);
-    range('Touch give', [5e-4, 1e-3, 2e-3, 5e-3, 1e-2], () => k.touchCompliance, (v) => { k.touchCompliance = v; }, mm);
-    range('Firm give', [2.5e-4, 5e-4, 1e-3, 2e-3, 5e-3], () => k.firmCompliance, (v) => { k.firmCompliance = v; }, mm);
-    range('Firm ×', [1, 1.5, 2, 3, 4], () => k.firmMul, (v) => { k.firmMul = v; }, (v) => `${v}× the task`);
-    range('Firm-up time', [0, 0.1, 0.25, 0.5, 1], () => k.firmTau, (v) => { k.firmTau = v; }, (v) => `${v} s`);
-    range('Firm slip', [0.005, 0.01, 0.02, 0.04, 0.08], () => k.slipMax, (v) => { k.slipMax = v; }, cm);
-    range('Touch slip', [0.02, 0.04, 0.08, 0.15, 0.3], () => k.touchSlipMax, (v) => { k.touchSlipMax = v; }, cm);
-    // Peel and emergency release, then drag relax: how a seal lets go, and how a dragged firm hold lengthens its arm first.
-    add({ name: 'Peel', label: () => `Peel: ${k.peel ? 'on' : 'off'}${k.grace ? '' : ' (with grace)'}`, run: () => { k.peel = !k.peel; } });
-    range('Peel time', [0.05, 0.1, 0.2, 0.3, 0.5], () => k.peelTime, (v) => { k.peelTime = v; }, (v) => `${v} s`);
-    range('Peel stagger', [0, 0.01, 0.02, 0.04, 0.08], () => k.peelStagger, (v) => { k.peelStagger = v; }, (v) => `${Math.round(v * 1000)} ms tip first`);
-    range('Fast peel', [1, 2, 3, 5, 8], () => k.peelFast, (v) => { k.peelFast = v; }, (v) => `${v} ticks`);
-    range('Paced from', [1.2, 1.3, 1.35, 1.4, 1.5], () => k.peelStretch, (v) => { k.peelStretch = v; }, (v) => `×${v} strain`);
-    range('Hard pop', [1.5, 1.55, 1.6, 1.7, 1.8], () => k.popHard, (v) => { k.popHard = v; }, (v) => `×${v} strain`);
-    add({ name: 'Strain from birth', label: () => (k.sealBirth ? 'Strain from a seal\'s birth: on' : 'Strain from a seal\'s birth: off'), run: () => { k.sealBirth = !k.sealBirth; } });
-    add({ name: 'Drag relax', label: () => `Drag relax: ${k.dragRelax ? 'on' : 'off'}`, run: () => { k.dragRelax = !k.dragRelax; } });
-    range('Drag rate', [0.25, 0.5, 1, 2], () => k.dragRate, (v) => { k.dragRate = v; }, (v) => `${v} a second`);
-    range('Drag to', [1.3, 1.4, 1.5, 1.6], () => k.dragMax, (v) => { k.dragMax = v; }, (v) => `×${v}`);
-    range('Drag recover', [0.1, 0.2, 0.3, 0.5, 1], () => k.dragRecover, (v) => { k.dragRecover = v; }, (v) => `${v} a second`);
-    range('Drag slip', [0.02, 0.04, 0.06, 0.08, 0.1], () => k.dragSlipMax, (v) => { k.dragSlipMax = v; }, cm);
-    range('Rest follow', [0, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2], () => k.restFollow, (v) => { k.restFollow = v; }, (v) => (v > 0 ? `${v} s` : 'tick by tick'));
-    // Whole segments against the divider and the rocks, and the stretch cap (?clear=0 boots without both).
-    add({ name: 'Segment clearance', label: () => `Segment clearance: ${k.clear ? 'on' : 'off'}`, run: () => { k.clear = !k.clear; } });
-    range('Stretch cap', [0, 1.5, 1.7, 1.9, 2.2, 2.5], () => k.stretchCap, (v) => { k.stretchCap = v; }, (v) => (v > 0 ? `×${v}` : 'off'));
-    range('Cut left alone', [0.002, 0.003, 0.005, 0.008, 0.012], () => k.clearTol, (v) => { k.clearTol = v; }, (v) => `${(v * 1000).toFixed(0)} mm`);
-    // The gathered rest (?gather=0 boots without it).
-    add({ name: 'Gathered rest', label: () => `Gathered rest: ${k.gather ? 'on' : 'off'}`, run: () => { k.gather = !k.gather; } });
-    range('Relaxes in', [0.3, 0.6, 1, 2, 4], () => k.relaxTau, (v) => { k.relaxTau = v; }, (v) => `${v} s`);
-    range('Lets go from', [0, 0.15, 0.3, 0.5], () => k.gatherFrom, (v) => { k.gatherFrom = v; }, (v) => `${Math.round(v * 100)}% rested`);
-    range('Let go by', [0.6, 0.75, 0.9, 1], () => k.gatherTo, (v) => { k.gatherTo = v; }, (v) => `${Math.round(v * 100)}% rested`);
-    add({ name: 'Bend limit', label: () => `Bend limit: ${k.bendLimit ? 'on' : 'off'}`, run: () => { k.bendLimit = !k.bendLimit; } });
-    range('Limit at the tip', [0.6, 0.7, 0.8, 0.9, 1.1], () => k.limitTip, (v) => { k.limitTip = v; }, (v) => `${Math.round(v * 180 / Math.PI)}°`);
-    range('Limit spring from', [0.7, 0.8, 0.85, 0.9, 0.95], () => k.limitSoft, (v) => { k.limitSoft = v; }, (v) => `${Math.round(v * 100)}%`);
-    range('Limit fade', [0, 0.1, 0.2, 0.3, 0.5], () => k.limitTau, (v) => { k.limitTau = v; }, (v) => `${v} s`);
-    range('Limit on twist', [0, 0.15, 0.33, 0.5, 1], () => k.limitTwist, (v) => { k.limitTwist = v; }, (v) => `${Math.round(v * 100)}%`);
-    range('Limit spring', [0, 3, 5, 10, 20, 40], () => k.limitGain, (v) => { k.limitGain = v; }, (v) => `${v}×`);
-    range('Floor grip', [0, 10, 30, 60, 120], () => k.grip, (v) => { k.grip = v; }, (v) => (v > 0 ? `${v} a second` : 'off'));
-    range('Grip bears', [0.005, 0.01, 0.02, 0.05, 0.1], () => k.gripMax, (v) => { k.gripMax = v; }, (v) => `${Math.round(v * 1000)} mN a node`);
-    range('Joints on the floor', [0.03, 0.1, 0.3, 1], () => k.gripSoft, (v) => { k.gripSoft = v; }, (v) => `${Math.round(v * 100)}% stiff`);
+    const grip = section('grip');
+    grip.add({ name: 'Grip follows intent', switch: 'grace', on: () => !!k.grace, label: () => `Grace: ${k.grace ? 'on' : 'off'}${k.seals ? '' : ' (loads off)'}`, run: () => { k.grace = !k.grace; } });
+    range(grip, 'Touch budget', [0.1, 0.2, 0.3, 0.5, 1, 2], () => k.touchArmN, (v) => { k.touchArmN = v; }, (v) => `${v} N an arm`);
+    range(grip, 'Adhesion share', [0.3, 0.4, 0.5, 0.6, 0.7, 0.8], () => k.adhesionShare, (v) => { k.adhesionShare = v; }, (v) => `${Math.round(v * 100)}%`);
+    range(grip, 'Touch give', [5e-4, 1e-3, 2e-3, 5e-3, 1e-2], () => k.touchCompliance, (v) => { k.touchCompliance = v; }, mm);
+    range(grip, 'Firm give', [2.5e-4, 5e-4, 1e-3, 2e-3, 5e-3], () => k.firmCompliance, (v) => { k.firmCompliance = v; }, mm);
+    range(grip, 'Firm ×', [1, 1.5, 2, 3, 4], () => k.firmMul, (v) => { k.firmMul = v; }, (v) => `${v}× the task`);
+    range(grip, 'Firm-up time', [0, 0.1, 0.25, 0.5, 1], () => k.firmTau, (v) => { k.firmTau = v; }, (v) => `${v} s`);
+    range(grip, 'Firm slip', [0.005, 0.01, 0.02, 0.04, 0.08], () => k.slipMax, (v) => { k.slipMax = v; }, cm);
+    range(grip, 'Touch slip', [0.02, 0.04, 0.08, 0.15, 0.3], () => k.touchSlipMax, (v) => { k.touchSlipMax = v; }, cm);
+    const peel = section('peel');
+    peel.add({ name: 'Peel', switch: 'peel', on: () => !!k.peel, label: () => `Peel: ${k.peel ? 'on' : 'off'}${k.grace ? '' : ' (with grace)'}`, run: () => { k.peel = !k.peel; } });
+    range(peel, 'Peel time', [0.05, 0.1, 0.2, 0.3, 0.5], () => k.peelTime, (v) => { k.peelTime = v; }, (v) => `${v} s`);
+    range(peel, 'Peel stagger', [0, 0.01, 0.02, 0.04, 0.08], () => k.peelStagger, (v) => { k.peelStagger = v; }, (v) => `${Math.round(v * 1000)} ms tip first`);
+    range(peel, 'Fast peel', [1, 2, 3, 5, 8], () => k.peelFast, (v) => { k.peelFast = v; }, (v) => `${v} ticks`);
+    range(peel, 'Paced from', [1.2, 1.3, 1.35, 1.4, 1.5], () => k.peelStretch, (v) => { k.peelStretch = v; }, (v) => `×${v} strain`);
+    range(peel, 'Hard pop', [1.5, 1.55, 1.6, 1.7, 1.8], () => k.popHard, (v) => { k.popHard = v; }, (v) => `×${v} strain`);
+    peel.add({ name: 'Strain from birth', switch: 'sealbirth', on: () => !!k.sealBirth, label: () => (k.sealBirth ? 'Strain from a seal\'s birth: on' : 'Strain from a seal\'s birth: off'), run: () => { k.sealBirth = !k.sealBirth; } });
+    peel.add({ name: 'Drag relax', row: 'sw-seals', rowLabel: 'Drag relax', on: () => !!k.dragRelax, label: () => `Drag relax: ${k.dragRelax ? 'on' : 'off'}`, run: () => { k.dragRelax = !k.dragRelax; } });
+    range(peel, 'Drag rate', [0.25, 0.5, 1, 2], () => k.dragRate, (v) => { k.dragRate = v; }, (v) => `${v} a second`);
+    range(peel, 'Drag to', [1.3, 1.4, 1.5, 1.6], () => k.dragMax, (v) => { k.dragMax = v; }, (v) => `×${v}`);
+    range(peel, 'Drag recover', [0.1, 0.2, 0.3, 0.5, 1], () => k.dragRecover, (v) => { k.dragRecover = v; }, (v) => `${v} a second`);
+    range(peel, 'Drag slip', [0.02, 0.04, 0.06, 0.08, 0.1], () => k.dragSlipMax, (v) => { k.dragSlipMax = v; }, cm);
+    const restShape = section('rod-rest');
+    range(restShape, 'Rest follow', [0, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2], () => k.restFollow, (v) => { k.restFollow = v; }, (v) => (v > 0 ? `${v} s` : 'tick by tick'));
+    restShape.add({ name: 'Segment clearance', switch: 'clear', on: () => !!k.clear, label: () => `Segment clearance: ${k.clear ? 'on' : 'off'}`, run: () => { k.clear = !k.clear; } });
+    range(restShape, 'Stretch cap', [0, 1.5, 1.7, 1.9, 2.2, 2.5], () => k.stretchCap, (v) => { k.stretchCap = v; }, (v) => (v > 0 ? `×${v}` : 'off'));
+    range(restShape, 'Cut left alone', [0.002, 0.003, 0.005, 0.008, 0.012], () => k.clearTol, (v) => { k.clearTol = v; }, (v) => `${(v * 1000).toFixed(0)} mm`);
+    restShape.add({ name: 'Gathered rest', switch: 'gather', on: () => !!k.gather, label: () => `Gathered rest: ${k.gather ? 'on' : 'off'}`, run: () => { k.gather = !k.gather; } });
+    range(restShape, 'Relaxes in', [0.3, 0.6, 1, 2, 4], () => k.relaxTau, (v) => { k.relaxTau = v; }, (v) => `${v} s`);
+    range(restShape, 'Lets go from', [0, 0.15, 0.3, 0.5], () => k.gatherFrom, (v) => { k.gatherFrom = v; }, (v) => `${Math.round(v * 100)}% rested`);
+    range(restShape, 'Let go by', [0.6, 0.75, 0.9, 1], () => k.gatherTo, (v) => { k.gatherTo = v; }, (v) => `${Math.round(v * 100)}% rested`);
+    restShape.add({ name: 'Bend limit', switch: 'bends', on: () => !!k.bendLimit, label: () => `Bend limit: ${k.bendLimit ? 'on' : 'off'}`, run: () => { k.bendLimit = !k.bendLimit; } });
+    range(restShape, 'Limit at the tip', [0.6, 0.7, 0.8, 0.9, 1.1], () => k.limitTip, (v) => { k.limitTip = v; }, (v) => `${Math.round(v * 180 / Math.PI)}°`);
+    range(restShape, 'Limit spring from', [0.7, 0.8, 0.85, 0.9, 0.95], () => k.limitSoft, (v) => { k.limitSoft = v; }, (v) => `${Math.round(v * 100)}%`);
+    range(restShape, 'Limit fade', [0, 0.1, 0.2, 0.3, 0.5], () => k.limitTau, (v) => { k.limitTau = v; }, (v) => `${v} s`);
+    range(restShape, 'Limit on twist', [0, 0.15, 0.33, 0.5, 1], () => k.limitTwist, (v) => { k.limitTwist = v; }, (v) => `${Math.round(v * 100)}%`);
+    range(restShape, 'Limit spring', [0, 3, 5, 10, 20, 40], () => k.limitGain, (v) => { k.limitGain = v; }, (v) => `${v}×`);
+    const floor = section('floor');
+    range(floor, 'Floor grip', [0, 10, 30, 60, 120], () => k.grip, (v) => { k.grip = v; }, (v) => (v > 0 ? `${v} a second` : 'off'));
+    range(floor, 'Grip bears', [0.005, 0.01, 0.02, 0.05, 0.1], () => k.gripMax, (v) => { k.gripMax = v; }, (v) => `${Math.round(v * 1000)} mN a node`);
+    range(floor, 'Joints on the floor', [0.03, 0.1, 0.3, 1], () => k.gripSoft, (v) => { k.gripSoft = v; }, (v) => `${Math.round(v * 100)}% stiff`);
   }
 
-  /* The shared solve's own dials, read only while it runs. */
-  _coupledControls(add) {
-    const k = this.arms.rodKnobs;
-    add({ type: 'range', name: 'Carry turn', values: [0, 0.04, 0.08, 0.15, 0.3], get: () => k.coupleTurn, set: (v) => { k.coupleTurn = v; }, label: () => `Carry turn ${k.coupleTurn > 0 ? `${(k.coupleTurn * 180 / Math.PI).toFixed(1)}° a tick` : 'unbounded'}` });
-    add({ type: 'range', name: 'Hand back over', values: [0, 0.05, 0.1, 0.15, 0.25, 0.4], get: () => k.handRamp, set: (v) => { k.handRamp = v; }, label: () => `Hand back over ${k.handRamp > 0 ? `${k.handRamp} s` : 'one tick'}` });
-    add({ name: 'Leave ramp', label: () => (k.leaveRamp ? 'Leave ramp: on' : 'Leave ramp: off'), run: () => { k.leaveRamp = !k.leaveRamp; } });
-    add({ type: 'range', name: 'Ramp loads over', values: [0, 0.01, 0.02, 0.03, 0.05], get: () => k.handOver, set: (v) => { k.handOver = v; }, label: () => `Ramp loads over ${k.handOver > 0 ? `${Math.round(k.handOver * 100)} cm/s a tick` : 'any'}` });
-    add({ type: 'range', name: 'Shared extra iterations', values: [0, 1, 2, 3], get: () => k.coupleExtra, set: (v) => { k.coupleExtra = v; }, label: () => `Shared extra iterations ${k.coupleExtra}` });
-    add({ name: 'Stroke bracing', label: () => (k.looseStroke ? 'Stroke: loose' : 'Stroke: braced'), run: () => { k.looseStroke = !k.looseStroke; } });
+  _coupledControls() {
+    const k = this.arms.rodKnobs, shared = section('shared');
+    shared.add({ type: 'range', name: 'Carry turn', values: [0, 0.04, 0.08, 0.15, 0.3], get: () => k.coupleTurn, set: (v) => { k.coupleTurn = v; }, label: () => `Carry turn ${k.coupleTurn > 0 ? `${(k.coupleTurn * 180 / Math.PI).toFixed(1)}° a tick` : 'unbounded'}` });
+    shared.add({ type: 'range', name: 'Hand back over', values: [0, 0.05, 0.1, 0.15, 0.25, 0.4], get: () => k.handRamp, set: (v) => { k.handRamp = v; }, label: () => `Hand back over ${k.handRamp > 0 ? `${k.handRamp} s` : 'one tick'}` });
+    shared.add({ name: 'Leave ramp', switch: 'leaveramp', on: () => !!k.leaveRamp, label: () => (k.leaveRamp ? 'Leave ramp: on' : 'Leave ramp: off'), run: () => { k.leaveRamp = !k.leaveRamp; } });
+    shared.add({ type: 'range', name: 'Ramp loads over', values: [0, 0.01, 0.02, 0.03, 0.05], get: () => k.handOver, set: (v) => { k.handOver = v; }, label: () => `Ramp loads over ${k.handOver > 0 ? `${Math.round(k.handOver * 100)} cm/s a tick` : 'any'}` });
+    shared.add({ type: 'range', name: 'Shared extra iterations', values: [0, 1, 2, 3], get: () => k.coupleExtra, set: (v) => { k.coupleExtra = v; }, label: () => `Shared extra iterations ${k.coupleExtra}` });
+    shared.add({ name: 'Stroke bracing', row: 'sw-arms', rowLabel: 'Strokes are braced', on: () => !k.looseStroke, label: () => 'Stroke bracing: ' + (k.looseStroke ? 'off' : 'on'), run: () => { k.looseStroke = !k.looseStroke; } });
   }
 }

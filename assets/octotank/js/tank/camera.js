@@ -89,7 +89,7 @@ export class TankCamera {
     const { mesh, index, instanceId } = target;
     let root = mesh;
     while (root.parent) root = root.parent;
-    // An eaten snail's body still has its group as parent, so only a mesh under the scene counts.
+    // Eaten snail bodies keep their group as parent; only scene-rooted meshes count.
     if (!root.isScene || !mesh.geometry.attributes.position || index >= mesh.geometry.attributes.position.count) return null;
     mesh.updateWorldMatrix(true, false);
     drawnVertex(mesh, index, out);
@@ -151,7 +151,7 @@ export class TankCamera {
     this.planePoint(x, y, this.current.z);
     const hits = [];
     for (const mesh of this.scenery) { mesh.updateWorldMatrix(true, false); this.ray.intersectObject(mesh, false, hits); }
-    // An animal is cast as drawn, blended between ticks, with its bounds taken from that shape.
+    // Picking uses the interpolated shape and bounds so clicks hit the drawn pose.
     for (const mesh of this.animals) {
       mesh.updateWorldMatrix(true, false);
       withDrawnShape(mesh, () => { mesh.geometry.computeBoundingSphere(); this.ray.intersectObject(mesh, false, hits); });
@@ -310,7 +310,7 @@ export class TankCamera {
   }
 
   controls() {
-    const group = section('Camera');
+    const group = section('camera');
     this.actions = [
       { name: 'Reset camera', label: () => 'Reset camera', run: () => this.reset() },
       { name: 'Freeze camera', label: () => `Camera: ${this.knobs.frozen ? 'frozen' : 'free'}`, run: () => { this.knobs.frozen = !this.knobs.frozen; } },
@@ -426,7 +426,7 @@ export class TankCamera {
       const g = this.gesture;
       this.pointers.delete(e.pointerId);
       if (e.type === 'pointercancel') g.moved = true;
-      // A drag or pinch still ends in a click, which would otherwise send her to wherever the gesture let go.
+      // Drag or pinch emits a trailing click; suppress it before click handlers run.
       if (g.moved || g.count > 1) this.suppressClickUntil = performance.now() + 700;
       if (!this.pointers.size && g.count === 2 && !g.moved && performance.now() - g.start < 350) this.toggleTracking(g.midpoint.x, g.midpoint.y);
     };

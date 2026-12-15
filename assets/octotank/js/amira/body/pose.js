@@ -2,23 +2,21 @@ import { EYE, EYE_KNOBS } from './mantle-core.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 import { wrap, eyeTurn, chooseEye } from '../attention.js';
 
-/* Her heading, plus the rigid posture (a virtual center the arm roots keep their rest offsets around) while a path
-   runs, ?loco=0 is set, or the drive isn't force. Live, center and yaw are read off her body and the heading
-   controller's yawCmd is what her planted arms turn her toward. She brings an eye onto what she attends to, else drifts. */
+/* Heading controller and rigid-path posture; live yawCmd drives planted arms. */
 
 export const POSE_KNOBS = {
-  turnRate: 0.8,          // rad/s at most: plausible, but no study measured a peak
-  turnLag: 0.6,           // s: how quickly a heading error becomes turning
-  turnEase: 0.3,          // s: how quickly the turn rate itself changes, so a turn starts and stops softly
-  deadband: 0.3,          // rad of heading error she lets stand before turning at all
-  eyeSlack: 0.7,          // rad off an eye's rest aim a thing may sit before her body turns, not just the eye
-  driftMin: 20,           // s between idle changes of heading, at random in this range
+  turnRate: 0.8,          // rad/s max
+  turnLag: 0.6,           // s error-to-rate lag
+  turnEase: 0.3,          // s rate smoothing
+  deadband: 0.3,          // rad deadband
+  eyeSlack: 0.7,          // rad off-eye slack before body turns
+  driftMin: 20,           // s
   driftMax: 45,
-  driftStep: 0.9,         // rad at most per change, either way; small ones add up until one passes the dead band
-  turnHold: 2,            // s a finished turn's command is held for her arms to bring her body onto it
+  driftStep: 0.9,         // rad max drift per step
+  turnHold: 2,            // s to keep the finished turn command active for the planted arms
 };
 
-// Heading sources, strongest first: the squeeze's lead, a commanded heading, attention, then the idle drift.
+// Priority order (lowest → highest).
 export const HEADING = { drift: 0, attend: 1, command: 2, lead: 3 };
 const { lead: LEAD, command: COMMAND, attend: ATTEND, drift: DRIFT } = HEADING;
 
@@ -26,25 +24,24 @@ export class Pose {
   constructor(mantle, start, knobs = {}, { seed = 1, eyeKnobs = EYE_KNOBS, rigid = false } = {}) {
     this.mantle = mantle;
     this.knobs = { ...POSE_KNOBS, ...knobs };
-    this.eyeKnobs = eyeKnobs;   // main.js points this at the eyes' own live knobs
+    this.eyeKnobs = { ...eyeKnobs };
     this.center = [...start];
-    this.yaw = 0;               // her heading is (cos yaw, sin yaw) on the floor plane (x, z)
-    this.yawCmd = 0;            // the heading the controller asks for; the same as yaw while rigid
-    this.command = null;        // a yaw a caller wants her to face, above attention and under the lead
+    this.yaw = 0;               // rad; heading = (cos yaw, sin yaw)
+    this.yawCmd = 0;            // rad target heading (equals yaw in rigid mode)
+    this.command = null;        // rad external override
     this.alwaysRigid = !!rigid; // ?loco=0
     this.yawRate = 0;
     this.turning = false;
-    this.squash = 1;           // vertical scale on the root offsets: a flattened posture fits a low hole
+    this.squash = 1;           // vertical scale on rigid root offsets
     this.path = null;          // { keys: [[t, x, y, z, squash?]], t: 0, resolve }
     this.time = 0;
-    this.focus = null;         // { point, eye, turn }: what she attends to, which eye, and the body turn it asks for
-    this.source = DRIFT;       // the source steering her now
-    this.turnTo = 0;           // the heading a started turn is committed to
-    this.turnEnd = -Infinity;  // when the last turn's command arrived
+    this.focus = null;         // { point, eye, turn }
+    this.source = DRIFT;
+    this.turnTo = 0;
+    this.turnEnd = -Infinity;
     this.rng = createRng(deriveSeed(seed, 2203));
     this.driftYaw = 0;
     this.driftAt = this.rng.range(this.knobs.driftMin, Math.max(this.knobs.driftMin, this.knobs.driftMax));
-    // Deepest root below the shell center, which is what has to clear the bottom lip of a hole.
     this.rootDrop = Math.max(...mantle.roots.map((i) => Math.abs(mantle.shell.positions[i * 3 + 1])));
     const P = mantle.shell.positions, E = mantle.shell.eyes;
     this.eyeRest = [EYE.right, EYE.left].map((e) => (E ? [P[E[e] * 3], P[E[e] * 3 + 1], P[E[e] * 3 + 2]] : [0, 0, e === EYE.left ? -0.03 : 0.03]));
@@ -53,30 +50,28 @@ export class Pose {
     this._wasRigid = true;
   }
 
-  /* Rigid while a path runs, with ?loco=0, on a drive that isn't force, or on a body that can't report itself. */
   get rigid() {
     const m = this.mantle;
     return !!this.path || this.alwaysRigid || (m.drive !== undefined && m.drive !== 'force') || typeof m.centroid !== 'function' || typeof m.bodyFrame !== 'function';
   }
 
-  /* Live: where she really is. Her yaw only means something while her up is near vertical; past that it holds. */
-  _readBody() {
+  /* Reads center and yaw from mantle; holds yaw when tilted past u.y ≤ 0.7. */
+  _readBody(revision) {
     const m = this.mantle;
-    m.sync?.();
+    m.sync?.(revision);
     m.centroid(this.center);
     const f = m.bodyFrame(this._frame);
     if (f.u[1] > 0.7 && Math.hypot(f.f[0], f.f[2]) > 1e-6) this.yaw = Math.atan2(f.f[2], f.f[0]);
   }
 
-  /* Follow a list of [seconds, x, y, z, squash?] keys in order; resolves with the keys' end time when done. */
+  /* keys: [[s, x, y, z, squash?]]; resolves with end time. */
   follow(keys) {
     return new Promise((resolve) => {
       this.path = { keys, t: 0, resolve };
     });
   }
 
-  /* Attend to a world point (an array, read live each tick, or a copied {x, y, z}), or to nothing with null. She
-     picks the eye (her left unless the right saves more than `favor`), or takes `eye`; returns the eye's name. */
+  /* Array point is tracked live; {x,y,z} is copied; null clears. Returns eye name. */
   attend(point, eye = null) {
     const p = Array.isArray(point) || ArrayBuffer.isView(point) ? point : point ? [point.x, point.y, point.z] : null;
     if (!p || !(Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]))) { this.focus = null; return null; }
@@ -86,7 +81,7 @@ export class Pose {
     return e === EYE.left ? 'left' : 'right';
   }
 
-  /* Both eyes' centers where the posture puts them, at the commanded heading rather than the lagging skin. */
+  /* Eye centers at posture yaw rather than live skin. */
   eyeCenters(out = this._eyes) {
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), c = this.center;
     for (let e = 0; e < 2; e++) {
@@ -96,10 +91,9 @@ export class Pose {
     return out;
   }
 
-  /* The heading wanted now and the error that starts a turn toward it, from the strongest source that has one. */
   _goal(lead, out) {
     const k = this.knobs, c = this.center, f = this.focus;
-    // The eye's error stays current under the lead too, since callers read it to judge when she has settled.
+    // Update f.turn even under lead because callers read it for settle checks.
     if (f) {
       const p = f.point;
       f.turn = Number.isFinite(p[0] + p[1] + p[2]) ? eyeTurn(this.yaw, f.eye, this.eyeCenters()[f.eye], p, this.eyeKnobs.eyeAhead) : NaN;
@@ -120,18 +114,15 @@ export class Pose {
     return out;
   }
 
-  /* Ease her heading toward the goal. The dead band keeps her from fidgeting; once she starts a turn she finishes it,
-     a weaker source can't take a turn over, and a turn under way keeps its side when the target crosses behind her. */
+  /* In-flight turns resist weaker sources and keep turn direction across ±π. */
   _steer(dt, lead, rigid) {
-    // Rigid, the command is her heading, so a heading set from outside steers from there. Live, it follows her body
-    // except during a turn and for turnHold after one, so a stale command never spins her.
+    // Live yawCmd tracks body outside turns and turnHold so stale commands never spin her.
     if (rigid) this.yawCmd = this.yaw;
     else if (!this.turning && this.time - this.turnEnd > this.knobs.turnHold) {
       this.yawCmd = this.yaw;
       if (this.source === DRIFT) this.driftYaw = this.yaw;
     }
     const k = this.knobs, g = this._goal(lead, this._g ??= { src: DRIFT, yaw: 0, start: 0 });
-    // A turn a stronger source started runs to its committed heading before a weaker one gets a say.
     if (!this.turning || g.src >= this.source) { this.source = g.src; this.turnTo = g.yaw; }
     let want = 0;
     let e = wrap(this.turnTo - this.yawCmd);
@@ -143,7 +134,6 @@ export class Pose {
     if (Math.abs(this.yawRate) < 1e-4 && !this.turning) this.yawRate = 0;
     this.yawCmd = wrap(this.yawCmd + this.yawRate * dt);
     if (rigid) this.yaw = this.yawCmd;
-    // The drift walks only while nothing stronger steers; it restarts from wherever she was left facing.
     if (this.source !== DRIFT || g.src !== DRIFT) {
       this.driftYaw = this.yawCmd;
       this.driftAt = Math.max(this.driftAt, this.time + k.driftMin);
@@ -153,17 +143,16 @@ export class Pose {
     }
   }
 
-  tick(dt, arms = null) {
+  tick(dt, arms = null, revision) {
     this.time += dt;
     const rigid = this.rigid;
     if (!rigid) {
-      this._readBody();
+      this._readBody(revision);
       this.squash = 1;
-      // Coming off a path, the command starts from where she actually faces.
       if (this._wasRigid) { this.yawCmd = this.driftYaw = this.turnTo = this.yaw; this.yawRate = 0; this.turning = false; }
     }
     this._wasRigid = rigid;
-    // Off the level her yaw means nothing: the command rests on her body and she doesn't turn until she is back down.
+    // Freeze yaw steering while tilted off level (u.y ≤ 0.7).
     if (!rigid && !(this._frame.u[1] > 0.7)) { this.yawCmd = this.turnTo = this.driftYaw = this.yaw; this.yawRate = 0; this.turning = false; return; }
     if (dt > 0) this._steer(dt, arms?.lead ?? null, rigid);
     if (!rigid) return;
@@ -188,11 +177,9 @@ export class Pose {
         this.squash = sa + (sb - sa) * u;
       }
     } else {
-      // Idle: a slow figure around the start so the pin drive is always doing something visible.
       this.center[0] += Math.sin(this.time * 0.37) * 0.02 * dt;
       this.center[1] += Math.cos(this.time * 0.23) * 0.015 * dt;
     }
-    // Each driven vertex keeps its rest offset from the center, so a posture is a translation, a yaw, and a squash.
     const m = this.mantle, t = m.targets, rest = m.shell.positions, cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
     for (let d = 0; d < m.driven.length; d++) {
       const i = m.driven[d] * 3, ox = rest[i], oy = rest[i + 1], oz = rest[i + 2];

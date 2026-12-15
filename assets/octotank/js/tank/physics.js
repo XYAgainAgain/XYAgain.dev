@@ -1,12 +1,10 @@
 import { LAYERS, FIXED_DT, MAX_SUBSTEPS, GRAVITY } from '../config.js';
 import { tickAlpha } from './render-interp-core.js';
 
-/* The Jolt world: layers, the fixed step, body bookkeeping, and the destroy discipline. Everything newed
-   from Jolt is destroyed here; the frame loop allocates nothing (the temps below are reused). */
+// Owns Jolt object lifetimes; step and frame paths allocate nothing.
 
 export async function loadJolt({ debug = false } = {}) {
-  // The debug build asserts on bad soft-body settings the release build swallows; it lives in .dev, which only a
-  // local server has, so anywhere else the flag is ignored.
+  // Debug WASM lives in .dev (local server only); ignored elsewhere.
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const mod = debug && local
     ? await import('/.dev/vendor-src/jolt/package/dist/jolt-physics.debug.wasm-compat.js')
@@ -14,10 +12,10 @@ export async function loadJolt({ debug = false } = {}) {
   return mod.default();
 }
 
-const STEP_WINDOW = 1800;   // 30 s of step samples at 60 Hz
-const SETTLE_STEPS = 30;    // steps; a new soft body is inflating
+const STEP_WINDOW = 1800;   // samples (30 s at 60 Hz)
+const SETTLE_STEPS = 30;    // steps; soft-body inflation grace
 
-// Grip proxies sit one layer past config's: kinematic stand-ins for an arm's grip point that collide with nothing.
+// Non-colliding layer for kinematic arm grip proxies.
 export const PROXY_LAYER = LAYERS.COUNT;
 const LAYER_COUNT = LAYERS.COUNT + 1;
 
@@ -28,8 +26,7 @@ function summarize(buf, n) {
 }
 
 export class Physics {
-  /* armsHitToys: Jolt's own arm-capsule contact with toys. Kinematic capsules have no mass limit, so the arms
-     push toys from their own code with a capped force instead. */
+  // armsHitToys: false by default because kinematic capsules have infinite mass.
   constructor(Jolt, { armsHitToys = false } = {}) {
     this.Jolt = Jolt;
     const settings = new Jolt.JoltSettings();
@@ -70,47 +67,60 @@ export class Physics {
     this.tmp.v.Set(0, GRAVITY, 0);
     this.system.SetGravity(this.tmp.v);
 
-    this.rigid = [];          // { id, body, kind, size, motion, layer }
-    this.proxies = [];        // grip stand-ins, outside `rigid` so nothing draws or collides them
+    this.rigid = [];
+    this.proxies = [];        // outside `rigid` so nothing draws or collides them
     this.constraints = new Set();
     this.acc = 0;
     this.collisionSteps = 1;
     this.stepMs = new Float32Array(STEP_WINDOW);
-    this.tickMs = new Float32Array(STEP_WINDOW);   // the JS side of a tick: posture, pins, 184 kinematic moves, water
+    this.tickMs = new Float32Array(STEP_WINDOW);
     this.stepCount = 0;
     this.stepTotal = 0;
-    this.dropped = 0;         // seconds of frame time the step cap discarded
-    this.water = null;        // ticked after the JS work, just before Jolt steps
+    this.dropped = 0;         // s discarded by step cap
+    this.water = null;        // ticked after JS preTick, before Jolt step
   }
 
-  /* Fixed 60 Hz with a two-step cap; leftover time past that is dropped, never caught up. */
-  step(frameDt, preTick) {
+  fixedStep(preTick) {
+    const t0 = performance.now();
+    preTick?.(FIXED_DT, this.stepTotal);
+    this.water?.tick(FIXED_DT);
+    const t1 = performance.now();
+    this.jolt.Step(FIXED_DT, this.collisionSteps);
+    this.stepMs[this.stepCount % STEP_WINDOW] = performance.now() - t1;
+    this.tickMs[this.stepCount % STEP_WINDOW] = t1 - t0;
+    this.stepCount++;
+    this.stepTotal++;
+    preTick?.postStep?.(FIXED_DT, this.stepTotal);
+  }
+
+  // Between substeps, a falsy result continues immediately; a promise resolving false ends the batch.
+  step(frameDt, preTick, between = null) {
     this.acc += Math.min(frameDt, 0.1);
-    let n = 0;
+    return this._batch(preTick, between, 0);
+  }
+
+  _batch(preTick, between, n) {
     while (this.acc >= FIXED_DT && n < MAX_SUBSTEPS) {
-      const t0 = performance.now();
-      preTick?.(FIXED_DT, this.stepTotal);
-      this.water?.tick(FIXED_DT);
-      const t1 = performance.now();
-      this.jolt.Step(FIXED_DT, this.collisionSteps);
-      this.stepMs[this.stepCount % STEP_WINDOW] = performance.now() - t1;
-      this.tickMs[this.stepCount % STEP_WINDOW] = t1 - t0;
-      this.stepCount++;
-      this.stepTotal++;
+      this.fixedStep(preTick);
       this.acc -= FIXED_DT;
       n++;
+      if (between && this.acc >= FIXED_DT && n < MAX_SUBSTEPS) {
+        const wait = between();
+        if (wait) return wait.then((resume) => resume ? this._batch(preTick, between, n) : this._finishBatch(n));
+      }
     }
+    return this._finishBatch(n);
+  }
+
+  _finishBatch(n) {
     if (this.acc > FIXED_DT) { this.dropped += this.acc - FIXED_DT; this.acc = FIXED_DT; }
     return n;
   }
 
   get time() { return this.stepTotal * FIXED_DT; }
 
-  /* How far the leftover frame time has run toward the next tick, 0–1. */
   get alpha() { return tickAlpha(this.acc, FIXED_DT); }
 
-  /* Jolt's Step alone; `js` is the same summary for the JS work that feeds each step, water included, and `water` that
-     part alone. */
   stats() {
     const n = Math.min(this.stepCount, STEP_WINDOW);
     return { n, ...summarize(this.stepMs, n), js: summarize(this.tickMs, n), water: this.water?.stats() ?? null, dropped: this.dropped };
@@ -118,8 +128,7 @@ export class Physics {
 
   resetStats() { this.stepCount = 0; this.dropped = 0; this.water?.resetStats(); }
 
-  /* kind: box (size = half extents), sphere (size = [r]), capsule/cylinder (size = [halfHeight, r]). Jolt derives mass
-     and inertia from `density` (kg/m³) and the shape's volume; `ccd` sweeps a fast body so it can't skip through a wall. */
+  // size: box [hx,hy,hz], sphere [r], capsule/cylinder [halfH,r]; density in kg/m³.
   addRigid(kind, size, pos, { rot = null, motion = 'dynamic', layer = LAYERS.TOYS, friction = 0.5, restitution = 0, density = 1000, ccd = false } = {}) {
     const J = this.Jolt;
     let shape;
@@ -138,7 +147,7 @@ export class Physics {
     const cs = new J.BodyCreationSettings(shape, this.tmp.r, this.tmp.q, motionType, layer);
     cs.mFriction = friction;
     cs.mRestitution = restitution;
-    // Jolt's default damping would be a second, unphysical drag on top of the water's.
+    // Zero Jolt's default damping: it would be a second drag on top of the water's.
     cs.mLinearDamping = 0;
     cs.mAngularDamping = 0;
     if (ccd) cs.mMotionQuality = J.EMotionQuality_LinearCast;
@@ -151,8 +160,7 @@ export class Physics {
     return entry;
   }
 
-  /* A static triangle mesh at the origin from { positions, indices }, counterclockwise from outside. One closed body on
-     purpose: Jolt pushes a soft-body vertex out through its nearest triangle in each shape, back face or not. */
+  // Static closed CCW mesh at origin; Jolt ejects soft-body vertices toward nearest triangle.
   addMesh(mesh, { layer = LAYERS.NON_MOVING, friction = 0.7 } = {}) {
     const { id, body, lo, hi } = this._staticMesh(mesh, layer, friction);
     const size = [0, 1, 2].map((a) => (hi[a] - lo[a]) / 2);
@@ -161,8 +169,7 @@ export class Physics {
     return entry;
   }
 
-  /* Closed pieces as one entry: the first is its body, the rest its `parts`, outside `rigid`. With `field`, a soft body skips each
-     piece over `margin` m plus two steps of its fastest vertex, and the last step's change in that speed, away. */
+  // One rigid entry owns its other pieces in parts; field culling adds a motion allowance to margin (m).
   addMeshes(meshes, { layer = LAYERS.NON_MOVING, friction = 0.7, field = null, margin = 0.025 } = {}) {
     if (!meshes.length) throw new Error('addMeshes: no pieces');
     if (field && this.cull?.field && this.cull.field !== field) throw new Error('addMeshes: one culled field per world');
@@ -179,8 +186,7 @@ export class Physics {
     return entry;
   }
 
-  /* Jolt walks every vertex to its nearest triangle in each overlapping body, however far; the listener drops the pieces
-     the field proves out of reach before the walk. */
+  // Rejects out-of-reach mesh pieces via `field` before Jolt's per-vertex triangle walk.
   _softCull() {
     if (this.cull) return this.cull;
     const J = this.Jolt, cull = this.cull = { field: null, margin: 0, reach: 0, boxes: new Map(), version: 0, open: false, age: 0, speed: 0, step: -1, ptr: 0, near: new Float64Array(0), count: 0, n: [0, 0, 0] };
@@ -189,7 +195,7 @@ export class Physics {
     listener.OnSoftBodyContactValidate = (soft, other) => {
       const b = cull.boxes.get(other);
       if (!b) return accept;
-      // Keyed on stepTotal: a stepper that doesn't bump it reuses the last step's vertices.
+      // The cache is keyed by stepTotal, so a stepper must advance it to refresh the vertices.
       if (cull.step !== this.stepTotal || cull.ptr !== soft) this._nearVertices(soft);
       if (cull.open) return accept;
       const m = cull.reach, P = cull.near;
@@ -205,17 +211,16 @@ export class Physics {
     return cull;
   }
 
-  // Once per step, and only when a piece asks.
   _nearVertices(ptr) {
     const J = this.Jolt, cull = this.cull, body = J.wrapPointer(ptr, J.Body);
     const verts = J.castObject(body.GetMotionProperties(), J.SoftBodyMotionProperties).GetVertices(), n = verts.size();
     const base = J.getPointer(verts.at(0)), stride = n > 1 ? (J.getPointer(verts.at(1)) - base) >> 2 : 0, at = (base >> 2) + (J.SoftBodyVertexTraits.prototype.mPositionOffset >> 2), vat = (base >> 2) + (J.SoftBodyVertexTraits.prototype.mVelocityOffset >> 2);
     if (cull.near.length < n * 3) cull.near = new Float64Array(n * 3);
-    // Jolt keeps soft bodies unrotated, with each vertex stored relative to the center of mass.
+    // Jolt soft-body vertices are unrotated and relative to center of mass.
     const H = J.HEAPF32, o = body.GetCenterOfMassPosition(), ox = o.GetX(), oy = o.GetY(), oz = o.GetZ(), f = cull.field, P = cull.near;
     let v2 = 0;
     for (let i = 0; i < n; i++) { const k = vat + i * stride; v2 = Math.max(v2, H[k] * H[k] + H[k + 1] * H[k + 1] + H[k + 2] * H[k + 2]); }
-    // A speed that jumped last step means a push in progress; a new body is inflating, so it skips nothing.
+    // A jump in vertex speed expands culling reach; newly inflating bodies skip culling.
     const speed = Math.sqrt(v2), fresh = cull.ptr !== ptr;
     cull.age = fresh ? 0 : cull.age + 1;
     const lim = cull.reach = cull.margin + (2 * speed + Math.abs(speed - (fresh ? 0 : cull.speed))) * FIXED_DT;
@@ -254,7 +259,7 @@ export class Physics {
     J.destroy(result); J.destroy(settings);
     this.tmp.r.Set(0, 0, 0); this.tmp.q.Set(0, 0, 0, 1);
     const cs = new J.BodyCreationSettings(shape, this.tmp.r, this.tmp.q, J.EMotionType_Static, layer);
-    // Toys rolling across triangle seams catch on internal edges without it.
+    // Prevents toys from snagging on internal triangle seams.
     cs.mFriction = friction; cs.mEnhancedInternalEdgeRemoval = true;
     const body = this.bodies.CreateBody(cs);
     J.destroy(cs);
@@ -276,15 +281,13 @@ export class Physics {
     this.bodies.SetPositionAndRotation(entry.id, this.tmp.r, this.tmp.q, this.Jolt.EActivation_Activate);
   }
 
-  /* World rotation of a body as [x, y, z, w]; statics never move, so one read at setup is enough. */
   rotationOf(entry, out = [0, 0, 0, 1]) {
     const q = entry.body.GetRotation();
     out[0] = q.GetX(); out[1] = q.GetY(); out[2] = q.GetZ(); out[3] = q.GetW();
     return out;
   }
 
-  /* A sphere probe against the static world alone (NON_MOVING). Returns the deepest penetration and writes the
-     direction that lifts the probe out into `out`; Jolt objects are made once. Culled rock answers from its field. */
+  // Static sphere probe; returns max depth and writes outward normal to `out`.
   collideStaticSphere(x, y, z, r, out) {
     const J = this.Jolt;
     let q = this.query;
@@ -311,7 +314,7 @@ export class Physics {
       skip.ShouldCollide = (id) => !ids.has(J.wrapPointer(id, J.BodyID).GetIndexAndSequenceNumber());
       skip.ShouldCollideLocked = (body) => !this.cull?.boxes.has(body);
     }
-    // Keyed on membership: a freed body id can come back on another body.
+    // Keyed on version because freed Jolt BodyIDs can be recycled.
     if (field && q.pieceVersion !== this.cull.version) {
       q.pieceIds.clear();
       for (const ptr of this.cull.boxes.keys()) q.pieceIds.add(J.wrapPointer(ptr, J.Body).GetID().GetIndexAndSequenceNumber());
@@ -327,7 +330,7 @@ export class Physics {
     if (rock > 0 && !(depth >= rock)) { out[0] = q.n[0]; out[1] = q.n[1]; out[2] = q.n[2]; return rock; }
     if (!(depth > 0)) return 0;
     const hit = q.collector.get_mHit();
-    // The axis is the way to push the other body (shape 2) out, so the probe leaves along its negative.
+    // Penetration axis points along shape 2 ejection; negate to lift probe out.
     const ax = hit.get_mPenetrationAxis();
     const l = Math.hypot(ax.GetX(), ax.GetY(), ax.GetZ());
     if (l < 1e-12) return 0;
@@ -335,7 +338,6 @@ export class Physics {
     return depth;
   }
 
-  /* A kinematic grip proxy: a 2 mm sphere on the proxy layer. Made once per arm, never per grip. */
   addProxy(pos) {
     const J = this.Jolt, shape = new J.SphereShape(0.002, null);
     this.tmp.r.Set(pos[0], pos[1], pos[2]);
@@ -350,7 +352,7 @@ export class Physics {
     return entry;
   }
 
-  /* A ball joint between two bodies at world point p, owned here until removeConstraint. The handle's `pc` reads lambda. */
+  // World-space ball joint; owned until removeConstraint, `pc` reads lambda.
   addPointConstraint(a, b, p) {
     const J = this.Jolt;
     const s = this._pcs ??= new J.PointConstraintSettings();
@@ -366,14 +368,14 @@ export class Physics {
     return h;
   }
 
-  /* Newtons the constraint held with over the last step, its direction (on body b) into out. */
+  // N held over last step; writes force on body b into `out`.
   constraintForce(h, out) {
     const l = h.pc.GetTotalLambdaPosition(), x = l.GetX(), y = l.GetY(), z = l.GetZ();
     if (out) { out[0] = x / FIXED_DT; out[1] = y / FIXED_DT; out[2] = z / FIXED_DT; }
     return Math.hypot(x, y, z) / FIXED_DT;
   }
 
-  /* Stop a kinematic body where it is: one moved by MoveKinematic keeps that speed until told otherwise. */
+  // Clear velocity: MoveKinematic leaves velocity active until zeroed.
   stopKinematic(entry) {
     this.tmp.v.Set(0, 0, 0);
     this.tmp.v2.Set(0, 0, 0);
@@ -388,17 +390,16 @@ export class Physics {
 
   inverseMass(entry) { return entry.body.GetMotionProperties().GetInverseMass(); }
 
-  /* A constraint to a kinematic proxy doesn't reliably keep a dynamic body awake, so a grip wakes it each tick. */
+  // Kinematic proxy constraints don't reliably keep dynamic bodies awake.
   wake(entry) { if (!this.bodies.IsActive(entry.id)) this.bodies.ActivateBody(entry.id); }
 
-  /* Impulse (N·s) on a dynamic body at a world point; Jolt wakes it. */
+  // N·s at world point; wakes body.
   impulseAt(entry, ix, iy, iz, px, py, pz) {
     this.tmp.v.Set(ix, iy, iz);
     this.tmp.r.Set(px, py, pz);
     this.bodies.AddImpulse(entry.id, this.tmp.v, this.tmp.r);
   }
 
-  /* Velocity of a body's material at a world point into out. */
   pointVelocity(entry, px, py, pz, out) {
     this.tmp.r.Set(px, py, pz);
     const v = this.bodies.GetPointVelocity(entry.id, this.tmp.r);
@@ -416,7 +417,7 @@ export class Physics {
     for (const ptr of entry.culled ?? []) this.cull.boxes.delete(ptr);
     if (entry.culled) { this.cull.version++; if (!this.cull.boxes.size) this.cull.field = null; }
     if (this.rockwork?.entry === entry) this.rockwork = null;
-    // Its body pointer dangles from here; a caller still holding the entry must check this before reading it.
+    // Body pointer dangles after DestroyBody; callers must check `entry.removed`.
     entry.removed = true;
   }
 

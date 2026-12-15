@@ -7,14 +7,10 @@ import { until, register } from '../../diag/scenarios.js';
 import { FRONT_ARMS } from '../attention.js';
 import { clearOfRock, rockDistance, bodyReach } from '../../tank/rock-clear.js';
 
-/* Loose things as holds: a small prize stowed in her web beside the crown ring, a bigger one reeled to her mouth, and
-   a wedged one she hauls herself to on a spring whose anchor rides the toy, the toy taking the opposite pull. Ticks as
-   a locomotion listener, after the gait has written the mantle's arm drive and before the mantle steps. */
+/* Carry ticks after gait writes arm drive and before the mantle steps. */
 
 const GRAV = 9.81;
 
-/* The pull question's inputs for arm i's grip, read live: her other arms' anchors, the toy's wedging, resting, weight,
-   mass, and the pull's steepness, and whether her body lies on the floor. Null without a grip. */
 export function moveInputs(arms, i, k = CARRY_KNOBS) {
   const ep = arms.episodes?.[i];
   if (!ep?.h) return null;
@@ -25,7 +21,6 @@ export function moveInputs(arms, i, k = CARRY_KNOBS) {
   let anchor = 0;
   for (let b = 0; b < arms.arms.length; b++) if (b !== i) anchor += arms.anchorForce[b];
   const crown = m.ring().c, dx = c[0] - crown[0], dy = c[1] - crown[1], dz = c[2] - crown[2], dl = Math.hypot(dx, dy, dz);
-  // Her body is on the floor if any skin vertex sits within its own radius plus floorGap of an upward surface.
   const P = m.positions, o = m.origin, reach = (m.knobs.vertexRadius ?? 0.004) + k.floorGap;
   let bodyOnFloor = false;
   for (let v = 0, n = m.shell.count; v < n && !bodyOnFloor; v++) {
@@ -48,7 +43,7 @@ export class Carry {
     if (typeof mantle.weightInWater === 'function') {
       this.knobs.bodyMass = knobs.bodyMass ?? 2 * mantle.knobs.mass;
       this.knobs.bodyWeight = knobs.bodyWeight ?? mantle.weightInWater(true);
-      // 0.49 is Jolt's geometric mean of her skin's 0.4 friction and the floor's 0.6.
+      // √(0.4 × 0.6) Jolt geometric mean (skin × floor).
       this.knobs.bodyToll = knobs.bodyToll ?? 0.49 * mantle.weightInWater();
     }
     const n = arms.arms.length;
@@ -66,8 +61,7 @@ export class Carry {
     }
   }
 
-  /* A small thing gripped by arm i rides in her web beside the crown ring until let go. Anything bigger only by `force`:
-     a ball wider than the web, held under her, rolls her onto her side. */
+  /* force allows oversized items (which roll her on her side under the web). */
   stow(i, { force = false } = {}) {
     const A = this.arms, ep = A.episodes[i];
     if (!ep?.h || (!force && !isSmall(ep.toy.kind, ep.toy.size, this.knobs)) || !A.stow(i, this._stowAt(ep.toy))) return false;
@@ -76,14 +70,11 @@ export class Carry {
     return true;
   }
 
-  /* Where a stowed toy sits: stowStand of its size below the mouth, and out past the crown ring's edge by stowOut of its
-     size toward the carrying arm's base. */
   _stowAt(toy) {
     const k = this.knobs, r = extent(toy.kind, toy.size) / 2, ring = this.mantle.ringSpan?.().mean ?? 0.085;
     return { stand: k.stowStand * r, out: k.stowOut > 0 ? ring / 2 + k.stowOut * r : 0 };
   }
 
-  /* A thing too big for the web comes to her mouth and is held there a while, then the grip's own taste takes over. */
   reel(i) {
     const A = this.arms, ep = A.episodes[i], k = this.knobs;
     if (!ep?.h) return false;
@@ -98,8 +89,6 @@ export class Carry {
     return true;
   }
 
-  /* Arm i hauls her to what it grips: the grip stops driving the toy, the arm plants on the toy's grip point read
-     live, and the patch's spring shortens toward it at the urgency's speed. */
   haul(i, { urgency = 0.3 } = {}) {
     const A = this.arms, ep = A.episodes[i], phys = A.phys;
     if (!ep?.h || ep.seg < 0) return false;
@@ -118,14 +107,13 @@ export class Carry {
       kind: 'haul', toy, t: 0, local, n, u: [0, 0, 0], ell, was: ep.commanded, wasHard: ep.hard, small: isSmall(toy.kind, toy.size, this.knobs),
       speed: lk ? lerp(lk.speedCalm, lk.speedHurried, urgency) : 0.05, capU: lk ? lerp(lk.capCalm, lk.capHurried, urgency) : 1.5,
     };
-    // A haul seals hard, as a commanded grip does: at the working share its cap would flicker with the seals.
+    // Hard seal prevents cap flickering at working share.
     ep.commanded = true;
     ep.hard = true;
     this.counts.hauls++;
     return true;
   }
 
-  /* Which of her and arm i's toy moves, and the matching action: stow or reel it in, or haul herself to it. */
   pull(i, opts = {}) {
     const inputs = moveInputs(this.arms, i, this.knobs);
     if (!inputs) return null;
@@ -145,7 +133,7 @@ export class Carry {
       j.t += dt;
       const ep = A.episodes[i];
       if (!ep?.h || ep.toy !== j.toy) { this._end(i, j.kind === 'haul' ? 'lost' : 'ended'); continue; }
-      // On her back a haul's spring would pin her against the righting roll, so it ends and the grip goes back to the constraint.
+      // Release haul if flipped so spring doesn't fight righting.
       if (j.kind === 'haul' && L?.flipped) { this._end(i, 'lost'); continue; }
       if (j.kind === 'haul') this._haul(i, j, ep, dt);
       else if (j.kind === 'stow') this._keepStowed(i, j, ep, dt);
@@ -154,11 +142,8 @@ export class Carry {
     this._feel(dt);
   }
 
-  /* The fetch plans its fold once from where the arm lay, so as she crawls and turns the grip drifts off its mark;
-     past stowSlack for stowReset it is planned again from where the arm lies now. */
   _keepStowed(i, j, ep, dt) {
     const A = this.arms, g = A.arms[i].goal, k = this.knobs, G = A.gripPos;
-    // Only once the fold has had its time to form.
     if (g?.kind !== 'fetch' || g.t < g.duration) { j.off = 0; return; }
     const e = Math.hypot(G[i * 3] - g.target[0], G[i * 3 + 1] - g.target[1], G[i * 3 + 2] - g.target[2]);
     j.off = e > k.stowSlack ? (j.off ?? 0) + dt : 0;
@@ -175,13 +160,12 @@ export class Carry {
     c[0] = b.GetX(); c[1] = b.GetY(); c[2] = b.GetZ();
     toWorldPoint(j.local, c, q, P);
     if (!Number.isFinite(P[0] + P[1] + P[2])) return this._end(i, 'lost');
-    // The anchor rides the toy: the plant's point and its suckers' aim follow it.
     const n = j.n;
     n[0] = P[0] - c[0]; n[1] = P[1] - c[1]; n[2] = P[2] - c[2];
     const nl = Math.hypot(n[0], n[1], n[2]) || 1;
     n[0] /= nl; n[1] /= nl; n[2] /= nl;
     for (let a = 0; a < 3; a++) { g.point[a] = P[a]; g.normal[a] = n[a]; g.face[a] = P[a] - n[a] * 0.05; }
-    // The pull she put through the patch last tick goes into the toy, toward her: a toy that wasn't wedged comes.
+    // Apply last tick's patch reaction to toy (1-tick lag).
     const u = j.u, inv = phys.inverseMass(j.toy);
     if (j.t > dt && inv > 0 && m.armForce[i] > 0) {
       const J = m.armForce[i] * dt;
@@ -200,8 +184,7 @@ export class Carry {
     m.armCap[i] = Math.max(0, Math.min(j.capU, safety * ep.capEma));
   }
 
-  /* What the grips pull with reaches her through each gripping arm's patch, smoothed and capped, since the proxies are
-     kinematic; a rod arm with the wrench and grip load on reaches her through its root instead. */
+  /* Grip reactions go to patches unless enabled rod wrench loading carries them through the roots. */
   _feel(dt) {
     const k = this.knobs, A = this.arms, m = this.mantle, F = this.felt, R = A.reaction;
     if (!k.feelGrips || !m.driven || !R) { F.fill(0); return; }
@@ -210,7 +193,7 @@ export class Carry {
     const own = this._atRoot ??= new Uint8Array(this.job.length);
     for (let i = 0; i < this.job.length; i++) {
       const root = !!A.gripAtRoot?.(i), live = A.episodes[i]?.h && this.job[i]?.kind !== 'haul' && !root;
-      // A grip handed between her patch and a joined root hands its felt pull over at once: eased, both would carry it a while.
+      // Snap felt force on patch/root handoff to avoid double-counting.
       if (root !== !!own[i]) { own[i] = root ? 1 : 0; for (let a = 0; a < 3; a++) F[i * 3 + a] = live ? R[i * 3 + a] : 0; }
       for (let a = 0; a < 3; a++) F[i * 3 + a] += ((live ? R[i * 3 + a] : 0) - F[i * 3 + a]) * f;
       const mag = Math.hypot(F[i * 3], F[i * 3 + 1], F[i * 3 + 2]);
@@ -226,7 +209,6 @@ export class Carry {
       const v = m.driven[d] * 3;
       acc[v] += F[arm * 3] / pm; acc[v + 1] += F[arm * 3 + 1] / pm; acc[v + 2] += F[arm * 3 + 2] / pm;
     }
-    // Raw, the pull shakes her whole body against the hold; the mantle braces it to a patch dent when the stance frame runs.
     if (k.feelBrace && m.addGripAccel) m.addGripAccel(acc);
     else m.addAccel(acc, { neutral: false });
   }
@@ -248,7 +230,6 @@ export class Carry {
       }
       this.counts[why === 'arrived' ? 'haulArrived' : why === 'timeout' ? 'haulTimeout' : 'haulLost']++;
     } else if (j.kind === 'reel' && ep?.h && ep.toy === j.toy) {
-      // The reel is done: from here the grip lasts its taste's own hold.
       ep.commanded = j.was;
       ep.t0 = A.time;
     }
@@ -257,15 +238,13 @@ export class Carry {
     this.counts.ended++;
   }
 
-  /* Let go of what arm i carries. */
   letGo(i) {
     const A = this.arms;
     if (this.job[i]) this._end(i, 'ended');
     if (A.episodes[i]) A._end(i, true, 'release');
   }
 
-  /* Drop every carry: hauls give their grips back to the constraint first, then every carried thing is let go and its
-     arm's claim returns. */
+  // Hauls return grip control to the constraint before the grip and arm claim are released.
   reset() {
     const A = this.arms;
     for (let i = 0; i < this.job.length; i++) {
@@ -289,8 +268,6 @@ export class Carry {
 
 const r3 = (v) => +(+v).toFixed(3);
 
-/* Pick the nearest resting thing on her side the web can take (a ball first), go to it, and reach until one arm grips
-   it, up to `reaches` tries; the first reach is attention's look-and-reach. */
 async function reachAndGrip(ctx, { urgency = 0.5, reaches = 3 } = {}) {
   const { loco, arms: A, attention: att, mantle: m, carry, toys, phys } = ctx, k = carry?.knobs ?? CARRY_KNOBS;
   const panelX = ctx.layoutKnobs ? ctx.layoutKnobs.panelX : null, out = { reaches: [], passed: false };
@@ -306,11 +283,9 @@ async function reachAndGrip(ctx, { urgency = 0.5, reaches = 3 } = {}) {
   };
   const mine = (t) => (panelX == null || at(t)[0] < panelX - 0.1) && (t.water?.weightInWater ?? 0) < 0.7;
   const spheres = toys.filter((t) => t.kind === 'sphere' && mine(t));
-  // Near-neutral balls take 5–6 s to land; anything still sinking after 8 s is skipped.
   await until(loco, () => spheres.some(resting), 8);
   const byNear = (list) => list.filter(resting).sort((a, b) => crownDist(a) - crownDist(b));
   const pool = byNear(spheres.filter((t) => isSmall(t.kind, t.size, k)));
-  // A ball the web can take, else any small thing; something bigger only when nothing small rests on her side.
   const toy = pool[0] ?? byNear(toys.filter((t) => mine(t) && isSmall(t.kind, t.size, k)))[0] ?? byNear(spheres)[0] ?? byNear(toys.filter(mine))[0];
   if (!toy) {
     const seen = toys.map((t, i) => ({ i, kind: t.kind, x: r3(at(t)[0]), y: r3(at(t)[1]), weight: r3(t.water?.weightInWater ?? 0), small: isSmall(t.kind, t.size, k), resting: resting(t) }));
@@ -359,15 +334,11 @@ async function reachAndGrip(ctx, { urgency = 0.5, reaches = 3 } = {}) {
   arm = gripping();
   out.arm = arm;
   if (arm < 0) return { out: { ...out, failed: 'no grip' }, arm: -1 };
-  // A grip that formed on the way there, before any reach, has no bend wave to judge.
   const last = out.reaches[out.reaches.length - 1];
-  // The bend must have traveled for half a second and reached the contact (or a third of the arm), not snapped there.
   out.bendWave = last ? (last.bendT ?? last.grip ?? 0) >= 0.5 && last.bendMax >= Math.min(0.3, 0.8 * (last.gripArc ?? 1)) : null;
   return { out, toy, arm, at, crownDist, rad, resting };
 }
 
-/* The ball exit: reach a resting ball with a bend wave, grip, stow it in the web, carry it 0.4 m, and let go on
-   command, with no arm ever gripping another. Needs ctx.carry. */
 export async function ballScenario(ctx, { urgency = 0.5, carryUrgency = 0.4, reaches = 3, knobs = null } = {}) {
   const { loco, arms: A, mantle: m, carry } = ctx;
   if (!carry || typeof A.stow !== 'function') return { passed: false, failed: 'no carry support in the arms yet' };
@@ -377,12 +348,10 @@ export async function ballScenario(ctx, { urgency = 0.5, carryUrgency = 0.4, rea
   const { out, toy, arm, at, crownDist, rad, resting } = g;
   out.passed = false;
   if (arm < 0) return out;
-  // Stow it, then wait for it to sit in the web.
   out.stowed = carry.stow(arm, { force: !out.small });
   let s = 0;
   out.underWebT = (await until(loco, () => { s += 1 / 60; return crownDist(toy) <= rad(toy) + 0.06; }, 4)) ? r3(s) : null;
 
-  // Carry it 0.4 m across the floor, to the open spot farthest from the furniture.
   const c0 = m.ring().c;
   let best = null, bestD = -Infinity;
   for (let i = 0; i < 16; i++) {
@@ -424,7 +393,6 @@ export async function ballScenario(ctx, { urgency = 0.5, carryUrgency = 0.4, rea
     stowedStrokeTicks: watch.strokes, gripPeakN: r3(watch.fMax), gripCapMinN: Number.isFinite(watch.capMin) ? r3(watch.capMin) : null, track: watch.track, detail: watch.detail,
   });
 
-  // G again: everything lets go.
   out.g2 = A.toggleGrip();
   out.releaseWhy = A.counts.release > rel0 ? 'release' : null;
   s = 0;
@@ -436,8 +404,7 @@ export async function ballScenario(ctx, { urgency = 0.5, carryUrgency = 0.4, rea
   return out;
 }
 
-/* Report only: grip the nearest resting thing on her side, then haul her to it whatever whoMoves says, and log who
-   actually moved. A toy that isn't wedged should come to her on the opposite pull. */
+/* Report only. */
 export async function haulScenario(ctx, { urgency = 0.5 } = {}) {
   const { loco, arms: A, mantle: m, carry } = ctx;
   if (!carry || typeof A.freeze !== 'function') return { passed: null, failed: 'no haul support in the arms yet' };

@@ -16,7 +16,6 @@ export class TankGlass {
     const eye = cameraPosition.sub(positionWorld).normalize();
     const grazing = float(1).sub(normalWorld.dot(eye).abs()).pow(5);
     const reflected = reflect(eye.negate(), normalWorld);
-    // A few dim architectural lights imply the gallery without another scene capture.
     const gallery = positionWorld.add(reflected.mul(float(4).div(reflected.z.abs().max(0.2))));
     const ceiling = gallery.x.add(0.5).div(1.4).abs().pow(8).add(gallery.y.sub(1.65).div(0.2).abs().pow(4)).negate().exp();
     const doorway = gallery.x.sub(1.5).div(0.22).abs().pow(4).add(gallery.y.sub(0.65).div(0.9).abs().pow(8)).negate().exp().mul(0.35);
@@ -52,7 +51,9 @@ export class TankGlass {
       { type: 'range', name: 'Glass shine', values: [0, 0.25, 0.5, 0.75, 1, 1.5, 2], get: () => this.knobs.shine,
         label: () => `Glass shine: ${this.knobs.shine}×`, set: (value) => { this.knobs.shine = value; this.update(); } },
     ];
-    for (const action of this.actions) section('view').add(action);
+    const [visibility, shine] = this.actions;
+    section('show').add(visibility);
+    section('water-look').add(shine);
   }
 
   update() {

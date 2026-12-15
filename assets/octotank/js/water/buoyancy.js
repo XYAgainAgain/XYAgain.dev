@@ -1,9 +1,6 @@
 import { GRAVITY } from '../config.js';
 import { WATER_KNOBS, joltLinearDrag, joltAngularDrag, joltRollingDrag, worldHalfHeight, submergedShare, wetOffset, toLocal } from './buoyancy-core.js';
 
-/* Seawater on the toys, once per fixed tick before Jolt steps: buoyancy and drag through Jolt's own
-   ApplyBuoyancyImpulse, with coefficients from buoyancy-core.js. `enabled` false leaves the toys in plain air. */
-
 const WINDOW = 1800;
 
 export class Water {
@@ -27,24 +24,24 @@ export class Water {
     T.surf.Set(0, k.surfaceY, 0);
     for (const toy of this.toys) {
       if (!B.IsActive(toy.id)) continue;
-      // Jolt hands back views of one shared buffer, so each read is copied out before the next call.
+      // Jolt reuses one temp buffer across getters; copy components immediately.
       const v = B.GetLinearVelocity(toy.id), vx = v.GetX(), vy = v.GetY(), vz = v.GetZ();
       const a = B.GetAngularVelocity(toy.id), ax = a.GetX(), ay = a.GetY(), az = a.GetZ();
       const q = toy.body.GetRotation(), qx = q.GetX(), qy = q.GetY(), qz = q.GetZ(), qw = q.GetW();
       const p = toy.body.GetPosition(), px = p.GetX(), py = p.GetY(), pz = p.GetZ();
       const W = toy.water, half = worldHalfHeight(toy.kind, toy.size, qx, qy, qz, qw);
-      // Jolt reads the flow at its center of buoyancy, below the center of mass on a floater: v + ω × r there.
+      // Evaluate flow at center of buoyancy (v + ω × r).
       const ry = wetOffset(py, k.surfaceY, half), fx = vx - az * ry, fz = vz + ax * ry, speed = Math.hypot(fx, vy, fz);
       let lin = 0, ang = 0;
       if (speed > 1e-6) {
         toLocal(qx, qy, qz, qw, -fx / speed, -vy / speed, -fz / speed, u);
-        // Jolt sizes drag by its whole bounding box; a floater half out of the water only drags with its wet half.
+        // Scale drag by submerged share since Jolt uses the full bounding box.
         lin = joltLinearDrag(toy.kind, toy.size, W.volume, u[0], u[1], u[2], speed) * k.linearDrag * submergedShare(py, k.surfaceY, half);
       }
       if (ax || ay || az) {
         toLocal(qx, qy, qz, qw, ax, ay, az, w);
         ang = joltAngularDrag(toy.kind, toy.size, W.volume, W.mass, w[0], w[1], w[2]) * k.angularDrag;
-        // Resting on the floor (Jolt lets a toy sink a few millimeters into it), a roll also loses to the floor itself.
+        // Add rolling resistance within 4 mm of floor (Jolt allows slight sink).
         const floorGap = this.phys.terrain ? this.phys.terrain.distance(px, py - half, pz, this.floorNormal) : py - half - k.floorY;
         if (floorGap < 0.004) ang += joltRollingDrag(toy.kind, toy.size, W.mass, Math.hypot(ax, ay, az), W.weightInWater, half, k.rolling);
       }
@@ -67,7 +64,6 @@ export class Water {
 
   resetStats() { this.count = 0; }
 
-  /* Each toy's material and what the water makes of it. */
   report() {
     return this.toys.map((t, i) => ({
       i, kind: t.kind, material: t.water.material, rho: t.water.rho, mass: +t.water.mass.toFixed(4), volume: +t.water.volume.toExponential(3),

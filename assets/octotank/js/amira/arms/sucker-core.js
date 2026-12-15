@@ -1,7 +1,6 @@
 import { mulberry32 } from './arm-core.js';
 
-/* Amira's suckers without THREE or Jolt: where they sit along each arm, how hard each holds, the flicker that keeps
-   only a share of the touching ones sealed, the taste rules that set attach, hold, and grip, and who moves on a pull. */
+/* Suckers without THREE or Jolt: placement, hold strength, flicker, taste rules, and pull winners */
 
 export const SUCKER_KNOBS = {
   perArm: 240,           // suckers per arm, in two staggered rows
@@ -12,51 +11,49 @@ export const SUCKER_KNOBS = {
   enlargedFrom: 15,      // 1-based, counted from the base along the arm
   enlargedCount: 3,
   enlargedFrac: 0.11,    // enlarged sucker diameter over mantle length
-  workPa: 70e3,          // suction a working (flickering) sucker holds with
+  workPa: 70e3,
   bigPa: 100e3,          // the cavitation ceiling for a sucker at or above bigArea
   bigArea: 7.5e-6,       // m²
   smallPa: 250e3,        // smaller suckers reach more, up to this at smallArea
   smallArea: 1e-6,
-  workShare: 0.2,        // share of touching suckers sealed while the arm works
+  workShare: 0.2,
   hardShare: 0.95,
-  sealTime: 0.25,        // s a working seal lasts on average, so a touch settles at its share in a fifth of a second
+  sealTime: 0.25,        // s a working seal lasts on average
   hardAttach: 0.15,      // s for an unsealed sucker to seal in a deliberate hard grip
   shareSpread: 0.6,      // per-arm wander of the share, as a standard deviation in log-odds
-  shareMax: 0.4,         // and the most it ever wanders to
+  shareMax: 0.4,
   shareTau: 2,           // s that wander takes to decorrelate
   faceCos: 0,            // a contact counts when its surface lies on the sucker half of the arm
   touchGap: 0.003,       // m past the arm's skin that still counts as touching
   sealSpeed: 0.15,       // m/s of sliding past a surface above which a sucker can't seal on it
-  slideTau: 0.12,        // s the sliding speed is averaged over: the solved chain jitters by millimeters a tick
+  slideTau: 0.12,        // s the sliding speed averages over; the chain jitters millimeters a tick
   boringHold: 1.5,       // s mean, and its spread, of a touch on something that isn't food
   boringSpread: 0.5,
   foodHold: 240.5,
   foodSpread: 165.5,
-  spoiledGrip: 0.35,     // what a spoiled taste leaves of the grip
-  noxiousHold: 0.3,      // s mean, and its spread, of the hold a noxious touch is given; it never grips and starts no episode
+  spoiledGrip: 0.35,
+  noxiousHold: 0.3,      // s mean and spread of a noxious touch's hold; it never grips or starts an episode
   noxiousSpread: 0.1,
   noxiousSeverity: 0.7,  // a noxious thing's severity in (0, 1] when it carries none of its own
   rejectSpeed: 0.2,      // m/s a rejected thing travels out along the arm
   refractory: 1,         // s a patch stays unsealed after the arm moves on
   ignoreTime: 4,         // s an arm leaves a thing it moved on from alone
-  // What a touch is worth to the brain, before the arm's state and the thing's novelty scale it.
   tasteWeight: { noxious: 1, food: 1, spoiled: 0.9, toy: 0.5, slick: 0.5, rock: 0.25, floor: 0.15, sand: 0.15, glass: 0.15, lid: 0.15, wall: 0.15, self: 0.05 },
   busySalience: 0.6,     // a touch by an arm busy with something else
   idleSalience: 0.35,    // and by an idle one, against an arm reaching for that very thing
   familiarTime: 40,      // s of touching that halve a thing's novelty
   forgetTime: 1800,      // s over which that touching is forgotten
-  novelFloor: 0.25,      // what a wholly familiar thing still weighs
-  tasteLogSize: 64,      // touches the log keeps for the brain to read
-  tasteGap: 0.25,        // s a touch may lapse and still be the same one
-  // An arm on a reach, hold, fetch, or plant keeps it through touches on anything else: they are tasted and logged as
-  // discoveries but start no episode, whose moveOn would end the task. A taste listed in discoveryOverrides still defects.
+  novelFloor: 0.25,
+  tasteLogSize: 64,
+  tasteGap: 0.25,
+  // An arm on a reach, hold, fetch, or plant keeps it through other touches: tasted and logged as discoveries, no episode (its moveOn would end the task); a taste in discoveryOverrides still defects
   keepTask: false,
   discoveryOverrides: ['food'],
 };
 
 export const TASK_GOALS = new Set(['reach', 'hold', 'fetch', 'plant']);
 
-/* Where the suckers sit on one arm and what each can hold. Pitch follows sucker size, so they crowd toward the tip. */
+/* Where suckers sit on one arm and what each can hold; pitch follows size, so they crowd toward the tip */
 export function layoutSuckers(len0, rad0, arc0, armIndex, k = SUCKER_KNOBS) {
   const S = len0.length, L = arc0[S], N = Math.max(0, Math.round(k.perArm));
   const armR = (s) => {
@@ -98,8 +95,7 @@ export function layoutSuckers(len0, rad0, arc0, armIndex, k = SUCKER_KNOBS) {
   return { n: N, S, arc, radius, area, row, seg, segStart, fWork, fHard };
 }
 
-/* The pressure a sucker of this disc area can hold before the water in it cavitates: flat above bigArea, rising
-   toward smallArea on a log scale. */
+/* Pressure a sucker of this disc area holds before cavitating: flat above bigArea, rising on a log scale toward smallArea */
 export function suckerCeiling(area, k = SUCKER_KNOBS) {
   if (area >= k.bigArea) return k.bigPa;
   if (area <= k.smallArea) return k.smallPa;
@@ -107,8 +103,7 @@ export function suckerCeiling(area, k = SUCKER_KNOBS) {
   return k.bigPa + (k.smallPa - k.bigPa) * t;
 }
 
-/* What a taste does: grip (fraction of the sucker force left), hard (seal near all, at the ceiling), the hold's mean
-   and spread in seconds, fetch (pull it to the mouth), reject (send it out along the arm), self (a no-op), recoil (flinch off it, never an episode). */
+/* A taste's rule: grip (fraction of sucker force left), hard (seal near all, at the ceiling), hold mean and spread (s), fetch (pull to the mouth), reject (send out along the arm), self (no-op), recoil (flinch, never an episode) */
 export function tasteRule(tag, k = SUCKER_KNOBS, { gripSelf = false } = {}) {
   const boring = { grip: 1, hard: false, holdMean: k.boringHold, holdSd: k.boringSpread, fetch: false, reject: false, self: false, recoil: false };
   if (tag === 'food') return { ...boring, hard: true, holdMean: k.foodHold, holdSd: k.foodSpread, fetch: true };
@@ -129,19 +124,16 @@ export function tasteGrip(tag, k = SUCKER_KNOBS, gripSelf = false) {
 
 export const tasteRecoils = (tag) => tag === 'noxious';
 
-/* A noxious thing's severity: its own when it carries one in (0, 1], else the knob's. */
 export function severityOf(thing, k = SUCKER_KNOBS) {
   const v = thing?.severity;
   return v > 0 ? Math.min(1, v) : k.noxiousSeverity;
 }
 
-/* Whether a touch by an arm whose goal is goalKind is a discovery: the policy is on, the arm has a task, the touched
-   thing isn't what the task is about (meant), and its taste isn't one allowed to pull the arm off its task. */
+/* A touch is a discovery when the policy is on, the arm has a task (goalKind), the thing isn't the task's (meant), and its taste can't pull the arm off the task */
 export function isDiscovery(goalKind, meant, taste, k = SUCKER_KNOBS) {
   return !!k.keepTask && TASK_GOALS.has(goalKind) && !meant && !(k.discoveryOverrides?.includes(taste) ?? false);
 }
 
-/* A lognormal draw with this mean and standard deviation, so a hold is never negative. */
 export function sampleHold(mean, sd, rng) {
   if (!(mean > 0)) return 0;
   const s2 = Math.log(1 + (sd * sd) / (mean * mean)), mu = Math.log(mean) - s2 / 2;
@@ -153,7 +145,7 @@ export function gauss(rng) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-/* Point (x, y, z) in an arm's root frame F ({ p, d, u, v }), into out at o: what moves it is the arm, never her body. */
+/* Point (x, y, z) in an arm's root frame F ({ p, d, u, v }), into out at o; only the arm moves it, never the body */
 export function toFrame(F, x, y, z, out, o = 0) {
   const dx = x - F.p[0], dy = y - F.p[1], dz = z - F.p[2];
   out[o] = dx * F.d[0] + dy * F.d[1] + dz * F.d[2];
@@ -162,8 +154,7 @@ export function toFrame(F, x, y, z, out, o = 0) {
   return out;
 }
 
-/* How far a stuck arm is drawn out: the body chain X's arc from the root to point i over the intent chain I's arc there,
-   so stretch the program asked for never counts. 1 when either is degenerate. */
+/* Drawn-out ratio: body chain X's arc from the root to point i over intent chain I's, so program-asked stretch never counts; 1 when either is degenerate */
 export function spanStretch(X, I, i) {
   let x = 0, y = 0;
   for (let p = 0; p < i * 3; p += 3) {
@@ -174,7 +165,6 @@ export function spanStretch(X, I, i) {
   return y > 1e-6 && Number.isFinite(r) ? r : 1;
 }
 
-/* spanStretch at the far point of every segment j whose sealed[j] is set, the worst of them (1 with none), in one pass. */
 export function worstStretch(X, I, sealed, S) {
   let x = 0, y = 0, worst = 1;
   for (let j = 0, p = 0; j < S; j++, p += 3) {
@@ -185,16 +175,13 @@ export function worstStretch(X, I, sealed, S) {
   return worst;
 }
 
-/* When she pulls on a gripped thing, the side holding on less moves: her hold is what her other arms have sealed on the
-   world, the object's is what it is wedged by. Only when neither is held does mass decide. */
+/* On a pull at a gripped thing the side holding less moves: the body's hold is what its other arms sealed on the world, the object's what wedges it; mass decides only when neither is held */
 export function whoMoves({ anchor = 0, objectHold = 0, objectMass = 0, bodyMass = 1 } = {}) {
   if (anchor > objectHold) return 'object';
   if (objectHold > anchor) return 'body';
   return objectMass <= bodyMass ? 'object' : 'body';
 }
 
-/* How much one touch matters: its taste's weight, scaled by the arm's state ('reach' for the thing it meant to touch,
-   'busy' with something else, 'idle') and by novelty, 0 for a wholly familiar thing to 1 for a new one. */
 export function tasteSalience(taste, state, novelty, k = SUCKER_KNOBS) {
   const base = k.tasteWeight[taste] ?? k.tasteWeight.toy;
   const s = state === 'reach' ? 1 : state === 'busy' ? k.busySalience : k.idleSalience;
@@ -202,8 +189,7 @@ export function tasteSalience(taste, state, novelty, k = SUCKER_KNOBS) {
   return base * s * (k.novelFloor + (1 - k.novelFloor) * n);
 }
 
-/* How familiar each thing is: touching time builds up, halving its novelty every familiarTime, and fades over
-   forgetTime. Keys are whatever identifies a thing (a collider entry, or 'self'). */
+/* Familiarity: touching time halves novelty every familiarTime and fades over forgetTime; keys identify a thing (a collider entry, or 'self') */
 export class Familiarity {
   constructor(k = SUCKER_KNOBS) { this.k = k; this.m = new Map(); }
 
@@ -221,8 +207,7 @@ export class Familiarity {
 
 const PANES = [['glass:left', 'glass:right'], ['floor', 'lid'], ['glass:back', 'glass:front']];
 const NAMED = new WeakMap(), WORDS = new Map();
-/* A touched thing's { id, kind } for the brain. A body carrying `thing` (or `thingId`) and `thingKind` keeps them;
-   a string key ('self', or a bare taste) names itself. */
+/* A touched thing's { id, kind } for the brain: a body's `thing` (or `thingId`) and `thingKind` stand; a string key ('self', or a bare taste) names itself */
 export function thingOf(entry) {
   if (entry === null || typeof entry !== 'object') {
     const s = String(entry ?? 'wall');
@@ -250,13 +235,12 @@ export function thingOf(entry) {
 
 export const SEAL_NONE = 0, SEAL_WORK = 1, SEAL_HARD = 2;
 
-/* One arm's suckers, each sealing and releasing on its own clock. segForce is what the sealed ones hold with, segCeil
-   what they bear before cavitating; mode[j] says how a segment may seal, scale[j] what its taste leaves. */
+/* One arm's suckers, each on its own clock. segForce is what sealed ones hold with, segCeil what they bear before cavitating; mode[j] is how a segment may seal, scale[j] what its taste leaves */
 export class SuckerBank {
   constructor(layout, armIndex, k = SUCKER_KNOBS, seed = 1) {
     this.k = k;
     this.relayout(layout);
-    // Its own stream: drawing from the arm's would shift every reach's jitter.
+    // A separate stream: drawing from the arm's would shift every reach's jitter
     this.rng = mulberry32(((seed * 2246822519) ^ ((armIndex + 1) * 0x85EBCA6B) ^ 0x51C4E2) >>> 0);
     this.mod = 0;
     this.touching = 0;
@@ -271,12 +255,10 @@ export class SuckerBank {
     this.segSealed = new Uint16Array(layout.S);
     this.segForce = new Float64Array(layout.S);
     this.segCeil = new Float64Array(layout.S);
-    // What each segment bears with every sucker on it sealed hard: a patch that has taken hold recruits them all.
     this.segHard = Float64Array.from({ length: layout.S }, (_, j) => { let f = 0; for (let i = layout.segStart[j]; i < layout.segStart[j + 1]; i++) f += layout.fHard[i]; return f; });
     this.segCount = Uint16Array.from({ length: layout.S }, (_, j) => layout.segStart[j + 1] - layout.segStart[j]);
   }
 
-  /* The share sealed this tick would settle at, after the arm's own slow wander in log-odds. */
   share(hard) {
     const base = hard ? this.k.hardShare : this.k.workShare;
     const lo = Math.log(base / (1 - base)) + (hard ? 0 : this.mod);
@@ -300,8 +282,7 @@ export class SuckerBank {
         for (let i = i0; i < i1; i++) sealed[i] = 0;
       } else {
         const hard = m === SEAL_HARD, s = this.share(hard);
-        // Two-state chain per sucker, its rates set so s is the stationary share: a working seal lasts sealTime, and a
-        // hard grip seals within hardAttach.
+        // Two-state chain per sucker, rates set so s is the stationary share: working seals last sealTime, hard grips seal within hardAttach
         const on = hard ? 1 / k.hardAttach : s / ((1 - s) * k.sealTime), off = hard ? (1 - s) / (s * k.hardAttach) : 1 / k.sealTime;
         const pOff = 1 - Math.exp(-dt * off), pOn = 1 - Math.exp(-dt * on);
         for (let i = i0; i < i1; i++) {
@@ -320,10 +301,8 @@ export class SuckerBank {
     this.sealedCount = total;
   }
 
-  /* Everything lets go at once: a command, or a grip torn off. */
   releaseAll() { this.sealed.fill(0); this.segSealed.fill(0); this.segForce.fill(0); this.segCeil.fill(0); this.sealedCount = 0; }
 
-  /* One segment's suckers let go: a seal torn off there. */
   releaseSeg(j) {
     if (!(j >= 0 && j < this.L.S)) return;
     this.sealed.fill(0, this.L.segStart[j], this.L.segStart[j + 1]);

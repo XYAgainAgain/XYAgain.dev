@@ -24,7 +24,13 @@
 <body>
     <canvas id="tank-canvas" aria-label="Amira's tank, physics spike"></canvas>
     <aside id="panel" aria-label="Developer panel">
-        <div class="panel-head"><p class="panel-title">Tank dev</p></div>
+        <div class="panel-head">
+            <p class="panel-title">Tank dev</p>
+            <span class="panel-fps"><abbr title="Frames per second">FPS</abbr> <span class="panel-fps-value">–</span></span>
+            <span class="panel-paused" hidden>PAUSED</span>
+            <button type="button" class="btn panel-changed" hidden></button>
+        </div>
+        <p id="panel-strip"></p>
         <div id="panel-keys" hidden></div>
         <div class="panel-tabs" role="tablist" aria-label="Panel sections"></div>
         <div id="controls"></div>

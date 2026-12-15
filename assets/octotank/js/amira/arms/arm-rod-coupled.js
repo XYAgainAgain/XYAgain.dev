@@ -1,7 +1,5 @@
 import { Rod, ROD_KNOBS } from './arm-rod-core.js';
 
-/* A rod whose root node and root frame ride a rigid body shared with other rods (her body), its stock substep split into
-   phases rod-coupler-core.js drives. assemble() and stepLimit() are Rod._newton's, kept equal to it by the coupled-rod tests. */
 
 function mm(A, a, B, b, O, o) {
   for (let i = 0; i < 3; i++) {
@@ -28,7 +26,7 @@ function crossMat(x, y, z, O) {
   O[6] = -y; O[7] = x; O[8] = 0;
 }
 
-/* q ← exp(h)·q into out at o, for the world rotation vector 2h. */
+/* Mirrors turn in arm-rod-core.js. */
 export function turn(q, qo, hx, hy, hz, out, o) {
   const a = Math.hypot(hx, hy, hz), s = a > 1e-12 ? Math.sin(a) / a : 1, c = Math.cos(a);
   const ex = hx * s, ey = hy * s, ez = hz * s, qx = q[qo], qy = q[qo + 1], qz = q[qo + 2], qw = q[qo + 3];
@@ -39,7 +37,7 @@ export function turn(q, qo, hx, hy, hz, out, o) {
 
 const positive = (v, d) => (v > 0 && Number.isFinite(v) ? v : d);
 
-/* In-place Cholesky of the symmetric 6×6 at o (lower triangle), with the stock floor on the pivots. */
+/* Factors the lower triangle of a row-major 6×6 in place. */
 export function chol6(L, o) {
   for (let i = 0; i < 6; i++) for (let c = 0; c <= i; c++) {
     let s = L[o + 6 * i + c];
@@ -49,7 +47,7 @@ export function chol6(L, o) {
   }
 }
 
-/* x = (L Lᵀ)⁻¹ r for the factor at o; r read at ro with stride rs, x written at xo with stride xs, t six of scratch. */
+/* x and r use element strides. t needs six scratch entries. */
 export function cholSolve6(L, o, r, ro, rs, x, xo, xs, t) {
   for (let i = 0; i < 6; i++) {
     let s = r[ro + rs * i];
@@ -67,23 +65,22 @@ export class CoupledRod extends Rod {
   constructor(geom, knobs = ROD_KNOBS) {
     super({ ...geom, fixedRoot: true }, knobs);
     const n = this.n;
-    this.Lh = new Float64Array(36 * n);  // Cholesky factor of each condensed pivot D̂_j
+    this.Lh = new Float64Array(36 * n);  // Cholesky factor of D̂_j
     this.Zh = new Float64Array(36 * n);  // D̂_{j+1}⁻¹ E_jᵀ
     this.bh = new Float64Array(6 * n);   // condensed right-hand side b̂_j
     this.dh = new Float64Array(6 * n);   // D̂_j⁻¹ b̂_j
-    this.G = new Float64Array(36);       // group 0 against her (Δc, Δφ), row-major
+    this.G = new Float64Array(36);       // group 0 Jacobian against body motion (Δc, Δφ), row-major
     this.Y = new Float64Array(36);       // D̂_0⁻¹ G
-    this.K = new Float64Array(36);       // Gᵀ D̂_0⁻¹ G: the whole rod's inertia felt at her body over one substep
+    this.K = new Float64Array(36);       // Gᵀ D̂_0⁻¹ G, the rod's inertia at its root
     this.rb = new Float64Array(6);       // Gᵀ D̂_0⁻¹ b̂_0
-    this.gl = new Float64Array(6);       // Gᵀ Δλ_0 as applied: impulse times ds into her
+    this.gl = new Float64Array(6);       // Gᵀ Δλ_0, impulse × substep duration
     this._t6 = new Float64Array(6); this._cm = new Float64Array(9);
     this.fAcc = [0, 0, 0]; this.tAcc = [0, 0, 0];
     this.alphaOwn = 1;
-    this.failed = false;                 // non-finite this tick: the coupler stops counting it and it starts over
+    this.failed = false;                 // Excludes a non-finite rod from the shared solve for this tick.
   }
 
-  /* The whole rod carried rigidly until its root lies at (px, py, pz) in frame g (unit, signed against qg): positions and
-     frames turn and move, velocities stay, so the carry strains nothing and moves no momentum. */
+  /* g is a unit quaternion. Carries positions and frames without changing velocities. */
   carryTo(px, py, pz, g) {
     const x = this.x, q = this.q, n = this.n, gq = this.qg;
     const ax = g[0], ay = g[1], az = g[2], aw = g[3], bx = -gq[0], by = -gq[1], bz = -gq[2], bw = gq[3];
@@ -106,7 +103,6 @@ export class CoupledRod extends Rod {
     this.p.set(x); this.qp.set(q);
   }
 
-  /* Node 0 and the root frame where her body puts them now; the frame keeps its sign against the last one. */
   placeRoot(px, py, pz, g) {
     const x = this.x, p = this.p, q = this.qg;
     const s = g[0] * q[0] + g[1] * q[1] + g[2] * q[2] + g[3] * q[3] < 0 ? -1 : 1, il = s / Math.hypot(g[0], g[1], g[2], g[3]);
@@ -123,7 +119,7 @@ export class CoupledRod extends Rod {
     this.failed = false;
   }
 
-  /* The stock substep up to its Newton iterations, the root already placed at the substep's end. */
+  /* Place the root at the substep's end before calling. */
   beginSubstep(ds, ambient, t) {
     this._masses();
     this._forces(ds, ambient);
@@ -142,10 +138,10 @@ export class CoupledRod extends Rod {
     T[2] -= (A[2] * lB[0] + A[5] * lB[1] + A[8] * lB[2]) / ds2;
   }
 
-  /* After S substeps: the averaged root wrench and seal forces as Rod.step reports them, and its fresh start when non-finite. */
+  /* Wrench and seal force reporting mirrors Rod.step in arm-rod-core.js. */
   endTick(S) {
     const k = this.knobs, e = this.ext, F = this.rootForce, T = this.rootTorque, x = this.x, n = this.n;
-    // Rod.step's own root bookkeeping, kept on the last good root so a rod handed back to it, or reset, starts from there.
+    // Retain the last finite root for reset and standalone stepping.
     if (Number.isFinite(x[0] + x[1] + x[2] + this.qg[0] + this.qg[1] + this.qg[2] + this.qg[3])) {
       for (let i = 0; i < 3; i++) this.root0[i] = this.root1[i] = x[i];
       for (let i = 0; i < 4; i++) this.qr0[i] = this.qr1[i] = this.qg[i];
@@ -169,7 +165,7 @@ export class CoupledRod extends Rod {
     this._sLive = this._sealing;
   }
 
-  /* Rod._newton up to its block solve: D, E, and b at the current iterate. */
+  /* Mirrors the block assembly in Rod._newton in arm-rod-core.js. */
   assemble(ds2) {
     const n = this.n, p = this.p, qp = this.qp, D = this.D, E = this.E, b = this.b, d3 = this.d3, ll = this.ll, A = this.A, alS = this.alS;
     const Wp = this.Wp, Wt = this.Wt, lS = this.lamS, lB = this.lamB, on = this.on, R = this.rest, g = this.qg;
@@ -239,8 +235,7 @@ export class CoupledRod extends Rod {
     }
   }
 
-  /* Elimination from the tip toward the root, so group 0 is left holding the whole chain condensed onto its root:
-     D̂_j = D_j − E_j D̂_{j+1}⁻¹ E_jᵀ, b̂_j = b_j − E_j D̂_{j+1}⁻¹ b̂_{j+1}. The same work as the stock root-first sweep. */
+  /* Eliminate tip to root so block 0 contains the entire rod's response to body motion. */
   condense() {
     const n = this.n, D = this.D, E = this.E, b = this.b, L = this.Lh, Z = this.Zh, bh = this.bh, dh = this.dh, t = this._t6;
     let o = 36 * (n - 1);
@@ -267,8 +262,7 @@ export class CoupledRod extends Rod {
     }
   }
 
-  /* Group 0 against her body: stretch-shear 0 sees node 0 move by Δc + Δφ × r and bend-twist 0 sees the root frame turn
-     by Δφ, so G = [[−I/l, [r]×/l], [0, −A₀]], r from her center (cx, cy, cz) to node 0. */
+  /* G = [[−I/l, [r]×/l], [0, −A₀]], with r from body center to node 0. */
   rootJacobian(cx, cy, cz) {
     const G = this.G, il = 1 / this.ll[0], x = this.p, A = this.A, C = this._cm;
     crossMat(x[0] - cx, x[1] - cy, x[2] - cz, C);
@@ -294,7 +288,7 @@ export class CoupledRod extends Rod {
     }
   }
 
-  /* Δλ once her step dy is known (null: she cannot move): Δλ_0 = D̂_0⁻¹(b̂_0 − G dy), then Δλ_{j+1} = D̂_{j+1}⁻¹b̂_{j+1} − Z_j Δλ_j. */
+  /* A null dy treats the root as fixed. */
   backsolve(dy) {
     const n = this.n, dl = this.dl, dh = this.dh, Z = this.Zh, Y = this.Y;
     for (let i = 0; i < 6; i++) {
@@ -312,7 +306,7 @@ export class CoupledRod extends Rod {
     }
   }
 
-  /* Rod._newton's damped-step limit for the current Δλ: fills dP and dT, returns the largest safe scale. */
+  /* Mirrors the step limits in Rod._newton in arm-rod-core.js. Fills dP and dT. */
   stepLimit() {
     const n = this.n, dl = this.dl, dP = this.dP, dT = this.dT, ll = this.ll, Wp = this.Wp, Wt = this.Wt, A = this.A, d3 = this.d3;
     const turnMax = positive(this.knobs.stepTurn, ROD_KNOBS.stepTurn);
@@ -347,7 +341,6 @@ export class CoupledRod extends Rod {
     return (this.alphaOwn = Number.isFinite(alpha) ? alpha : 0);
   }
 
-  /* The step at scale alpha; gl gets Gᵀ(alpha Δλ_0), the impulse times ds this rod hands her. */
   apply(alpha) {
     const n = this.n, dl = this.dl, dP = this.dP, dT = this.dT, lS = this.lamS, lB = this.lamB, qp = this.qp, p = this.p, G = this.G, gl = this.gl;
     for (let j = 0; j < n; j++) {
@@ -365,28 +358,25 @@ export class CoupledRod extends Rod {
     }
   }
 
-  /* A contact push-out of node i by d over h (0: a placement, no speed): d as position, and the impulse along d's direction
-     n that stops the node's closing speed and no more, j = −(v·n)/(nᵀWn), leaving W n j. With added mass the impulse still points along n, never sideways. */
+  /* h = 0 changes position only. The impulse acts along the correction normal. */
   pushOut(i, dx, dy, dz, h) {
     if (i === 0) return 0;
     const x = this.x, v = this.v, W = this.Wp, o = 3 * i, w = 9 * i, d = Math.hypot(dx, dy, dz);
     x[o] += dx; x[o + 1] += dy; x[o + 2] += dz;
     if (!(h > 0) || !(d > 0)) return 0;
     const nx = dx / d, ny = dy / d, nz = dz / d, vn = v[o] * nx + v[o + 1] * ny + v[o + 2] * nz;
-    // Depth over h as speed would fling a node whose depth it did not cause (her skin, another arm, a correction), and
-    // coupled, every fling reaches her and pumps her spin. A node already leaving keeps its speed.
+    // Cancel closing speed only because turning penetration depth into speed injects body spin.
     if (!(vn < 0)) return 0;
     const ax = W[w] * nx + W[w + 1] * ny + W[w + 2] * nz, ay = W[w + 3] * nx + W[w + 4] * ny + W[w + 5] * nz, az = W[w + 6] * nx + W[w + 7] * ny + W[w + 8] * nz;
     const den = nx * ax + ny * ay + nz * az;
-    // Before its first step a node has no inverse mass yet; its closing speed is then simply taken away.
+    // Without inverse mass, remove closing speed directly.
     if (!(den > 0)) { v[o] -= vn * nx; v[o + 1] -= vn * ny; v[o + 2] -= vn * nz; return 0; }
     const j = -vn / den;
     v[o] += ax * j; v[o + 1] += ay * j; v[o + 2] += az * j;
     return j;
   }
 
-  /* pushOut against her own skin, which moves at (ux, uy, uz) there: the closing speed is the node's relative to her, and
-     extra (1/M + (r×n)ᵀI⁻¹(r×n)) is her share of the two-body mass, so the impulse j the node takes she takes back as −j·n. */
+  /* extra is the body's inverse mass along the contact normal. The caller applies the opposite impulse. */
   pushOutOn(i, dx, dy, dz, h, ux, uy, uz, extra) {
     if (i === 0) return 0;
     const x = this.x, v = this.v, W = this.Wp, o = 3 * i, w = 9 * i, d = Math.hypot(dx, dy, dz);
@@ -402,7 +392,7 @@ export class CoupledRod extends Rod {
     return j;
   }
 
-  /* Linear and angular momentum (about the world origin) of nodes 1..n and the elements' spins; node 0 is hers. */
+  /* Adds momentum to P and L about the world origin, excluding the body's node 0. */
   momentum(P, L) {
     const n = this.n, x = this.x, v = this.v, M = this.Mp, q = this.q, om = this.om;
     for (let i = 1; i <= n; i++) {

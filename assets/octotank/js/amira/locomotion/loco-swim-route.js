@@ -2,8 +2,7 @@ import { LB_STEP, sandSegmentMin, buildGrid, route as searchRoute, routeFast, gr
 import { TANK } from '../../config.js';
 import { bodyReach } from '../../tank/rock-clear.js';
 
-/* The grid, her body's sizes, and the perches, built on first use (the grid at load under fastRoute). False without a
-   world to swim through. */
+/* Built on first use (the grid at load under fastRoute); false without a world to swim through. */
 export function ensure() {
   // Under fastRoute a moved waterline rebuilds the grid, the perches, and every cached route.
   if (this.grid && this.knobs.fastRoute && this._top !== this.surfaceY()) { this.grid = this.body = this.lower = this._offered = this._lands = this._cands = null; this._memo = []; }
@@ -13,7 +12,6 @@ export function ensure() {
   return true;
 }
 
-/* The grid build at load, before any command can pay for it. */
 export function prebuild() {
   if (this.on && this.knobs.fastRoute && !this.grid) this._build();
 }
@@ -31,7 +29,7 @@ export function _build() {
   const g = this.grid = buildGrid(dist, { lo: [-TANK.w / 2, 0, -TANK.d / 2], hi: [TANK.w / 2, top, TANK.d / 2], cell: k.cell, ceilY: top });
   if (k.fastRoute) {
     if (rock) withSlope(g, rock.slopeBlocks(g.lo, g.cell, g.nx, g.ny, g.nz, k.slopeFar), k.slopeFar);
-    // The sand can rise after the build, so its live reading joins the grid's bound wherever that bound would do.
+    // The sand can rise after the build, so its live reading joins the grid's bound.
     const sand = A.phys?.terrain, sn = [0, 0, 0];
     const hf = sand && { heights: sand.heights, n: sand.resolution, width: sand.field.width, depth: sand.field.depth };
     this._sand = sand ? (a, b, rise) => sandSegmentMin(hf, a, b, rise) : null;
@@ -48,7 +46,6 @@ export function _build() {
   return true;
 }
 
-// The pose half: her girth and reach as she stands at first use, and the perches they fit.
 export function _measure() {
   const m = this.loco.mantle, k = this.knobs, t0 = performance.now();
   this.body = { reach: bodyReach(m), ...bodyGirth(m.shell.positions) };
@@ -77,8 +74,7 @@ export function clearances() {
   return o;
 }
 
-/* A route from `from` to `to`. Under fastRoute and unless `fresh` (a retry after a failure), desire d's route from this
-   tick's offer, or a recent one from the same cell, comes back re-certified from `from` instead of a new search. */
+/* Under fastRoute, unless `fresh` (a retry after a failure), desire d's route from this tick's offer or a recent one from the same cell comes back re-certified instead of a new search. */
 export function route(from, to, d = null, fresh = false) {
   if (!this.ensure()) return null;
   const k = this.knobs, opts = { ...this.clearances(), nearK: k.nearK, snapR: k.snapR, legTol: k.legTol };
@@ -102,8 +98,7 @@ export function route(from, to, d = null, fresh = false) {
   return r;
 }
 
-/* Reused route e.r from `from`, or null: its first cell one the start snap would offer from there, its leg certified, and
-   with the sand moved since, every leg again at the need it was certified at. */
+/* Null unless the first cell is one the start snap would offer, the leg is certified, and, if the sand moved, every leg again at its certified need. */
 export function _reuse(e, from, to, rev, opts) {
   const P = e.r.points, n = P.length;
   if (!snapLegOK(this.space, this.lower, from, P[1], opts, this.grid)) return null;
@@ -129,8 +124,7 @@ export function surfaceAt(p) {
   return { p: s, n: u, a: [s[0] + u[0] * r, s[1] + u[1] * r, s[2] + u[2] * r], kind };
 }
 
-/* The perch spots ask() can land on. findPerches reads a spot's normal up to a cell off the rock and surfaceAt reads it
-   on the rock, so a top near maxTilt can pass one and fail the other. */
+/* The perch spots ask() can land on: findPerches reads a spot's normal up to a cell off the rock and surfaceAt on it, so a top near maxTilt can pass one and fail the other. */
 export function _landable() {
   if (this._lands) return this._lands;
   this._lands = new Set();

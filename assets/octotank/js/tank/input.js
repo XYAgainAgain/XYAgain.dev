@@ -3,14 +3,13 @@ import { TANK } from '../config.js';
 import { isRunning } from '../diag/scenarios.js';
 import { clickDispatch } from '../amira/locomotion/loco-click.js';
 
-export function bindClicks({ renderer, camera, rigidMeshes, sand, bench, mantleMesh, loco, wallOptics, say }) {
-  // Click to send her: the floor, a rock, the panel, or the back or side glass; Alt-click the front glass, which plain
-  // clicks pass through (the camera sits beyond it). Shift crawls there at once.
+export function bindClicks({ commands, renderer, camera, rigidMeshes, sand, bench, mantleMesh, loco, wallOptics, say }) {
+  // Front glass lets plain clicks pass through; Alt-click hits it directly.
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
   const clickable = rigidMeshes.filter(({ e }) => (e.tag === 'wall' && e.taste !== 'lid') || e.tag === 'panel' || e.tag === 'rock').map((r) => r.mesh);
   if (sand) clickable.push(sand.mesh);
   const inside = (p) => Math.abs(p.x) <= TANK.w / 2 + 0.005 && p.y >= -0.005 && p.y <= TANK.h + 0.005 && Math.abs(p.z) <= TANK.d / 2 + 0.005;
-  if (bench) bench.bindPointer(renderer.domElement, camera, mantleMesh);
+  if (bench) bench.bindPointer(renderer.domElement, camera, mantleMesh, commands);
   renderer.domElement.addEventListener('click', (ev) => {
     if (bench?.takeClick() || isRunning() || (!bench && !loco.knobs.enabled)) return;
     const rect = renderer.domElement.getBoundingClientRect();
@@ -27,7 +26,17 @@ export function bindClicks({ renderer, camera, rigidMeshes, sand, bench, mantleM
     }
     if (!hit) { say('no place to go there'); return; }
     const p = [Math.max(-TANK.w / 2, Math.min(TANK.w / 2, hit.x)), Math.max(0, hit.y), Math.max(-TANK.d / 2, Math.min(TANK.d / 2, hit.z))];
-    if (bench) { bench.reachTo(p); say(`reaching to ${p.map((v) => v.toFixed(2)).join(', ')}`); return; }
-    say(clickDispatch(loco, p, { shift: ev.shiftKey }).msg);
+    sendClick({ commands, bench, loco, say }, { kind: 'click', point: p, shift: ev.shiftKey, alt: ev.altKey, ctrl: ev.ctrlKey, meta: ev.metaKey });
   });
+}
+
+// Re-check guards at flush: queued scenarios or switches run ahead of this click.
+export function sendClick({ commands, bench, loco, say }, input) {
+  const dispatch = ({ point, shift }) => {
+    if (isRunning() || (!bench && !loco.knobs.enabled)) return;
+    if (bench) { bench.reachTo(point); say(`reaching to ${point.map((v) => v.toFixed(2)).join(', ')}`); }
+    else say(clickDispatch(loco, point, { shift }).msg);
+  };
+  if (commands) commands.send(input, dispatch);
+  else dispatch(input);
 }
