@@ -33,6 +33,7 @@ export function layoutOptions(params, layoutKnobs) {
 export const tunnelsOn = (params) => params.get('tunnel') !== '0';
 export const toysInDen = (params) => params.get('toyden') === '1';
 export const waterOn = (params) => params.get('water') !== '0';
+export const wantJulia = (params) => params.get('julia') === '1';
 export const wantSnails = (params) => params.get('snails') !== '0';
 
 export const WORLD_SWITCHES = {
@@ -44,6 +45,7 @@ export const WORLD_SWITCH_INFO = {
   rock: { group: 'sw-world', label: 'Rock collider', pick: [['', 'Culled pieces', 'chunks'], ['single', 'One mesh']] },
   water: { group: 'sw-world', label: 'Seawater physics' },
   sand: { group: 'sw-world', label: 'Sand bed' },
+  julia: { group: 'sw-world', label: 'Julia the Glowspiral', on: '1', hint: 'Applies to the rockwork world.' },
   snails: { group: 'sw-world', label: 'Snails' },
   snailmove: { group: 'sw-world', label: 'Snail body motion' },
   snaillook: { group: 'sw-world', label: 'Snail look', pick: [['', 'Model', 'model'], ['old', 'Old']] },

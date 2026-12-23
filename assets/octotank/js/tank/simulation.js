@@ -80,10 +80,12 @@ export function makePreTick({ bench = null, brain, attention, pose, loco, den, m
       den?.tick(dt);
       mantle.tick(dt, phys.stepTotal);
       snails?.tick(dt);
+      ctx.julia?.tick(dt);
     }
     ctx.flow?.refresh();
     preTick.beforeArms?.();
     arms.tick(dt, phys.time);
+    ctx.julia?.feel();
     bench?.after(dt);
     sand?.tick(dt);
     ctx.watch?.();

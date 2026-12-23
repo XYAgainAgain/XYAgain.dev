@@ -29,6 +29,9 @@ import './tank/geometry.js';
 import { registerWeight } from './tank/sand-weight.js';
 import { WallOptics } from './tank/wall-optics.js';
 import './tank/lights.js';
+import { loadRockLight } from './tank/rock-light.js';
+import { RockLook } from './tank/rock-look.js';
+import { JuliaView } from './julia/julia-view.js';
 import { createScene, buildMeshes, buildViews, markCasters, buildCameraRig } from './tank/scene.js';
 import { buildBench, benchOptions } from './diag/bench-build.js';
 import { debugTank, exposeTank, attachDiags } from './diag/tank-diag.js';
@@ -39,7 +42,7 @@ import { bodyOptions, mantleOptions } from './amira/body/body-options.js';
 import { physicsOptions, armOptions } from './amira/arms/arm-options.js';
 import { playFixControl } from './amira/brain/brain-options.js';
 import { wantSnails } from './tank/world-options.js';
-import { joltDebug, wantWebGL, legacyPaneOn, sandLook, sandTexture, snailMove, waterView, legibleEyes, showStatus } from './diag/view-options.js';
+import { joltDebug, wantWebGL, legacyPaneOn, rockLightOn, rockLookOn, sandLook, sandTexture, snailMove, waterView, legibleEyes, showStatus } from './diag/view-options.js';
 import { buildAmira, startBrain } from './amira/build.js';
 // Namespace imports let pages without switch tables link.
 import * as amiraBuild from './amira/build.js';
@@ -104,9 +107,11 @@ import { makePreTick, buildCurrents, createCommands } from './tank/simulation.js
    ?leaveramp=0 (an arm the brace held drops its share of her in one tick as her spring takes its patch, the stance forming, not over the hand ramp; ?handramp=0 drops both ramps)
    ?rightfix=0 (the righting latches on the climb's support normal and her crown ring's up, and lets every hold go at once)
    ?pane=legacy (the old rim light and glossy sand)  ?triplanar=0|walls (the sand's planar mapping, or one side projection)
+   ?rocklight=0 (the lamp and the water's glow reach through the rock)  ?rocklook=0 (the rock in one flat color)
    ?contact=0 (no contact shadows)  ?interp=0 (her and the toys drawn at each tick's pose and held until the next, not blended
    between the last two ticks)  ?spanblend=0 (a frame that runs two ticks draws the latest tick at once and holds it until the next)
    ?actblend=0 (any panel action redraws the arms at once and snaps the next tick, not only a rod reset or an explicit move of her)
+   ?julia=1 (Julia the Glowspiral joins the rockwork world)
    ?snails=0 (no snails grazing the glass and rock)  ?snailmove=0 (snails glide without the foot ripple, stalk waggle and flinch, head sweep, or shell sway) */
 
 const params = new URLSearchParams(location.search);
@@ -166,20 +171,30 @@ async function boot() {
   if (brain) section('brain-controls').add(playFixControl(switched));
   const snailsOn = !bench && wantSnails(params);
 
-  const { scene, camera, lights, occupancy } = createScene({ renderer, params, legacyPane, W });
+  const rockLight = W.rockwork && rockLightOn(params) ? await loadRockLight(W.rockwork.field) : null;
+  const rockLook = W.rockwork && rockLookOn(params) ? new RockLook(rockLight) : null;
+  const { scene, camera, lights, occupancy } = createScene({ renderer, params, legacyPane, W, rockLight });
   if (sand) await sand.mount(scene, sandTexture(params));
 
-  const { mats, rigidMeshes, interp, mantleGeo, mantleDrawn, mantleMesh, bodyParts, rootMarkers, m4, tmp3, rootPrev, rootCur } = buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose, jet });
+  const { mats, rigidMeshes, interp, mantleGeo, mantleDrawn, mantleMesh, bodyParts, rootMarkers, m4, tmp3, rootPrev, rootCur } = buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose, jet, rockLook });
+
+  const julia = W.julia ?? null, juliaView = julia ? new JuliaView(julia, scene) : null;
+  if (juliaView) {
+    julia.meet(arms, pose);
+    rigidMeshes.push({ e: julia.entry, mesh: juliaView.mesh, tint: null });
+    if (occupancy) for (const mesh of juliaView.parts) occupancy.registerCaster(mesh);
+  }
 
   let materialsSwapped = null;
   water.onTint = (on) => { for (const r of rigidMeshes) if (r.tint) r.mesh.material = on ? r.tint : mats.toy; materialsSwapped?.(); };
   water.setTint(water.knobs.tint);
   const snails = snailsOn ? new Snails({ phys, arms, mantle, world: W, scene, seed, move: snailMove(params) }) : null;
-  const ctx = { seed, phys, mantle, arms, pose, attention, loco, carry, den, snails, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
+  const ctx = { seed, phys, mantle, arms, pose, attention, loco, carry, den, snails, julia, bench, rods: null, panel, walls, rocks, toys, layoutKnobs, water, world: W.name, rockwork: W.rockwork, watch: null, probe: null };
   ctx.brain = brain;
   ctx.commands = createCommands(ctx, seed);
   ctx.flow = buildCurrents(ctx, seed);
   if (brain && snails) brain.attachSnails(snails);
+  if (brain && julia) brain.attachJulia(julia);
   const tank = debugTank({ ctx, scene, camera, renderer, bodyParts });
   legibleEyes(bodyParts, params);
   exposeTank({ tank, bench, attention, carry, den, loco, water });
@@ -187,8 +202,11 @@ async function boot() {
   attachDiags({ tank, ctx, bench, armView, arms, loco, brain });
   markCasters({ mantleMesh, armView, bodyParts, occupancy, rigidMeshes });
   tank.lights = lights; tank.knobs.lights = lights.knobs;
+  tank.rockLight = rockLight; if (rockLight) tank.knobs.rockLight = rockLight.knobs;
+  tank.rockLook = rockLook; if (rockLook) tank.knobs.rockLook = rockLook.knobs;
   tank.occupancy = occupancy; if (occupancy) tank.knobs.occupancy = occupancy.knobs;
-  const cameraRig = buildCameraRig({ camera, renderer, mantleMesh, armView, bodyParts, rigidMeshes, sand, say, snails, tank });
+  const cameraRig = buildCameraRig({ camera, renderer, mantleMesh, armView, bodyParts, rigidMeshes, sand, say, snails, tank, juliaView });
+  tank.julia = julia; tank.juliaView = juliaView;
   if (sand) {
     tank.sand = sand; tank.knobs.sand = sand.knobs;
     registerWeight(sand.contacts, sand.field, mantle, arms);
@@ -201,7 +219,7 @@ async function boot() {
   addEventListener('resize', resize);
   resize();
   window.tank = tank;
-  const waterVisuals = new WaterVisuals({ renderer, scene, camera, ctx, jet, seed, enabled: waterView(params), occupancy });
+  const waterVisuals = new WaterVisuals({ renderer, scene, camera, ctx, jet, seed, enabled: waterView(params), occupancy, rockLight });
   tank.waterVisuals = waterVisuals;
   materialsSwapped = () => waterVisuals.surface.markDirty();
   tank.knobs.waterVisuals = waterVisuals.knobs;

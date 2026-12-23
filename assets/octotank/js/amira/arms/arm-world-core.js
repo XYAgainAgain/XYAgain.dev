@@ -5,7 +5,7 @@ import { len3, finite3, len2 } from './arm-chain-core.js';
 // SCAN_STEP (m) is the grid pitch a bounded field is sampled at; SCAN_MAX caps a runaway segment
 const GOLDEN = (Math.sqrt(5) - 1) / 2, SEG_ITERS = 16, SCAN_STEP = 0.01, SCAN_MAX = 64, SCAN_ITERS = 10;
 
-/* SDF world over boxes, spheres, capsules (local +Y, as Jolt's), planes, and world-space fields; a field `bounded` by finite lo/hi is a solid of any shape */
+/* SDF world over boxes, spheres, capsules and cylinders (local +Y, as Jolt's), planes, and world-space fields; a field `bounded` by finite lo/hi is a solid of any shape */
 export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
   const ax = [0, 0, 0], ay = [0, 0, 0], az = [0, 0, 0];
   // Posed primitive plus world bounds: a far probe costs six compares
@@ -18,7 +18,8 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     // World up in the primitive's axes: which box faces look down
     if (p.up) { p.up[0] = ax[1]; p.up[1] = ay[1]; p.up[2] = az[1]; }
     for (let i = 0; i < 3; i++) {
-      const e = p.type === 'box' ? Math.abs(ax[i]) * p.h[0] + Math.abs(ay[i]) * p.h[1] + Math.abs(az[i]) * p.h[2] : p.type === 'capsule' ? Math.abs(ay[i]) * p.hh + p.r : p.r;
+      const e = p.type === 'box' ? Math.abs(ax[i]) * p.h[0] + Math.abs(ay[i]) * p.h[1] + Math.abs(az[i]) * p.h[2] : p.type === 'capsule' ? Math.abs(ay[i]) * p.hh + p.r
+        : p.type === 'cylinder' ? Math.abs(ay[i]) * p.hh + p.r * Math.sqrt(Math.max(0, 1 - ay[i] * ay[i])) : p.r;
       p.lo[i] = c[i] - e; p.hi[i] = c[i] + e;
     }
   };
@@ -33,7 +34,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     return o;
   });
   const loc = [0, 0, 0], g = [0, 0, 0];
-  // A loose thing rests on the floor, so never pushes an arm down; the push turns sideways
+  // A loose thing not afloat rests on the floor, so never pushes an arm down; the push turns sideways
   const noDown = () => {
     if (g[1] >= -0.3) return;
     g[1] = 0;
@@ -51,7 +52,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     if (p.type === 'sphere') {
       const l = len3(dx, dy, dz);
       if (l < 1e-12) { g[0] = 0; g[1] = 1; g[2] = 0; } else { g[0] = dx / l; g[1] = dy / l; g[2] = dz / l; }
-      if (p.loose && !raw) noDown();
+      if (p.loose && !p.afloat && !raw) noDown();
       return l - p.r;
     }
     if (p.flat) { loc[0] = dx; loc[1] = dy; loc[2] = dz; } else rotInv(p.q, dx, dy, dz, loc);
@@ -81,6 +82,13 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
           else { d = az; g[2] = loc[2] < 0 ? -1 : 1; }
         }
       }
+    } else if (p.type === 'cylinder') {
+      const l = len2(loc[0], loc[2]), side = l - p.r, end = Math.abs(loc[1]) - p.hh, o = side > 0 ? side : 0, u = end > 0 ? end : 0, out = len2(o, u);
+      // Outside, to the nearest face or rim; inside, out through the nearest face.
+      const s = out > 0 ? o / out : side > end ? 1 : 0, c = out > 0 ? u / out : side > end ? 0 : 1;
+      if (l > 1e-12) { g[0] = s * loc[0] / l; g[2] = s * loc[2] / l; } else { g[0] = s; g[2] = 0; }
+      g[1] = loc[1] < 0 ? -c : c;
+      d = out > 0 ? out : Math.max(side, end);
     } else {
       // Past a butted end cap the capsule is a plain cylinder: leave sideways
       const cy = !raw && ((loc[1] > p.hh && p.sealed?.[1]) || (loc[1] < -p.hh && p.sealed?.[0])) ? loc[1] : Math.max(-p.hh, Math.min(p.hh, loc[1]));
@@ -90,7 +98,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       d = l - p.r;
     }
     if (!p.flat) rot(p.q, g[0], g[1], g[2], g);
-    if (p.loose && !raw) noDown();
+    if (p.loose && !p.afloat && !raw) noDown();
     return d;
   };
   // A box face or capsule end cap is sealed when the point just past its center is inside another primitive; only the first `fixed` primitives seal or are sealed

@@ -13,6 +13,7 @@ import { _coilLift, _coilStep, _feel, _raise, _distalTouch, _wrapAround, _asItLi
 import { _play, _played, _beat, _gap, _shift, _swipe, _boutStart, _boutTouch, _boutEnd, _dropBeat, _stopBeat, _carryIn, _frustrated, _unreached, _giveUp } from './act-play.js';
 import { _keep, _stow, _gripOn, _carrying, _dropCarry, _survival, _survive, _stash } from './act-keep.js';
 import { _touchStep, _sendStep, _best, _blockArms, _peeling, _letOthersGo, _pushes, _track, _recoiling, _recoiled, _touchingAny, _touching, _armsOn, _anyOn, _freeArms, _release, _reclaim, _ours, _mark, _forget } from './act-arms.js';
+import { _company, _visitSpot, _visitTouch, _visitEnd } from './act-company.js';
 import { DONE, _travel, _stopTrip, _endDesire, _approach, _retire, _side, _reachMove } from './act-travel.js';
 
 
@@ -49,7 +50,7 @@ export class BrainAct {
     this.stats = { goals: 0, trips: 0, arrivals: 0, unreachable: 0, yields: 0, inspections: 0, plays: 0, meals: 0, snacks: 0, rests: 0,
       patrols: 0, legs: 0, zooms: 0, zoomLegs: 0, zoomSwims: 0, zoomHops: 0, zoomMisses: 0, zoomBreaths: 0, aimlessS: 0, thumbS: 0, textures: {}, standDowns: 0, commands: 0, pushes: 0, failedTactics: 0, putDowns: 0, unsupported: 0, releaseLate: 0,
       keeps: 0, stows: 0, drops: 0, survived: 0, fell: 0, used: 0, beats: 0, turns: 0, taps: 0, shifts: 0, noShift: 0, pivots: 0,
-      wraps: 0, flatFeels: 0, feelHolds: 0, liftFails: 0, feelSegs: 0, pauses: 0, hoverLooks: 0 };
+      wraps: 0, flatFeels: 0, feelHolds: 0, liftFails: 0, feelSegs: 0, pauses: 0, hoverLooks: 0, visits: 0 };
     this.pull = 0; this.paused = null; this.hoverLook = null; this._pauseTrip = null; this._pauseD = null; this._pausedIds = new Set();
     this._pullOn = null; this._pullGoal = null;
     this.turn = null;           // { cmd, at, job }
@@ -232,6 +233,7 @@ export class BrainAct {
       case 'zoom': return this._zoom(job);
       case 'aimless': return this._aimless(job, dt);
       case 'keep': if (this.keepOn && this.loco.carryMode) return this._keep(job, dt); return this._unsupported(job);
+      case 'company': if (job.target === 'julia') return this._company(job, dt); return this._unsupported(job);
       default: return this._unsupported(job);
     }
   }
@@ -279,6 +281,11 @@ export class BrainAct {
   _aimless(job, dt) { return _aimless.call(this, job, dt); }
   _thumb(job, dt) { return _thumb.call(this, job, dt); }
   _mid(b, out) { return _mid.call(this, b, out); }
+
+  _company(job, dt) { return _company.call(this, job, dt); }
+  _visitSpot(e) { return _visitSpot.call(this, e); }
+  _visitTouch(job, e) { return _visitTouch.call(this, job, e); }
+  _visitEnd(job, e, why) { return _visitEnd.call(this, job, e, why); }
 
   _unsupported(job) {
     if (this._in(job) < 1) return;
@@ -443,6 +450,7 @@ export class BrainAct {
     if (typeof id !== 'string') return null;
     const i = this.host.toyAt.get(id);
     if (i !== undefined) return this.toys[i];
+    if (id === 'julia') return this.host.julia?.entry ?? null;
     return this.snails?.get(id)?.entry ?? null;
   }
 

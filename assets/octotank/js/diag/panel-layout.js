@@ -6,7 +6,7 @@ const ARMS = { id: 'arms', title: 'Arms', readout: ['arms', 'events', 'muscles',
   ['suckers', 'Suckers and Latch', false], ['rod-debug', 'Rod Debug', false],
 ] };
 const TANK = { id: 'tank', title: 'Tank', readout: ['water', 'snails', 'physics', 'script'], groups: [
-  ['sand', 'Sand', false], ['lights', 'Lights', false], ['shadows', 'Contact Shadows', false], ['water-look', 'Water and Glass', false],
+  ['julia', 'Julia', true], ['sand', 'Sand', false], ['rock-look', 'Rock Look', false], ['rock-light', 'Rock Light', false], ['lights', 'Lights', false], ['shadows', 'Contact Shadows', false], ['water-look', 'Water and Glass', false],
 ] };
 const VIEW = { id: 'view', title: 'View', readout: ['render', 'physics', 'script'], groups: [
   ['show', 'Show and Hide', true], ['camera', 'Camera', false],

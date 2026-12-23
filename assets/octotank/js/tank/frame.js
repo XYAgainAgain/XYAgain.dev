@@ -14,7 +14,13 @@ export function tankFrame({ params, tank, phys, preTick, diag, arms, mantle, man
   preTick.beforeArms = () => {
     if (interp) reseed ||= !!arms.rods?.some((r) => r && !r.started);
   };
-  let pending = false;
+  let pending = false, wasTicked = false, owed = false, view = null;
+  const cameraStill = (camera) => {
+    camera.updateMatrixWorld();
+    const same = !!view?.equals(camera.matrixWorld);
+    (view ??= camera.matrixWorld.clone()).copy(camera.matrixWorld);
+    return same;
+  };
   // Yield a macrotask between paired ticks so scenario awaits can queue commands.
   const between = () => isRunning() && new Promise((resolve) => setTimeout(() => resolve(!diag.state.paused && !globalThis.document?.hidden), 0));
   function advance(now) {
@@ -87,12 +93,19 @@ export function tankFrame({ params, tank, phys, preTick, diag, arms, mantle, man
     if (interp) { blend.value = (span - 1 + phys.alpha) / span; drawBetween(blend.value); }
     sand?.update(dt);
     cameraRig.update(dt);
+    tank.juliaView?.update(phys.time);
     waterVisuals.update(phys.time);
     glass.update();
-    // Only water reads occupancy; skip capture when water is off or nothing moved.
-    if (waterVisuals.enabled && occupancy) { occupancy.capture(phys.time, ticked || !!afterFrame || diag.state.acts !== drawnActs); drawnActs = diag.state.acts; }
-    wallOptics.withoutPanes(() => glass.withoutShine(() => waterVisuals.beforeRender(phys.time)));
-    wallOptics.render(phys.time);
+    // Side passes skip a physics frame, never two in a row, to spread the load; a moving camera needs them at once.
+    const wait = cameraStill(cameraRig.camera) && ticked && !wasTicked && !afterFrame && !diag.state.paused;
+    wasTicked = ticked;
+    owed ||= ticked || !!afterFrame || diag.state.acts !== drawnActs; drawnActs = diag.state.acts;
+    if (!wait) {
+      // Only water reads occupancy; skip capture when water is off or nothing moved.
+      if (waterVisuals.enabled && occupancy) { occupancy.capture(phys.time, owed); owed = false; }
+      wallOptics.withoutPanes(() => glass.withoutShine(() => waterVisuals.beforeRender(phys.time)));
+    }
+    wallOptics.render(phys.time, !wait);
     if (afterFrame) { const f = afterFrame; afterFrame = null; f(); }
     if (!headless) diag.frame(now);
   }

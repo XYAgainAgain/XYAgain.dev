@@ -1,11 +1,11 @@
 import * as THREE from 'three/webgpu';
-import { Fn, uniform, texture, positionLocal, positionWorld, cameraPosition, normalWorld, materialColor, materialEmissive, materialAO, vec2, vec3, vec4, float, mix, refract } from 'three/tsl';
+import { Fn, uniform, texture, positionLocal, positionWorld, cameraPosition, normalWorld, normalWorldGeometry, materialColor, materialEmissive, materialAO, vec2, vec3, vec4, float, mix, refract } from 'three/tsl';
 import { clipProjection } from './optics-core.js';
 import { Refraction } from './refraction.js';
 
 export class Surface {
-  constructor(renderer, scene, camera, waves, level, knobs, { occupancy = null } = {}) {
-    Object.assign(this, { renderer, scene, camera, waves, knobs, occupancy });
+  constructor(renderer, scene, camera, waves, level, knobs, { occupancy = null, rockLight = null } = {}) {
+    Object.assign(this, { renderer, scene, camera, waves, knobs, occupancy, rockLight });
     this.level = uniform(level);
     this.gain = uniform(knobs.caustics);
     this.reflectionOn = uniform(0);
@@ -122,18 +122,19 @@ export class Surface {
     const { width, depth } = this.waves;
     const base = original.colorNode ?? materialColor, emissive = original.emissiveNode ?? materialEmissive;
     const touch = contact ? contact.contactAt(positionWorld).toVar() : null, direct = touch ? contact.directOf(touch) : float(1);
+    const lamp = () => (this.rockLight ? this.rockLight.lampAt(positionWorld, normalWorldGeometry) : float(1));
     result.colorNode = Fn(() => {
-      const wet = this.level.sub(positionWorld.y).smoothstep(0, 0.02);
+      const under = this.level.sub(positionWorld.y).smoothstep(0, 0.02), wet = under.mul(lamp());
       const coord = positionWorld.xz.add(vec2(positionWorld.y.mul(0.12), positionWorld.y.mul(-0.08))).div(vec2(width, depth)).add(0.5);
       const caustic = texture(this.field, coord.clamp(0.001, 0.999)).a.sub(1).mul(3).clamp(-0.4, 2);
       const lit = normalWorld.y.max(0).mul(0.8).add(0.2);
       const waterDepth = positionWorld.z.negate().add(depth / 2).div(depth).clamp(0, 1);
       const color = base.mul(float(1).add(caustic.mul(this.gain).mul(wet).mul(lit)))
-        .mul(mix(vec3(1), vec3(0.86, 0.96, 0.99), waterDepth.mul(wet)));
+        .mul(mix(vec3(1), vec3(0.86, 0.96, 0.99), waterDepth.mul(under)));
       return touch ? color.mul(direct) : color;
     })();
     result.emissiveNode = Fn(() => {
-      const wet = this.level.sub(positionWorld.y).smoothstep(0, 0.02);
+      const wet = this.level.sub(positionWorld.y).smoothstep(0, 0.02).mul(lamp());
       const coord = positionWorld.xz.add(vec2(positionWorld.y.mul(0.12), positionWorld.y.mul(-0.08))).div(vec2(width, depth)).add(0.5);
       const light = texture(this.field, coord.clamp(0.001, 0.999)).a.sub(1).max(0).min(2);
       return emissive.add(vec3(0.045, 0.065, 0.06).mul(light).mul(this.gain).mul(wet).mul(normalWorld.y.max(0)).mul(direct));

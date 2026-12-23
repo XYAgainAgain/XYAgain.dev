@@ -5,8 +5,9 @@ import { buildToys, buildToysOn } from '../enrichment/toys.js';
 import { Water } from '../water/buoyancy.js';
 import { WATER_KNOBS } from '../water/buoyancy-core.js';
 import { buildShell, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
+import { Julia } from '../julia/julia.js';
 import { fitZone } from '../amira/locomotion/loco-passage-core.js';
-import { WORLDS, worldName, ROCK_COLLIDERS, rockCollider, toyOptions, sandOptions, layoutOptions, tunnelsOn, toysInDen, waterOn } from './world-options.js';
+import { WORLDS, worldName, ROCK_COLLIDERS, rockCollider, toyOptions, sandOptions, layoutOptions, tunnelsOn, toysInDen, waterOn, wantJulia } from './world-options.js';
 
 export { WORLDS, worldName, ROCK_COLLIDERS, rockCollider };
 
@@ -104,6 +105,10 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     const keepOut = [[...world.start, ext.reach]];
     world.toys = buildToysOn(phys, seed, count, { field, band, den: inDen ? b : { x: band.x, y: [0, band.top], z: band.z }, keepOut, floor: (x, z) => (world.sand ? world.sand.field.sample(x, z) : 0), floaters });
     waterKnobs = { floaters, surfaceY: layout.tank?.water ?? WATER_KNOBS.surfaceY };
+    if (wantJulia(params)) {
+      const middle = (name) => layout.pieces.find((p) => p.name === name)?.center ?? null;
+      world.julia = new Julia(phys, { rock: field, seed, waterline: waterKnobs.surfaceY, den: middle('Den mouth'), hide: middle('Hide') });
+    }
   }
   world.water = phys.water = new Water(phys, world.toys, { enabled: waterOn(params), knobs: waterKnobs });
   return world;

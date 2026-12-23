@@ -107,6 +107,13 @@ export const ACT_KNOBS = {
   zoomRest: [0.4, 1.4], // s
   zoomMisses: 3,
   feel: true,
+  visitR: 0.45,         // m
+  visitOut: 0.32,       // m beside her
+  visitTrip: 15,        // s
+  visitFor: [20, 50],   // s
+  visitMin: 8,          // s; matches floors.other in brain-tuning-core.js
+  visitMoved: 0.5,      // m Julia moves for full variety
+  visitTouchAt: 6,      // s
 };
 
 // ?legible=0

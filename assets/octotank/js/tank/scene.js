@@ -10,18 +10,18 @@ import { Occupancy } from './occupancy.js';
 import { blend, interpGeometry, interpMaterial } from './render-interp.js';
 import { contactOn, interpOn, armGirth, capsulesShown } from '../diag/view-options.js';
 
-export function createScene({ renderer, params, legacyPane, W }) {
+export function createScene({ renderer, params, legacyPane, W, rockLight = null }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x06080d);
   const camera = new THREE.PerspectiveCamera(22, innerWidth / innerHeight, 0.05, 20);
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
-  const lights = new TankLights(scene, renderer, { legacy: legacyPane });
+  const lights = new TankLights(scene, renderer, { legacy: legacyPane, rockLight });
   const occupancy = !contactOn(params) ? null : new Occupancy(renderer, scene, {}, { rock: W.rockwork?.field });
   return { scene, camera, lights, occupancy };
 }
 
-export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose, jet }) {
+export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose, jet, rockLook = null }) {
   const mats = {
     floor: new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.9 }),
     wall: new THREE.MeshStandardMaterial({ color: 0x24324a, roughness: 0.9, transparent: true, opacity: 0.25, depthWrite: false }),
@@ -32,7 +32,7 @@ export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose,
   };
   const rigidMeshes = [];
   for (const e of phys.rigid) {
-    if (e.tag === 'sand') continue;
+    if (e.tag === 'sand' || e.tag === 'julia') continue;
     if (e.tag === 'wall') { if (e.pos[2] > 0) continue; }   // the front glass stays clear
     let geo;
     if (e.tag === 'wall') geo = wallGeometry(e);
@@ -48,7 +48,10 @@ export function buildMeshes({ phys, W, params, mantle, bench, scene, seed, pose,
     else if (e.kind === 'capsule') geo = new THREE.CapsuleGeometry(e.size[1], e.size[0] * 2, 4, 10);
     else geo = new THREE.CylinderGeometry(e.size[1], e.size[1], e.size[0] * 2, 16);
     const mesh = new THREE.Mesh(geo, e.taste === 'floor' ? mats.floor : mats[e.tag] ?? mats.toy);
-    if (W.rockwork && e === W.rockwork.entry) mesh.raycast = rockRaycast(W.rockwork.field, geo.attributes.position.array);
+    if (W.rockwork && e === W.rockwork.entry) {
+      mesh.raycast = rockRaycast(W.rockwork.field, geo.attributes.position.array);
+      if (rockLook) mesh.material = rockLook.dress(geo);
+    }
     scene.add(mesh);
     const tint = e.water ? new THREE.MeshStandardMaterial({ color: e.water.tint, roughness: 0.4, metalness: 0.1 }) : null;
     rigidMeshes.push({ e, mesh, tint });
@@ -93,11 +96,11 @@ export function markCasters({ mantleMesh, armView, bodyParts, occupancy, rigidMe
   if (occupancy) for (const mesh of [...herMeshes, ...rigidMeshes.filter(({ e }) => e.tag === 'toy').map((r) => r.mesh)]) occupancy.registerCaster(mesh);
 }
 
-export function buildCameraRig({ camera, renderer, mantleMesh, armView, bodyParts, rigidMeshes, sand, say, snails, tank }) {
+export function buildCameraRig({ camera, renderer, mantleMesh, armView, bodyParts, rigidMeshes, sand, say, snails, tank, juliaView = null }) {
   const cameraRig = new TankCamera(camera, renderer.domElement, {
     animals: [mantleMesh, armView.tubeMesh, armView.webMesh, ...(bodyParts?.parts.map((p) => p.mesh) ?? [])].filter(Boolean),
-    scenery: [...rigidMeshes.filter(({ e }) => e.tag !== 'arm').map((r) => r.mesh), ...(sand ? [sand.mesh] : [])], say,
-    critters: () => snails?.trackables ?? [],
+    scenery: [...rigidMeshes.filter(({ e }) => e.tag !== 'arm' && e.tag !== 'julia').map((r) => r.mesh), ...(sand ? [sand.mesh] : [])], say,
+    critters: () => [...(snails?.trackables ?? []), ...(juliaView?.parts ?? [])],
   });
   tank.cameraRig = cameraRig; tank.knobs.camera = cameraRig.knobs;
   return cameraRig;

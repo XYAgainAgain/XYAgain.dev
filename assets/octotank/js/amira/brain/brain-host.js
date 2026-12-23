@@ -74,6 +74,8 @@ export class BrainHost {
     this.act?.attachSnails(snails);
   }
 
+  attachJulia(julia) { this.julia = julia; }
+
   get goal() { return this.brain.goal; }
   get meters() { return this.brain.meters; }
 
@@ -193,6 +195,7 @@ export class BrainHost {
       if (att?.lookingAt(i)) S.noticed(v.id);
     }
     if (this.snails) this._seeSnails(eyes, c, list);
+    if (this.julia) this._seeJulia(eyes, c);
     B.see(list);
   }
 
@@ -211,6 +214,14 @@ export class BrainHost {
       o.at = this.time;
       list.push(o);
     }
+  }
+
+  // A visit starts with Julia in view and settled, then lasts through a swim or a rock between them.
+  _seeJulia(eyes, c) {
+    const J = this.julia, p = J.p, dist = Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]), mode = J.mind.mode, k = this.knobs, visiting = this.brain.goal?.key === 'company:julia';
+    const seen = eyesOn(this.pose.yaw, eyes, p, this.pose.eyeKnobs.eyeAhead, this.knobs.fov, this._eyes).some((e) => !this._hidden(eyes[e], p));
+    this._juliaAt = seen ? this.time : this._juliaAt ?? -Infinity;
+    this.brain.company({ julia: { within: mode !== 'flee' && mode !== 'freeze' && (visiting ? dist < k.juliaLeave : mode === 'hold' && this.time - this._juliaAt < 3 && dist < k.juliaReach), dist } });
   }
 
   _hidden(e, p) {
@@ -264,6 +275,7 @@ export class BrainHost {
   sees(id) {
     const i = this.toyAt.get(id);
     if (i !== undefined) return this.view[i].eye >= 0;
+    if (id === 'julia') return !!this.julia && this._juliaAt === this._sawAt;
     return this._snailSights.get(id)?.at === this._sawAt;
   }
 

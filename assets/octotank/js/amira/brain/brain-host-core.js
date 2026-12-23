@@ -7,6 +7,8 @@ import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 export const HOST_KNOBS = {
   sightEvery: 0.25,     // s
   fov: 1.6,             // rad per eye from resting aim (flat)
+  juliaReach: 0.8,      // m
+  juliaLeave: 1,        // m
   brisk: 0.2,           // m/s for moving = 1
   movedBy: 0.05,        // m; mirrors ATTEND_KNOBS.movedBy
   denReach: 0.25,       // m, flat radius

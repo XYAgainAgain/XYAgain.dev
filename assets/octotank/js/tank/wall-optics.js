@@ -75,7 +75,8 @@ export class WallOptics {
     }
   }
 
-  render(time) { this.capture(time); this.renderer.render(this.scene, this.camera); }
+  /* Draws the frame, refreshing the panes' view first unless `capture` is false. */
+  render(time, capture = true) { if (capture) this.capture(time); this.renderer.render(this.scene, this.camera); }
 
   withoutPanes(callback) {
     const visible = this.group.visible; this.group.visible = false;

@@ -377,7 +377,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
   const add = (id, a, quiet) => {
     a.name ??= a.label();
     a.home = where.get(id)?.t ?? last;
-    a.immediate ??= ['show', 'camera', 'lights', 'shadows', 'water-look'].includes(id) || info[a.switch]?.group === 'sw-view';
+    a.immediate ??= ['show', 'camera', 'rock-look', 'rock-light', 'lights', 'shadows', 'water-look'].includes(id) || info[a.switch]?.group === 'sw-view';
     statusActions.push(a);
     const row = a.switch && rowsByKey.get(a.switch), spot = a.row && where.get(a.row);
     if (row) {

@@ -33,8 +33,8 @@ export function _buildWorld(exclude = null) {
     this.primEntry.push(rock.entry);
   }
   // Loose things follow the furniture, posed from Jolt each tick; `sdf` (furniture alone) is what health() measures
-  this.loose = this.phys.rigid.filter((e) => e !== exclude && (e.tag === 'toy' || e.tag === 'food'));
-  const lp = this.loose.map((e) => (e.kind === 'box' ? { type: 'box', h: e.size } : e.kind === 'sphere' ? { type: 'sphere', r: e.size[0] } : { type: 'capsule', hh: e.size[0], r: e.size[1] }));
+  this.loose = this.phys.rigid.filter((e) => e !== exclude && (e.tag === 'toy' || e.tag === 'food' || e.tag === 'julia'));
+  const lp = this.loose.map((e) => (e.kind === 'box' ? { type: 'box', h: e.size } : e.kind === 'sphere' ? { type: 'sphere', r: e.size[0] } : { type: e.tag === 'julia' ? 'cylinder' : 'capsule', hh: e.size[0], r: e.size[1], afloat: e.tag === 'julia' }));
   this.sdf = makeSdfWorld(prims);
   const all = this.allSdf = makeSdfWorld(prims.concat(lp), { fixed: prims.length });
   this._looseAt = prims.length;

@@ -8,6 +8,8 @@ export function sandLook(sand, params, legacy) {
 }
 
 export const sandTexture = (params) => ([256, 512, 1024].includes(+params.get('sandtex')) ? +params.get('sandtex') : 1024);
+export const rockLightOn = (params) => params.get('rocklight') !== '0';
+export const rockLookOn = (params) => params.get('rocklook') !== '0';
 export const contactOn = (params) => params.get('contact') !== '0';
 export const renderOff = (params) => params.get('render') === '0';
 export const interpOn = (params) => params.get('interp') !== '0' && params.get('render') !== '0';
@@ -27,6 +29,8 @@ export function showStatus(c) {
 }
 
 export const VIEW_SWITCH_INFO = {
+  rocklight: { group: 'sw-view', label: 'Rock blocks light', hint: 'Off lets the lamp reach through the rock.' },
+  rocklook: { group: 'sw-view', label: 'Basalt look on the rock' },
   contact: { group: 'sw-view', label: 'Contact shadow pass', hint: 'Off skips building the contact shadow pass.' },
   interp: { group: 'sw-view', label: 'Draw between ticks' },
   spanblend: { group: 'sw-view', label: 'Blend a two-tick frame', needs: 'interp' },
