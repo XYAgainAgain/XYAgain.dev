@@ -1,5 +1,5 @@
 import { register, until } from './scenarios.js';
-import { section } from './panel.js';
+import { section } from './sections.js';
 import { SWIM_ARM_KNOBS } from '../amira/arms/arm-plant-core.js';
 
 const r3 = (v) => +(+v).toFixed(3);

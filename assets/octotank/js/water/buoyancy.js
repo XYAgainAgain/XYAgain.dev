@@ -15,7 +15,6 @@ export class Water {
     this.floorNormal = [0, 1, 0];
     this.ms = new Float32Array(WINDOW);
     this.count = 0;
-    this.onTint = null;
   }
 
   tick(dt) {
@@ -48,11 +47,6 @@ export class Water {
       B.ApplyBuoyancyImpulse(toy.id, T.surf, T.up, W.buoyancy, Number.isFinite(lin) ? lin : 0, Number.isFinite(ang) ? ang : 0, T.flow, T.g, dt);
     }
     this.ms[this.count++ % WINDOW] = performance.now() - t0;
-  }
-
-  setTint(on) {
-    this.knobs.tint = !!on;
-    this.onTint?.(this.knobs.tint);
   }
 
   stats() {

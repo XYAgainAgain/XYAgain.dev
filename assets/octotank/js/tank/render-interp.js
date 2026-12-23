@@ -23,16 +23,26 @@ export function interpMaterial(mat) {
   return mat;
 }
 
+// The latest shape becomes both ticks: a jump, with nothing to blend from.
 export function keepPrevious(geo) {
   const g = geo.attributes;
   g.prevPosition.array.set(g.position.array); g.prevPosition.needsUpdate = true;
   g.prevNormal.array.set(g.normal.array); g.prevNormal.needsUpdate = true;
 }
 
+/* Swaps attribute objects so only the new tick is sent. Refetch them afterward, then write `position` and `normal` and flag both for upload. */
+export function shiftPrevious(geo) {
+  for (const [name, prev] of [['position', 'prevPosition'], ['normal', 'prevNormal']]) {
+    const latest = geo.attributes[name], spare = geo.attributes[prev];
+    spare.array.set(latest.array);
+    geo.setAttribute(name, spare); geo.setAttribute(prev, latest);
+  }
+}
+
 export function captureShell(mantle, geo, rootPrev, rootCur, tmp3, snap) {
+  snap ||= maxShift(geo.attributes.position.array, mantle.positions, mantle.shell.count) > TELEPORT;
+  if (!snap) { shiftPrevious(geo); rootPrev.set(rootCur); }
   const drawn = geo.attributes.position;
-  snap ||= maxShift(drawn.array, mantle.positions, mantle.shell.count) > TELEPORT;
-  if (!snap) { keepPrevious(geo); rootPrev.set(rootCur); }
   drawn.array.set(mantle.positions);
   drawn.needsUpdate = true;
   geo.computeVertexNormals();
@@ -59,23 +69,42 @@ export function withDrawnShape(mesh, fn) {
   try { return fn(); } finally { pos.array = latest; }
 }
 
-// Three r185 applies instanceMatrix before positionNode; rebuild prev from raw geometry.
+// Three r185 uploads an InstancedMesh's matrices one draw late unless they are an interleaved buffer that the material reads.
+export function instanceBuffer(mesh) {
+  return mesh.instanceMatrix = new THREE.InstancedInterleavedBuffer(mesh.instanceMatrix.array, 16, 1);
+}
+
+export const instanceNode = (buffer) => mat4(...[0, 4, 8, 12].map((o) => instancedBufferAttribute(buffer, 'vec4', 16, o)));
+
+/* Two instance buffers take turns holding the latest tick, so only the new one is sent. `instanceMatrix` holds it every other tick; read `array` for it. Scales must be uniform. */
 export class InstancePrevious {
   constructor(mesh) {
     this.mesh = mesh;
-    mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
-    this.array = mesh.instanceMatrix.array.slice();
-    this.buffer = new THREE.InstancedInterleavedBuffer(this.array, 16, 1);
-    const M = mat4(...[0, 4, 8, 12].map((o) => instancedBufferAttribute(this.buffer, 'vec4', 16, o)));
+    const first = instanceBuffer(mesh);
+    this.buffers = [first, new THREE.InstancedInterleavedBuffer(first.array.slice(), 16, 1)];
+    this.at = 0;
+    this.second = uniform(0).setGroup(renderGroup);
+    const [A, B] = this.buffers.map(instanceNode);
     mesh.material.positionNode = Fn(() => {
-      normalLocal.assign(mix(M.mul(vec4(normalGeometry, 0)).xyz.normalize(), normalLocal.normalize(), blend));
-      return mix(M.mul(vec4(positionGeometry, 1)).xyz, positionLocal, blend);
+      const share = mix(blend, blend.oneMinus(), this.second), normal = (M) => M.mul(vec4(normalGeometry, 0)).xyz.normalize();
+      normalLocal.assign(mix(normal(B), normal(A), share));
+      return mix(B.mul(vec4(positionGeometry, 1)).xyz, A.mul(vec4(positionGeometry, 1)).xyz, share);
     })();
   }
 
-  keep() {
-    this.array.set(this.mesh.instanceMatrix.array.subarray(0, this.mesh.count * 16));
-    this.buffer.needsUpdate = true;
+  get array() { return this.buffers[this.at].array; }
+
+  shift() {
+    const latest = this.array;
+    this.at = 1 - this.at; this.second.value = this.at;
+    this.array.set(latest.subarray(0, this.mesh.count * 16));
+  }
+
+  // `both` drops the previous tick: a jump, with nothing to blend from.
+  send(both) {
+    const used = this.mesh.count * 16;
+    if (both) this.buffers[1 - this.at].array.set(this.array.subarray(0, used));
+    for (const b of both ? this.buffers : [this.buffers[this.at]]) { b.clearUpdateRanges(); b.addUpdateRange(0, used); b.needsUpdate = true; }
   }
 }
 

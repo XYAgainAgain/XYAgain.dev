@@ -3,7 +3,7 @@ import { withDrawnShape } from '../tank/render-interp.js';
 import { sphereMesh, uniqueEdges, restLengths, buildShell, signedVolume6, SHELL_LEVELS, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
 import { Arm, mulberry32 } from '../amira/arms/arm-core.js';
 import { TANK } from '../config.js';
-import { section } from './panel.js';
+import { section } from './sections.js';
 import { register, until } from './scenarios.js';
 import { RodDiag } from './rod-diag.js';
 
@@ -230,7 +230,7 @@ export class Bench {
 
   resetRod() { this.rod?.reset(); }
 
-  bindPointer(canvas, camera, mesh, commands) {
+  bindPointer(canvas, camera, mesh, ask) {
     const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(), hit = new THREE.Vector3(), n = new THREE.Vector3();
     const toNdc = (e) => { const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1); };
     canvas.addEventListener('pointerdown', (e) => {
@@ -257,11 +257,7 @@ export class Bench {
       ray.setFromCamera(ndc, camera);
       if (!ray.ray.intersectPlane(plane, hit)) return;
       d.moved = true;
-      // Stay below the arm reset threshold of 5 cm/tick.
-      const point = [hit.x + d.off[0], hit.y + d.off[1], hit.z + d.off[2]];
-      const glide = () => this.mount.glide(...point, 2.5);
-      if (commands) commands.send({ kind: 'drag', point }, glide);
-      else glide();
+      ask({ kind: 'drag', point: [hit.x + d.off[0], hit.y + d.off[1], hit.z + d.off[2]] });
     }, { capture: true });
     const end = (e) => {
       const d = this._drag;

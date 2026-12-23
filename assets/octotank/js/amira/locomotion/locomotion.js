@@ -3,7 +3,7 @@ import './loco-jet-core.js';
 import './contact-core.js';
 import './loco-travel-core.js';
 import { STANCE_KNOBS } from './stance-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 import { installLiving } from './loco-living.js';
 import { installRest } from './loco-rest.js';

@@ -59,7 +59,7 @@ export function _recheck(c) {
   this.loco.reachMode?.rerouted();
   const P = this.loco.pushMode;
   if (P?.run) { P.end('replan'); this._course(c, this.jet._d); }
-  this._drawRoute();
+  this._mark();
   return null;
 }
 

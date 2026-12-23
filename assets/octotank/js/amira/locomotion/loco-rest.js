@@ -1,7 +1,7 @@
 import { REST_KNOBS, depthStep, pickFeelers, pickAnchors } from './loco-rest-core.js';
 import { ROLE, LOCO_KNOBS } from './locomotion-core.js';
 import { QUIET } from './locomotion.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 /* A locomotion listener, so its word on the suckers lands after locomotion's each tick; the perch keeps its own drape and curl. */
 

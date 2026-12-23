@@ -29,7 +29,7 @@ export function _buildWorld(exclude = null) {
   // After the sand: earlier indices match a world without the rockwork
   if (rock?.field && rock.entry) {
     const f = rock.field;
-    prims.push({ type: 'field', bounded: true, lo: f.lo, hi: f.hi, distance: (x, y, z, out) => f.distance(x, y, z, out) });
+    prims.push({ type: 'field', bounded: true, lo: f.lo, hi: f.hi, distance: (x, y, z, out, r, best, ties) => f.distance(x, y, z, out, r, best, ties), scalar: (x, y, z) => f.distance(x, y, z, null) });
     this.primEntry.push(rock.entry);
   }
   // Loose things follow the furniture, posed from Jolt each tick; `sdf` (furniture alone) is what health() measures

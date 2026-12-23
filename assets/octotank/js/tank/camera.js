@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { TANK } from '../config.js';
-import { section } from '../diag/panel.js';
+import { section } from '../diag/sections.js';
 import { drawnVertex, withDrawnShape } from './render-interp.js';
 
 export const CAMERA_KNOBS = {

@@ -1,6 +1,8 @@
-// THREE-free triplanar sand math; mirrors sand.js TSL nodes.
+// THREE-free triplanar sand math; mirrors sand-view.js TSL nodes.
 
 export const SAND_LOOK = {
+  tileSize: 0.35,    // m
+  relief: 0.45,
   triplanar: 'on',   // 'on' | 'walls' (top + stronger side) | 'off' (top only)
   roughFloor: 0.6,   // min roughness; 0 = raw map
   // Blend exponent; sharp enough that 33° slopes stay on the top projection.

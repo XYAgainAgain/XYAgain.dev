@@ -124,12 +124,18 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       }
     }
   }
-  const act = Int32Array.from(P, (_, i) => i);
-  let nAct = P.length;
+  // collide()'s candidates by index: fixed planes in `flats` (n and d in `half`), the rest in `probes`
+  const flats = new Int32Array(P.length), probes = new Int32Array(P.length), half = new Float64Array(P.length * 4);
+  const flat = P.map((p, i) => i < fixed && p.type === 'plane'), field = P.map((p) => p.type === 'field');
+  P.forEach((p, i) => { if (flat[i]) half.set([p.n[0], p.n[1], p.n[2], p.d], i * 4); });
+  let nFlat = 0, nProbe = 0;
+  const every = () => { nFlat = nProbe = 0; for (let i = 0; i < P.length; i++) { if (flat[i]) flats[nFlat++] = i; else probes[nProbe++] = i; } };
+  every();
   // Tapered capsule's depth into solid p at t; concave in t on a convex shape, a butted-cap capsule included, as collide() has it
   const seg = { ax: 0, ay: 0, az: 0, dx: 0, dy: 0, dz: 0, ra: 0, dr: 0, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
-  const solidDist = (p, x, y, z) => sdf(p, x, y, z, p.type !== 'capsule');
-  const segDepth = (p, t) => seg.ra + seg.dr * t - solidDist(p, seg.ax + seg.dx * t, seg.ay + seg.dy * t, seg.az + seg.dz * t);
+  // g holds the normal only when `normal` is set
+  const solidDist = (p, x, y, z, normal = false) => (!normal && p.scalar ? p.scalar(x, y, z) : sdf(p, x, y, z, p.type !== 'capsule'));
+  const segDepth = (p, t, normal = false) => seg.ra + seg.dr * t - solidDist(p, seg.ax + seg.dx * t, seg.ay + seg.dy * t, seg.az + seg.dz * t, normal);
   const setSeg = (ax, ay, az, bx, by, bz, ra, rb) => {
     const R = Math.max(ra, rb);
     seg.ax = ax; seg.ay = ay; seg.az = az; seg.dx = bx - ax; seg.dy = by - ay; seg.dz = bz - az; seg.ra = ra; seg.dr = rb - ra;
@@ -185,23 +191,32 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
     move(i, c, q) { place(P[i], c, q); },
     /* Narrows collide() to primitives whose bounds meet lo..hi until the next focus or unfocus */
     focus(lo, hi) {
-      nAct = 0;
+      nFlat = nProbe = 0;
       for (let i = 0; i < P.length; i++) {
         const a = P[i].lo, b = P[i].hi;
-        if (a[0] <= hi[0] && b[0] >= lo[0] && a[1] <= hi[1] && b[1] >= lo[1] && a[2] <= hi[2] && b[2] >= lo[2]) act[nAct++] = i;
+        if (a[0] <= hi[0] && b[0] >= lo[0] && a[1] <= hi[1] && b[1] >= lo[1] && a[2] <= hi[2] && b[2] >= lo[2]) { if (flat[i]) flats[nFlat++] = i; else probes[nProbe++] = i; }
       }
     },
-    unfocus() { nAct = P.length; for (let i = 0; i < P.length; i++) act[i] = i; },
+    unfocus: every,
     /* Deepest sphere penetration, normal out; `hit` is the source primitive or -1; `pt` is the probing arm point, for skip's range */
     collide(x, y, z, r, out, pt) {
       let best = 0, bi = -1;
       const skip = pt === undefined || (pt >= api.skipLo && pt <= api.skipHi) ? api.skip : -1;
-      for (let k = 0; k < nAct; k++) {
-        if (act[k] === skip) continue;
-        const p = P[act[k]], lo = p.lo, hi = p.hi;
+      for (let k = 0; k < nFlat; k++) {
+        const i = flats[k], o = i * 4;
+        if (i === skip) continue;
+        const pen = r - (x * half[o] + y * half[o + 1] + z * half[o + 2] - half[o + 3]);
+        if (pen > best) { best = pen; bi = i; }
+      }
+      if (bi >= 0) { out[0] = half[bi * 4]; out[1] = half[bi * 4 + 1]; out[2] = half[bi * 4 + 2]; }
+      for (let k = 0; k < nProbe; k++) {
+        const i = probes[k];
+        if (i === skip) continue;
+        const p = P[i], lo = p.lo, hi = p.hi;
         if (x < lo[0] - r || x > hi[0] + r || y < lo[1] - r || y > hi[1] + r || z < lo[2] - r || z > hi[2] + r) continue;
-        const pen = r - sdf(p, x, y, z);
-        if (pen > best) { best = pen; bi = act[k]; out[0] = g[0]; out[1] = g[1]; out[2] = g[2]; }
+        const pen = r - (field[i] ? p.distance(x, y, z, g, r, best, i < bi) : sdf(p, x, y, z));
+        // Planes are tested first, so a tie must be handed to the lower index
+        if (pen > best || (pen === best && i < bi)) { best = pen; bi = i; out[0] = g[0]; out[1] = g[1]; out[2] = g[2]; }
       }
       api.hit = bi;
       return best;
@@ -217,7 +232,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
         if (p.type === 'field' && solidDist(p, ax + seg.dx / 2, ay + seg.dy / 2, az + seg.dz / 2) - len3(seg.dx, seg.dy, seg.dz) / 2 > Math.max(ra, rb)) continue;
         deepest(p, tol > 0 ? tol : 0);
         const e = seek.v - Math.max(0, seek.f0, seek.f1);
-        if (e > best) { best = e; bi = i; bt = seek.t; segDepth(p, bt); out[0] = g[0]; out[1] = g[1]; out[2] = g[2]; }
+        if (e > best) { best = e; bi = i; bt = seek.t; segDepth(p, bt, true); out[0] = g[0]; out[1] = g[1]; out[2] = g[2]; }
       }
       api.segHit = bi; api.segT = bt;
       return best;
@@ -228,7 +243,7 @@ export function makeSdfWorld(prims, { fixed = prims.length } = {}) {
       if (!p?.solid) return -Infinity;
       setSeg(ax, ay, az, bx, by, bz, ra, rb);
       deepest(p);
-      segDepth(p, seek.t);
+      segDepth(p, seek.t, true);
       out[0] = g[0]; out[1] = g[1]; out[2] = g[2];
       return seek.v;
     },

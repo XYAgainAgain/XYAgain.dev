@@ -285,6 +285,31 @@ function nearestFree(P, target, taken) {
   return best;
 }
 
+let latest = null;
+const shellKey = (n, knobs) => [n, ...Object.keys(SHAPE_KNOBS).map((k) => knobs[k] ?? SHAPE_KNOBS[k])].join();
+
+/* Reuses the latest shell while the settings match. Callers share it, so they must not write to it. */
+export function sharedShell(n, knobs = {}) {
+  const key = shellKey(n, knobs);
+  if (latest?.key !== key) latest = { key, shell: buildShell(n, knobs) };
+  return latest.shell;
+}
+
+/* A finished shell as JSON, its typed arrays in base64. */
+export const packShell = (n, knobs = {}) => JSON.stringify({ key: shellKey(n, knobs), shell: buildShell(n, knobs) }, (_, v) => {
+  if (!ArrayBuffer.isView(v)) return v;
+  let s = '';
+  for (const byte of new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) s += String.fromCharCode(byte);
+  return { typed: v.constructor.name, base64: btoa(s) };
+});
+
+const TYPED = { Float32Array, Int32Array, Uint16Array, Uint32Array };
+
+/* Takes a baked shell as the latest one. Other settings build theirs. */
+export function adoptShell(text) {
+  latest = JSON.parse(text, (_, v) => (v?.typed ? new TYPED[v.typed](Uint8Array.from(atob(v.base64), (c) => c.charCodeAt(0)).buffer) : v));
+}
+
 /* Positions centered on bounding box; `dirs` are unit wrap rays from `center`. */
 export function buildShell(n = 8, knobs = {}) {
   const field = bodyField(knobs);

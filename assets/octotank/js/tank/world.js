@@ -1,10 +1,10 @@
 import { buildTank, buildPanel, buildRocks, apertures, LAYOUT_KNOBS } from './layout.js';
-import { loadRockwork } from './rockwork-core.js';
+import { loadRockwork, shippedRockwork } from './rockwork-core.js';
 import { TankSand } from './sand.js';
 import { buildToys, buildToysOn } from '../enrichment/toys.js';
 import { Water } from '../water/buoyancy.js';
 import { WATER_KNOBS } from '../water/buoyancy-core.js';
-import { buildShell, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
+import { sharedShell, SHAPE_KNOBS } from '../amira/body/mantle-core.js';
 import { Julia } from '../julia/julia.js';
 import { fitZone } from '../amira/locomotion/loco-passage-core.js';
 import { WORLDS, worldName, ROCK_COLLIDERS, rockCollider, toyOptions, sandOptions, layoutOptions, tunnelsOn, toysInDen, waterOn, wantJulia } from './world-options.js';
@@ -23,15 +23,15 @@ async function fetchBytes(url) {
 
 // `assets` = { rockwork: bytes, layout: object } skips fetch.
 export async function loadLayout(assets = null) {
-  const bin = assets?.rockwork ?? await fetchBytes(new URL('../../layout/rockwork.bin', import.meta.url));
+  const field = assets?.rockwork ? await loadRockwork(assets.rockwork) : await shippedRockwork();
   const layout = assets?.layout ?? JSON.parse(new TextDecoder().decode(await fetchBytes(new URL('../../layout/tank-layout.json', import.meta.url))));
-  return { field: await loadRockwork(bin), layout };
+  return { field, layout };
 }
 
 function shellExtent(level, mantleKnobs) {
   const shape = {};
   for (const key in SHAPE_KNOBS) shape[key] = mantleKnobs[key] ?? SHAPE_KNOBS[key];
-  const P = buildShell(level, shape).positions;
+  const P = sharedShell(level, shape).positions;
   let lowY = 0, reach = 0;
   for (let i = 0; i < P.length; i += 3) { lowY = Math.min(lowY, P[i + 1]); reach = Math.max(reach, Math.hypot(P[i], P[i + 1], P[i + 2])); }
   return { P, lowY, reach };

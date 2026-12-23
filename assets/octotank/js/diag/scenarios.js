@@ -1,19 +1,15 @@
 import { crawlAngle, wrap } from '../amira/locomotion/locomotion-core.js';
 import { TANK } from '../config.js';
 
-/* Shared by panel and harness. `run(ctx, opts)` resolves with a `passed` result. */
+/* Shared by the desk and the harness. `run(ctx, opts)` resolves with a `passed` result. */
 
-const registry = new Map(), watchers = new Set();
+const registry = new Map();
 let running = null;
 
 /* `bench` and `world` constrain scenario availability. */
 export function register(name, { label = name, key = null, run = null, bench = false, world = null } = {}) {
   registry.set(name, { name, label, key, run, bench, world });
-  for (const fn of watchers) fn();
 }
-
-/* Returns the unsubscribe callback. */
-export function onRegister(fn) { watchers.add(fn); return () => watchers.delete(fn); }
 
 export function list() { return [...registry.values()]; }
 

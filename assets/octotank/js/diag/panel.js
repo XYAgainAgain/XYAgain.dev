@@ -1,20 +1,11 @@
-import { list as scenarioList, isRunning, onRegister } from './scenarios.js';
 import { TANK_TABS, BENCH_TABS } from './panel-layout.js';
-
+import { takeControls } from './sections.js';
+import { BrainView } from './brain-diag.js';
 
 const FRAMES = 120;
 const STORE = 'octotank.panel.v2';
 // Preserved by Back to Defaults and excluded from the change count.
 const KEPT = ['seed', 'bench'];
-
-const queued = [];
-let attach = null;
-
-/* Queues controls before panel creation; unknown IDs go to the last tab. */
-export function section(id) {
-  const api = { add(action) { if (attach) attach(id, action); else queued.push([id, action]); return api; } };
-  return api;
-}
 
 const hintOf = (key) => (key === ' ' ? 'Space' : key.length === 1 ? key.toUpperCase() : key);
 const plain = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
@@ -23,27 +14,13 @@ const save = (s) => { try { localStorage.setItem(STORE, JSON.stringify(s)); } ca
 const tag = (name, props = {}, ...kids) => { const e = Object.assign(document.createElement(name), props); e.append(...kids); return e; };
 let rowIds = 0;
 
-/* Longitudinal muscle groups are ordered from the sucker side. */
-function muscleLine(arms) {
-  let best = null, most = -1;
-  for (const arm of arms.arms) { if (!arm.act) continue; let s = 0; for (const v of arm.act) s += v; if (s > most) { most = s; best = arm; } }
-  if (!best) return 'Muscles  on';
-  const S = best.n - 1, A = best.act, peak = (g) => { let m = 0; for (let j = 0; j < S; j++) m = Math.max(m, A[g * S + j]); return m.toFixed(2); };
-  let brace = 1;
-  for (let j = 0; j < S; j++) brace = Math.max(brace, best.mus.bendStiff[j]);
-  return `Muscles  arm ${best.index}   T ${peak(0)}   L ${peak(1)} ${peak(2)} ${peak(3)} ${peak(4)}   O ${peak(5)} ${peak(6)}   braced ×${brace.toFixed(2)}`;
-}
-
-const eventText = (e, arm = true) => `${arm ? `${e.arm} ` : ''}${e.kind === 'label' ? `→ ${e.text}` : `${e.kind}${e.text ? ` ${e.text}` : ''}`}${e.count > 1 ? ` ×${e.count}` : ''}`;
-
-export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say, params = new URLSearchParams(), switchInfo = {}, benchSwitchInfo = {}, switched = {} }) {
-  const { phys, mantle, arms, pose } = ctx;
-  const loco = ctx.loco, bench = ctx.bench ?? null;
+/* `desk` is a DeskView: the simulation's controls, scenarios, and text. `tank` holds the views. */
+export function createPanel({ el, readout, controls, desk, tank, seed, say, pause = () => {}, params = new URLSearchParams() }) {
+  const { about, switchInfo, benchSwitchInfo } = desk, bench = about.bench !== null;
   const gaps = new Float32Array(FRAMES);
-  let gapCount = 0, lastFrame = 0, textAt = 0, breathDepth = mantle.knobs?.breathDepth || 0.035, lastExhale = 0, inhaling = false;
+  let gapCount = 0, lastFrame = 0, textAt = 0;
   // Paused frames use `acts` to detect actions that may move the body.
-  const state = { paused: false, acts: 0 };
-  const DRIVES = ['force', 'pin', 'free'];
+  const state = { paused: false, acts: 0, resumes: 0 };
   const stored = load();
   stored.open = plain(stored.open);
   const remember = () => save(stored);
@@ -84,7 +61,8 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
   });
   const last = tabs[tabs.length - 1];
   const brainTab = tabs.find((t) => t.id === 'brain'), switchTab = tabs.find((t) => t.switches);
-  const brainDiag = tank.brain ? ctx.brainDiag ?? null : null;
+  const brainView = about.brain ? new BrainView() : null, open = () => !el.classList.contains('collapsed');
+  const brainShown = () => open() && active === brainTab && !!brainView?.open;
   const select = (t, focus = false) => {
     for (const x of tabs) {
       const on = x === t;
@@ -93,7 +71,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
       x.pane.hidden = !on;
     }
     active = t;
-    if (brainDiag && t === brainTab && !el.classList.contains('collapsed')) brainDiag.update();
+    if (brainShown()) look();
     if (focus) t.tab.focus();
   };
   const choose = (t, focus) => { select(t, focus); stored.tab = t.id; remember(); };
@@ -109,7 +87,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
 
   const setHidden = (on) => {
     el.classList.toggle('collapsed', on); stored.hidden = on; remember();
-    if (!on && brainDiag && active === brainTab) brainDiag.update();
+    if (brainShown()) look();
   };
   const setLegend = (on) => { legend.hidden = !on; legendAction.button?.setAttribute('aria-expanded', String(on)); };
 
@@ -157,8 +135,8 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
       if (a.inRow || !a.button) continue;
       if (a.type === 'range') {
         const value = a.get(), text = a.label();
-        const index = a.values.reduce((best, v, i) => Math.abs(v - value) < Math.abs(a.values[best] - value) ? i : best, 0);
-        a.button.value = index;
+        // An unanswered drag keeps the thumb where the hand put it.
+        if (!a.waiting) a.button.value = a.values.reduce((best, v, i) => Math.abs(v - value) < Math.abs(a.values[best] - value) ? i : best, 0);
         a.button.setAttribute('aria-valuetext', text);
         a.caption.textContent = text;
         continue;
@@ -174,7 +152,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
     if (a.type === 'range') {
       const input = tag('input', { type: 'range', min: 0, max: a.values.length - 1, step: 1, disabled: !!a.disabled });
       input.setAttribute('aria-label', a.name);
-      input.addEventListener('input', () => { const value = a.values[Number(input.value)]; fire(a, () => a.set(value), value); });
+      input.addEventListener('input', () => fire(a, 'set', a.values[Number(input.value)]));
       a.button = input;
       a.caption = tag('span');
       a.el = tag('label', { className: 'btn' }, a.caption, input);
@@ -202,7 +180,7 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
     if (i.pick) { const v = row.kind === 'live' ? a.value() ?? '' : urlPick(key, i.pick); return { value: v, def: '' }; }
     let on;
     if (row.kind !== 'reload') on = !!a.on();
-    else if (i.state) { try { on = !!i.state(switched); } catch { on = undefined; } }
+    else on = desk.rows[key];
     if (on === undefined) {
       const v = params.get(key), cover = covering(key);
       on = 'on' in i ? v === i.on : v !== (i.off ?? '0') && !(cover && params.get(cover[0]) === (cover[1].off ?? '0'));
@@ -246,17 +224,14 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
       row.input = tag('select', { id }, ...i.pick.map(([v, text]) => tag('option', { value: v, textContent: text })));
       row.input.addEventListener('change', () => {
         const v = row.input.value;
-        if (row.kind === 'live') fire(a, () => a.pick(v), v); else go(written(row, v));
+        if (row.kind === 'live') fire(a, 'pick', v); else go(written(row, v));
       });
       parts.push(row.input);
     } else {
       lead = row.input = tag('input', { type: 'checkbox', id, disabled: row.kind === 'live only' && !!a.disabled });
       row.input.addEventListener('change', () => {
         if (row.kind === 'reload') go(written(row, row.input.checked));
-        else if (!a.disabled) {
-          const value = row.input.checked;
-          fire(a, () => { if (!!a.on() !== value) a.run(); }, value);
-        }
+        else if (!a.disabled) fire(a, 'turn', row.input.checked);
       });
     }
     row.label = label;
@@ -322,8 +297,11 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
         row.mark.hidden = !diff;
         row.el.classList.toggle('sw-dim', parentOff(row.info.needs));
         if (row.output) row.output.textContent = value ?? '';
-        else if (row.input?.type === 'checkbox') row.input.checked = !!value;
-        else if (row.input && row.input.value !== value) row.input.value = value;
+        // An unanswered click keeps what the hand chose.
+        else if (row.input && !row.action?.waiting) {
+          if (row.input.type === 'checkbox') row.input.checked = !!value;
+          else if (row.input.value !== value) row.input.value = value;
+        }
         if (row.action && !row.key) { const text = rowText(row); if (row.label.textContent !== text) row.label.textContent = text; }
       }
       total += changed;
@@ -337,19 +315,37 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
   };
   changedButton.addEventListener('click', () => { setHidden(false); if (switchTab && !switchTab.tab.hidden) choose(switchTab); });
 
+  const statusActions = [];
+  let text = {}, mean = 0, p95 = 0;
+  /* Asks for the text on show; `answered` writes it. */
+  const look = () => desk.look({ lines: open() && active && (!readoutBox || readoutBox.open) ? active.readout : [], brain: brainShown() });
+  const write = () => {
+    const backend = document.documentElement.dataset.backend ?? '?';
+    strip.textContent = bench ? `${backend} · seed ${seed} · bench, arm ${about.bench}` : `${backend} · seed ${seed} · ${about.world} · ${about.verts} verts · ${desk.drive} drive`;
+    const status = statusActions.filter((a) => a.status && a.home === active);
+    if (readoutBox) readoutBox.hidden = !active || (!active.readout.length && !status.length);
+    if (!active || (readoutBox && (readoutBox.hidden || !readoutBox.open))) return;
+    const L = { ...text, render: `Render   frame ${mean.toFixed(1)} ms   p95 ${p95.toFixed(1)}` };
+    const out = active.readout.flatMap((id) => L[id] ?? []);
+    for (const a of status) { const line = a.status(); if (line) out.push(`${a.name.padEnd(8)} ${line}`); }
+    readout.textContent = out.join('\n');
+  };
+
   const showPaused = () => { pausedMark.hidden = !state.paused; };
-  const fire = (a, act = a.run, value) => {
-    const apply = (record) => {
-      act.call(a);
-      if (record && value === undefined) record.value = a.value?.() ?? a.on?.() ?? a.label();
-      state.acts++;
-      if (a.inRow?.kind === 'live') liveUrl(a.inRow);
-      relabel();
-      refreshRows();
-      showPaused();
-    };
-    if (headActions.includes(a) || a.immediate || !ctx.commands) apply();
-    else ctx.commands.send({ kind: 'control', name: a.switch ?? a.name, value }, apply, { preview: true, merge: a.type === 'range' ? a : null });
+  const acted = (a) => {
+    state.acts++;
+    if (a?.inRow?.kind === 'live') liveUrl(a.inRow);
+    relabel();
+    refreshRows();
+    showPaused();
+  };
+  /* A stand-in answers later through `acted`; the page's controls work at once. */
+  const fire = (a, verb = 'run', value) => {
+    if (a.send) { a.send(verb, value); return; }
+    if (verb === 'set') a.set(value);
+    else if (verb === 'pick') a.pick(value);
+    else if (verb !== 'turn' || !!a.on() !== value) a.run();
+    acted(a);
   };
 
   /* The first enabled claimant keeps a shortcut clash. */
@@ -377,7 +373,6 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
   const add = (id, a, quiet) => {
     a.name ??= a.label();
     a.home = where.get(id)?.t ?? last;
-    a.immediate ??= ['show', 'camera', 'rock-look', 'rock-light', 'lights', 'shadows', 'water-look'].includes(id) || info[a.switch]?.group === 'sw-view';
     statusActions.push(a);
     const row = a.switch && rowsByKey.get(a.switch), spot = a.row && where.get(a.row);
     if (row) {
@@ -397,121 +392,41 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
     }
     if (!quiet) { tidy(); rebind(); relabel(); refreshRows(); }
   };
-  const statusActions = [];
 
-  const dial = (name, key, values, unit) => ({ type: 'range', name, values, get: () => loco.knobs[key], set: (v) => { loco.knobs[key] = v; }, label: () => `${name} ${loco.knobs[key]}${unit}` });
-  const flip = (knob) => () => { loco.knobs[knob] = !loco.knobs[knob]; };
   const builtIns = [
-    ['sim', { key: ' ', immediate: true, name: 'Pause', label: () => (state.paused ? 'Resume' : 'Pause'), run: () => { state.paused = !state.paused; ctx.commands?.pause(state.paused); } }],
-    ['sim', { key: 'r', immediate: true, name: 'Reload', label: () => 'Reload', run: () => location.reload() }],
-    ...(ctx.snails ? [['sim', { name: 'Spawn snail', label: () => 'Spawn snail', run: () => { const s = ctx.snails.spawn({ force: true }); say(s ? `spawned ${s.id} on ${s.surface} (${ctx.snails.list.length})` : 'max snails reached'); } }]] : []),
-    ...(loco ? [['sim', { key: 'w', name: 'Wander', switch: 'wander', on: () => !!loco.knobs.wander, label: () => (loco.knobs.wander ? 'Wander: on' : 'Wander: off'), run: flip('wander') }]] : []),
-    ...(!bench ? [['poke', { key: 't', name: 'Tip her', label: () => 'Tip her', run: () => { mantle.tip(1.2); arms?.handReset(); } }]] : []),
-    ...(loco ? [['poke', { name: 'Flip her', label: () => 'Flip her', run: () => { mantle.tip(2.9); arms?.handReset(); } }]] : []),
-    ['poke', { key: 'a', name: 'Reach toys', label: () => 'Reach toys', run: () => arms.reachNearestToys(toys) }],
-    ['poke', { key: 'l', name: 'Look at a toy', label: () => 'Look at a toy', run: () => ctx.attention?.lookAndReach(), disabled: !ctx.attention }],
-    ['poke', { key: 'i', name: 'Arms idle', label: () => 'Arms idle', run: () => arms.idle() }],
-    ['poke', { key: 'f', name: 'Fetch held', label: () => 'Fetch held', run: () => arms.fetchHolding() }],
-    ['poke', { key: 'g', name: 'Grip/let go', label: () => (arms.episodes.some((e) => e?.commanded) ? 'Let go' : 'Grip/let go'), run: () => say(`grip: ${arms.toggleGrip()}`) }],
-    ['poke', { key: 'z', name: 'Resting/awake', label: () => (arms.resting ? 'Arms: resting' : 'Arms: awake'), run: () => { arms.resting = !arms.resting; } }],
+    ['sim', { key: ' ', name: 'Pause', label: () => (state.paused ? 'Resume' : 'Pause'), run: () => { state.paused = !state.paused; if (!state.paused) state.resumes++; pause(state.paused); } }],
+    ['sim', { key: 'r', name: 'Reload', label: () => 'Reload', run: () => location.reload() }],
     ['show', { key: 's', name: 'Suckers', label: () => (tank.suckerView?.visible ? 'Suckers: shown' : 'Suckers: hidden'), run: () => { if (tank.suckerView) tank.suckerView.visible = !tank.suckerView.visible; } }],
     ['show', { key: 'c', name: 'Capsules', switch: 'capsules', on: () => !!tank.armView?.capsules, label: () => (tank.armView?.capsules ? 'Capsules: shown' : 'Capsules: hidden'), run: () => { if (tank.armView) tank.armView.capsules = !tank.armView.capsules; } }],
-    ['show', { key: 'd', name: 'Density tint', label: () => (ctx.water?.knobs.tint ? 'Density tint: on' : 'Density tint: off'), run: () => ctx.water?.setTint(!ctx.water.knobs.tint) }],
-    ['rod', { key: 'e', name: 'Muscles', switch: 'muscle', on: () => !!arms.knobs.muscle, label: () => (arms.knobs.muscle ? 'Muscles: on' : 'Muscles: off'), run: () => { arms.knobs.muscle = arms.knobs.muscle ? 0 : 1; } }],
-    ['aim', { type: 'range', name: 'Held toy off her skin', values: [-1, 0, 0.004, 0.008, 0.015], get: () => arms.knobs.toyBodyClear, set: (v) => { arms.knobs.toyBodyClear = v; }, label: () => (arms.knobs.toyBodyClear < 0 ? 'Held toy off her skin: off' : `Held toy off her skin ${Math.round(arms.knobs.toyBodyClear * 1000)} mm`) }],
-    ...(!bench ? [
-      ['body', {
-        key: 'm', name: 'Drive mode', switch: 'drive', label: () => `Drive: ${mantle.drive}`,
-        value: () => (mantle.drive === 'force' ? '' : mantle.drive), pick: (v) => mantle.setDrive(v || 'force'),
-        run: () => mantle.setDrive(DRIVES[(DRIVES.indexOf(mantle.drive) + 1) % DRIVES.length]),
-      }],
-      ['body', {
-        key: 'b', name: 'Breathing', row: 'sw-body', on: () => mantle.knobs.breathDepth > 0, rowLabel: 'Breathing', label: () => `Breathing: ${mantle.knobs.breathDepth > 0 ? 'on' : 'off'}`,
-        run: () => {
-          if (mantle.knobs.breathDepth > 0) { breathDepth = mantle.knobs.breathDepth; mantle.knobs.breathDepth = 0; }
-          else mantle.knobs.breathDepth = breathDepth;
-        },
-      }],
-      ['body', { type: 'range', name: 'Water she drags', values: [0, 0.5, 1, 2, 4], get: () => mantle.knobs.addedMass, set: (v) => { mantle.knobs.addedMass = v; }, label: () => `Water she drags ${mantle.knobs.addedMass}× her mass` }],
-      ['body', { type: 'range', name: 'Water on her turning', values: [0, 2, 5, 10, 20], get: () => mantle.knobs.addedSpin, set: (v) => { mantle.knobs.addedSpin = v; }, label: () => `Water on her turning ${mantle.knobs.addedSpin}×` }],
-    ] : []),
-    ...(loco ? [
-      ['righting', { name: 'Righting', row: 'sw-move', on: () => !!loco.knobs.rightOn, rowLabel: 'Righting reflex', label: () => `Righting: ${loco.knobs.rightOn ? 'on' : 'off'}`, run: flip('rightOn') }],
-      ...[
-        ['Righting pull', 'rightN', [0, 0.6, 1.2, 2, 3], ' N'], ['Righting from', 'rightDot', [0, 0.17, 0.34, 0.5], ''],
-        ['Righting done at', 'rightDone', [0.7, 0.85, 0.95], ''], ['Righting after', 'rightAfter', [0, 0.25, 0.5, 1], ' s'],
-        ['Righting reach', 'rightReach', [0.02, 0.04, 0.06, 0.1], ' m'], ['Righting ramp', 'rightRamp', [0, 1.5, 3, 6], ' s'],
-        ['Righting tries another way', 'rightSwap', [1.5, 3, 5], ' s'], ['Righting gives up', 'rightMax', [6, 12, 20], ' s'],
-        ['Righting rests', 'rightRest', [2, 4, 8], ' s'], ['Righting near a surface', 'rightNear', [0.08, 0.12, 0.16], ' m'],
-        ['Righting below', 'rightHigh', [0.2, 0.3, 0.4], ' m'], ['Righting lets a lean be after', 'rightStill', [0.75, 1.5, 3], ' s'],
-        ['Righting waits while she rises at', 'rightRise', [0.15, 0.3, 0.6, 10], ' /s'], ['Righting lets a hold go every', 'rightLetGo', [0, 0.1, 0.2], ' s'],
-        ['Righting eases off over', 'rightFade', [0, 0.2, 0.4, 0.8], ' s'],
-      ].map((d) => ['righting', dial(...d)]),
-      ['recruit', { name: 'Recruit', switch: 'recruit', on: () => !!loco.knobs.recruit, label: () => (loco.knobs.recruit ? 'Recruit: on' : 'Recruit: off'), run: flip('recruit') }],
-      ...[
-        ['Recruit every', 'recruitEvery', [0.1, 0.25, 0.5, 1], ' s'], ['Incumbent bonus', 'keepBonus', [0, 0.1, 0.2, 0.4], ''],
-        ['Tenure', 'tenureMin', [0, 0.5, 1, 2], ' s'], ['Resume within', 'resumeWindow', [0.5, 1, 2, 4], ' s'],
-        ['Stroke stagger', 'strokeStagger', [0, 0.075, 0.15, 0.3], ' s'], ['Stroke jitter', 'recruitJitter', [0, 0.05, 0.1, 0.2], ' s'],
-        ['Pool initiative', 'restInitiative', [0.2, 0.4, 0.7, 1], ''], ['Feelers', 'feelers', [0, 1, 2, 3], ''],
-        ['Break past', 'breakSalience', [0.4, 0.6, 0.8, 1.01], ''], ['Break lasts', 'breakMax', [1, 2, 3, 5], ' s'],
-        ['Breaks a minute', 'breakRate', [0, 1, 2, 4], ''], ['Break reach holds', 'breakHold', [0, 0.25, 0.5, 1], ' s'],
-      ].map((d) => ['recruit', dial(...d)]),
-      ['strokes', { type: 'range', name: 'Stroke lets go at', values: [0, 1.35, 1.4, 1.45], get: () => loco.knobs.strokeSpan, set: (v) => { loco.knobs.strokeSpan = v; }, label: () => (loco.knobs.strokeSpan > 0 ? `Stroke lets go at ${loco.knobs.strokeSpan}×` : 'Stroke lets go at: the pop') }],
-      ['strokes', { type: 'range', name: 'Stroke fade', values: [0, 0.1, 0.2, 0.3, 0.5], get: () => loco.knobs.strokeFade, set: (v) => { loco.knobs.strokeFade = v; }, label: () => (loco.knobs.strokeFade > 0 ? `Stroke fade ${loco.knobs.strokeFade} s` : 'Stroke fade: off') }],
-      ['strokes', { name: 'Rest quiet', row: 'sw-move', on: () => !!loco.knobs.restQuiet, rowLabel: 'Resting arms stay quiet', label: () => `Rest quiet: ${loco.knobs.restQuiet ? 'on' : 'off'}`, run: flip('restQuiet') }],
-      ['strokes', { name: 'Turns on her feet', row: 'sw-rest', on: () => !!loco.knobs.feetCouple, rowLabel: 'Turns on her feet', label: () => `Turns on her feet: ${loco.knobs.feetCouple ? 'on' : 'off'}`, run: flip('feetCouple') }],
-      ['strokes', dial('Feet turn rate', 'feetRate', [0.25, 0.5, 1, 2], ' rad/s')],
-      ['strokes', dial('Feet turn gain', 'feetGain', [0.5, 1, 2, 4], ' per second')],
-    ] : []),
+    ...(about.rods && !bench ? [['show', { key: 'o', name: 'Ghost', label: () => (tank.armView?.ghost ? 'Ghost: shown' : 'Ghost: hidden'), run: () => { if (tank.armView) tank.armView.ghost = !tank.armView.ghost; } }]] : []),
   ];
 
   head.append(...headActions.map(control));
   legendAction.button.setAttribute('aria-controls', legend.id || (legend.id = 'panel-keys'));
   legendAction.button.setAttribute('aria-expanded', 'false');
-  for (const [id, a] of builtIns) add(id, a, true);
-  for (const [id, a] of queued.splice(0)) add(id, a, true);
-  attach = add;
+  for (const [id, a] of [...builtIns, ...desk.actions.map((a) => [a.section, a])]) add(id, a, true);
+  takeControls(add);
 
-  /* Rebuild on registry changes to include late scenario registrations. */
-  const built = new Map();
-  const syncScenarios = () => {
-    if (!loco && !bench) return;
-    const keyed = groupFor('scenarios'), unkeyed = groupFor('checks'), focused = document.activeElement;
-    const focusedName = [...keyed.scen, ...unkeyed.scen].find((a) => a.button === focused)?.sc.name;
-    const scs = scenarioList().filter((sc) => !!sc.bench === !!bench && (!sc.world || sc.world === ctx.world)).sort((x, y) => (x.key ? 0 : 1) - (y.key ? 0 : 1) || String(x.key ?? '').localeCompare(String(y.key ?? '')));
-    const scen = scs.map((sc) => {
-      const prev = built.get(sc.name);
-      if (prev?.sc === sc) return prev;
+  if (about.scenarios) {
+    const listed = desk.scenarios.filter((sc) => sc.bench === bench && (!sc.world || sc.world === about.world)).sort((x, y) => (x.key ? 0 : 1) - (y.key ? 0 : 1) || String(x.key ?? '').localeCompare(String(y.key ?? '')));
+    for (const sc of listed) {
+      const g = groupFor(sc.key ? 'scenarios' : 'checks');
       const a = {
-        sc, immediate: true, key: sc.key, name: sc.label, disabled: !sc.run, label: () => (isRunning() === sc.name ? `${sc.label}…` : sc.label),
+        key: sc.key, name: sc.label, disabled: !sc.run, label: () => (desk.running === sc.name ? `${sc.label}…` : sc.label),
         run: async () => {
-          if (!sc.run || isRunning()) return;
+          if (!sc.run || desk.busy) return;
           say(`${sc.label}: running`);
-          try { const r = await tank.scenario(sc.name); console.log(sc.name, r); say(`${sc.label}: ${r.passed ? 'PASS' : r.passed === false ? 'FAIL' : 'done'}${r.note ? ` (${r.note})` : ''}`); }
+          try { const r = await desk.scenario(sc.name); console.log(sc.name, r); say(`${sc.label}: ${r.passed ? 'PASS' : r.passed === false ? 'FAIL' : 'done'}${r.note ? ` (${r.note})` : ''}`); }
           catch (err) { say(`${sc.label}: ${err.message}`); }
         },
       };
-      control(a);
-      built.set(sc.name, a);
-      return a;
-    });
-    for (const [g, list] of [[keyed, scen.filter((a) => a.key)], [unkeyed, scen.filter((a) => !a.key)]]) {
-      g.scen = list;
-      g.box.replaceChildren(...g.actions.map((a) => a.el), ...list.map((a) => a.el));
+      g.scen.push(a);
+      g.box.append(control(a));
     }
-    tidy();
-    rebind();
-    relabel();
-    // Restore focus after replacing scenario buttons.
-    const target = focusedName ? built.get(focusedName)?.button : focused;
-    if (target?.isConnected && target !== document.activeElement) target.focus();
-  };
-  let syncQueued = false;
-  onRegister(() => { if (!syncQueued) { syncQueued = true; queueMicrotask(() => { syncQueued = false; syncScenarios(); }); } });
-  syncScenarios();
+  }
 
-  if (brainTab && brainDiag) {
-    brainDiag.mount(brainTab.pane);
+  if (brainTab && brainView) {
+    brainView.mount(brainTab.pane);
     for (const node of [...brainTab.pane.children].sort((x, y) => rankOf(x) - rankOf(y))) brainTab.pane.append(node);
   }
   for (const d of el.querySelectorAll('details[data-section]:not(.sec)')) {
@@ -542,36 +457,6 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
     fire(a);
   });
 
-  const deg = (r) => `${Math.round((r * 180) / Math.PI)}°`;
-  const suckerText = (r) => `${Math.round(r.share * 100)}%${r.holds ? ` ${r.hard ? 'HARD ' : ''}${r.holds}` : r.tastes ? ` ~${r.tastes}` : ''}`;
-  const lines = (f) => ({
-    render: () => `Render   frame ${f.mean.toFixed(1)} ms   p95 ${f.p95.toFixed(1)}`,
-    physics: () => `Physics  step ${f.s.mean.toFixed(2)} ms   p95 ${f.s.p95.toFixed(2)}   dropped ${phys.dropped.toFixed(2)} s`,
-    script: () => `Script   tick ${f.s.js.mean.toFixed(2)} ms   p95 ${f.s.js.p95.toFixed(2)}   arms ${f.am.mean.toFixed(2)}`,
-    'bench-physics': () => `Physics  step ${f.s.mean.toFixed(2)} ms   p95 ${f.s.p95.toFixed(2)}   tick ${f.s.js.mean.toFixed(2)} ms   arms ${f.am.mean.toFixed(2)}`,
-    body: () => { const h = mantle.health(); return `Body     volume ${h.volume.toFixed(2)}   strain ${h.strainMax.toFixed(2)}   tilt ${deg(h.tilt)}${h.nan ? `   NaN ${h.nan}` : ''}`; },
-    heading: () => `Heading  ${deg(pose.yaw)}${pose.turning ? ', turning' : ''}   breath ${mantle.knobs.breathDepth > 0 ? `${Math.round(mantle.pace?.rate ?? mantle.knobs.breathRate)}/min, breathing ${inhaling ? 'in' : 'out'}` : 'held'}`,
-    attend: () => `Attend   ${ctx.attention?.describe() ?? '–'}`,
-    brain: () => ctx.brain?.describe() ?? [],
-    gait: () => `Gait     ${loco ? `${loco.describe()}   ${loco.stats().mean.toFixed(3)} ms` : '–'}`,
-    assign: () => `Assign   ${loco ? loco.describeAssign() : '–'}`,
-    go: () => `Go       ${loco?.goMode ? loco.goMode.describe() : '–'}`,
-    arms: () => `Arms     ${arms.records.state.map((r, i) => `${i} ${r.label}`).join('  ')}`,
-    // Assignments have a separate line so frequent updates leave room for other events.
-    events: () => `Events   ${arms.records.recent(-1, 24).filter((e) => e.kind !== 'assign').slice(-3).map((e) => eventText(e)).join('  ·  ') || '–'}`,
-    muscles: () => (arms.knobs.muscle ? muscleLine(arms) : []),
-    rods: () => ctx.rods?.describe() ?? [],
-    'sucker-lines': () => ctx.suckers?.describe() ?? [],
-    suckers: () => `Suckers  ${arms.suckerReport().map((r, i) => `${i} ${suckerText(r)}`).join('  ')}`,
-    tasted: () => `Tasted   ${arms.lastTaste ? `arm ${arms.lastTaste.arm} seg ${arms.lastTaste.seg} ${arms.lastTaste.taste} (${arms.lastTaste.tag})  salience ${arms.lastTaste.salience.toFixed(2)}${arms.lastTaste.idle ? '  idle' : ''}   ${arms.tastes.length} touching` : '–'}`,
-    water: () => `Water    ${ctx.water?.enabled ? `on, surface ${ctx.water.knobs.surfaceY} m, ${(f.s.water?.mean ?? 0).toFixed(3)} ms` : 'off (?water=0)'}${ctx.water?.knobs.tint ? '   tint: pale = floats or near neutral, darker = denser' : ''}`,
-    snails: () => (ctx.snails ? `Snails   ${ctx.snails.describe()}` : []),
-    bench: () => bench.describe(),
-    arm: () => { const rec = arms.records.state[f.slot]; return `Arm      ${rec.label}${rec.reason ? ` (${rec.reason})` : ''}${arms.resting ? ', resting' : ''}`; },
-    'bench-events': () => `Events   ${arms.records.recent(f.slot, 3).map((e) => eventText(e, false)).join('  ·  ') || '–'}`,
-    'bench-suckers': () => `Suckers  ${arms.suckerReport().map(suckerText).join('  ')}`,
-  });
-
   return {
     state,
     add: (id, action) => add(id, action),
@@ -585,33 +470,27 @@ export function createPanel({ el, readout, controls, ctx, tank, toys, seed, say,
       d.open = true;
       return true;
     },
+    acted,
+    /* The simulation's answer to the last look. */
+    answered(seen) {
+      if (brainView) brainView.show(seen.brain);
+      text = seen.lines;
+      refreshRows();
+      if (!open()) return;
+      relabel();
+      write();
+    },
     /* Call once per drawn frame. */
     frame(now) {
       if (lastFrame) gaps[gapCount++ % FRAMES] = now - lastFrame;
       lastFrame = now;
-      if (mantle.exhale !== lastExhale) { inhaling = mantle.exhale < lastExhale; lastExhale = mantle.exhale; }
       if (now < textAt) return;
       textAt = now + 250;
       const n = Math.min(gapCount, FRAMES), sorted = Array.from(gaps.subarray(0, n)).sort((x, y) => x - y);
-      const mean = n ? sorted.reduce((x, y) => x + y, 0) / n : 0, p95 = n ? sorted[Math.min(n - 1, Math.floor(n * 0.95))] : 0;
+      mean = n ? sorted.reduce((x, y) => x + y, 0) / n : 0; p95 = n ? sorted[Math.min(n - 1, Math.floor(n * 0.95))] : 0;
       fps.textContent = mean ? String(Math.round(1000 / mean)) : '–';
       showPaused();
-      refreshRows();
-      if (brainDiag) {
-        if (!el.classList.contains('collapsed') && active === brainTab) brainDiag.update();
-        else brainDiag.track();
-      }
-      if (el.classList.contains('collapsed')) return;
-      relabel();
-      const backend = document.documentElement.dataset.backend ?? '?';
-      strip.textContent = bench ? `${backend} · seed ${seed} · bench, arm ${bench.index}` : `${backend} · seed ${seed} · ${ctx.world} · ${mantle.shell.count} verts · ${mantle.drive} drive`;
-      const status = statusActions.filter((a) => a.status && a.home === active);
-      if (readoutBox) readoutBox.hidden = !active || (!active.readout.length && !status.length);
-      if (!active || (readoutBox && (readoutBox.hidden || !readoutBox.open))) return;
-      const f = { mean, p95, s: phys.stats(), am: arms.stats(), slot: bench ? Math.max(0, arms.slotOf(bench.index)) : 0 }, L = lines(f);
-      const out = active.readout.flatMap((id) => L[id]?.() ?? []);
-      for (const a of status) { const text = a.status(); if (text) out.push(`${a.name.padEnd(8)} ${text}`); }
-      readout.textContent = out.join('\n');
+      look();
     },
   };
 }

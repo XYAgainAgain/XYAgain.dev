@@ -1,4 +1,4 @@
-import { TANK } from '../config.js';
+import { TANK, WAVE_GRID } from '../config.js';
 import { VISUAL_KNOBS } from '../water/water-core.js';
 import { WaterObstacles } from '../water/obstacles.js';
 import { Circulation } from '../water/currents.js';
@@ -17,28 +17,31 @@ export function createCommands(ctx, seed) {
         pending.splice(i, 1);
         run(record);
         record.applied = ctx.phys.stepTotal;
+        commands.done?.(record);
       }
       if (paused) ctx.flow?.refresh();
     } finally { applying = false; }
   }
-  return {
-    seed, epoch: ctx.brain?.epoch, flush, resumes: 0,
+  /* `work[kind](command)` does each kind of plain-data command, and `done(command)` hears once it has. */
+  const commands = {
+    seed, epoch: ctx.brain?.epoch, flush, done: null,
+    work: { away: ({ epoch }) => { if (ctx.brain) ctx.brain.awayEpoch = epoch; } },
     boundary() { flush(); open = ctx.phys.stepTotal + 2; },
     get log() { return log.length < capacity ? log.slice() : log.slice(next).concat(log.slice(0, next)); },
     pause(value) {
-      if (paused && !value) this.resumes++;
       paused = value;
       if (paused) flush();
     },
-    send(input, run, { preview = false, merge = input.kind === 'drag' ? 'drag' : null } = {}) {
+    send(input, run = commands.work[input.kind], { preview = input.kind === 'control', merge = input.merge ?? (input.kind === 'drag' ? 'drag' : null) } = {}) {
       const tick = Math.max(ctx.phys.stepTotal + 1, open);
       const last = log[(next + capacity - 1) % capacity];
+      let merged = 0;
       // Merge only adjacent same-kind inputs so intervening clicks or resets see earlier state.
       if (merge && merge === lastMerge && last?.tick === tick && !applying) {
-        if (last.applied === null) pending.pop();
+        if (last.applied === null) merged = (pending.pop().record.merged ?? 0) + 1;
         next = (next + capacity - 1) % capacity;
       }
-      const record = { ...input, tick, sequence: sequence++, applied: null };
+      const record = { ...input, tick, sequence: sequence++, applied: null, ...(merged && { merged }) };
       log[next] = record;
       next = (next + 1) % capacity;
       lastMerge = merge;
@@ -46,14 +49,12 @@ export function createCommands(ctx, seed) {
       if (paused) flush();
       return record;
     },
-    away(duration, epoch) {
-      if (ctx.brain && duration > 2000) this.send({ kind: 'away', duration, epoch }, (event) => { ctx.brain.awayEpoch = event.epoch; });
-    },
   };
+  return commands;
 }
 
 export function buildCurrents({ phys, arms, water }, seed) {
-  const { w: width, d: depth } = TANK, nx = 128, nz = Math.round(nx * depth / width);
+  const { w: width, d: depth } = TANK, { nx, nz } = WAVE_GRID;
   const grid = { width, depth, nx, nz, dx: width / (nx - 1), dz: depth / (nz - 1), solid: new Uint8Array(nx * nz) };
   const knobs = { ...VISUAL_KNOBS, sourceX: -width / 2 + 0.08, sourceZ: -depth / 2 + 0.06 };
   const obstacles = new WaterObstacles(phys, grid);
@@ -67,8 +68,8 @@ export function buildCurrents({ phys, arms, water }, seed) {
   return { knobs, obstacles, currents, refresh, rebuild() { obstacles.invalidate(); refresh(); } };
 }
 
-// Shared by page and Node harness.
-export function makePreTick({ bench = null, brain, attention, pose, loco, den, mantle, snails, arms, phys, sand, ctx, after = null, post = null, bodyParts = null }) {
+// Shared by the live tank and the Node harness.
+export function makePreTick({ bench = null, brain, attention, pose, loco, den, mantle, snails, arms, phys, sand, ctx, after = null, post = null }) {
   const preTick = (dt) => {
     ctx.commands?.boundary();
     if (bench) bench.tick(dt);
@@ -92,10 +93,8 @@ export function makePreTick({ bench = null, brain, attention, pose, loco, den, m
     ctx.probe?.(dt);
     if (after) for (const f of after) f(dt);
   };
-  preTick.parts = bodyParts;
   preTick.postStep = (dt, tick) => {
     mantle.sync();
-    preTick.parts?.advance(attention, dt);
     if (post) for (const f of post) f(dt, tick);
   };
   return preTick;

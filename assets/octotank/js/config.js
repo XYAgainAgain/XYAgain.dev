@@ -1,6 +1,8 @@
 // Interior in meters.
 export const TANK = { w: 2.0, h: 1.0, d: 1.0 };
 export const WALL = 0.05;
+// Points across and deep, shared by the simulation's grids and the drawing's.
+export const SAND_GRID = { nx: 256, nz: 128 }, WAVE_GRID = { nx: 128, nz: 64 };
 export const FIXED_DT = 1 / 60;
 // Drop time beyond the substep cap to keep long frames from compounding.
 export const MAX_SUBSTEPS = 2;

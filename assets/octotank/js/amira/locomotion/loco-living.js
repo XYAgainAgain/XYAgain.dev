@@ -1,7 +1,7 @@
 import { GESTURE_KNOBS, GestureClock, kindsFor, armWeight, cutGesture } from '../arms/arm-gesture-core.js';
 import { ROLE } from './locomotion-core.js';
 import { slipping } from './loco-perch-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 
 // Run after locomotion so gesture seal requests apply last.

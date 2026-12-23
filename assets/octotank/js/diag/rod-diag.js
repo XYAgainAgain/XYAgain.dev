@@ -1,4 +1,4 @@
-import { section } from './panel.js';
+import { section } from './sections.js';
 
 export const WRENCH_WINDOW = 1800;
 
@@ -59,7 +59,7 @@ export function worstOf(stats, f) {
 }
 
 export class RodDiag {
-  constructor(arms, { view = () => null, limp = 0.15, holdLocked = false } = {}) {
+  constructor(arms, { view = null, limp = 0.15, holdLocked = false } = {}) {
     this.arms = arms;
     this.slots = arms.rods.map((r, s) => (r ? s : -1)).filter((s) => s >= 0);
     this.stats = this.slots.map(() => ({ tipLag: 0, shapeRms: 0, shapeMax: 0, rootN: 0, rootNm: 0, kinetic: 0, speedMax: 0 }));
@@ -148,7 +148,7 @@ export class RodDiag {
   _controls(view, holdLocked) {
     const A = this.arms, k = A.rodKnobs, on = this.slots.length > 0;
     section('rod-debug').add({ key: '5', name: 'Limp', label: () => (this.limp ? 'Limp: on' : 'Limp: off'), run: () => this.setLimp(!this.limp), disabled: !on });
-    section('show').add({ key: 'o', name: 'Ghost', label: () => (view()?.ghost ? 'Ghost: shown' : 'Ghost: hidden'), run: () => { const v = view(); if (v) v.ghost = !v.ghost; }, disabled: !on });
+    if (view) section('show').add({ key: 'o', name: 'Ghost', label: () => (view()?.ghost ? 'Ghost: shown' : 'Ghost: hidden'), run: () => { const v = view(); if (v) v.ghost = !v.ghost; }, disabled: !on });
     if (this.slots.length > 1) section('rod').add({ key: 'y', name: 'Rod in detail', label: () => `Detail: arm ${this.picked}`, run: () => { this.pick = (this.pick + 1) % this.slots.length; } });
     section('rod-debug').add({ key: 'k', name: 'Rest source', label: () => `Rest: ${k.rest}`, run: () => { k.rest = k.rest === 'bends' ? 'chain' : k.rest === 'chain' ? 'targets' : 'bends'; }, disabled: !on });
     section('rod-debug').add({ key: 'p', name: 'Contact hold', label: () => `Hold: ${A.shadow ? 'its arm' : k.hold}`, run: () => { k.hold = k.hold === 'rod' ? 'ghost' : k.hold === 'ghost' ? 'off' : 'rod'; }, disabled: !on || holdLocked || A.shadow });

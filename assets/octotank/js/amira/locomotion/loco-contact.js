@@ -1,6 +1,6 @@
 import { ContactReading } from './contact-core.js';
 import { segAtArc } from './locomotion-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 /* Updates loco.contact after gait and jet each tick; ?hybrid=0 disables. */
 export function installContact(loco, jet = loco.jetMode) {

@@ -2,7 +2,7 @@ import { createRng, deriveSeed } from '../../../pond/js/rng.js';
 
 export const SAND_KNOBS = {
   seed: 420, depth: 0.05, unevenness: 0.01, limit: 0.04, minimum: 0.01,
-  tileSize: 0.35, relief: 0.45, strength: 1.5, healHalfLife: 60, slump: 1,
+  strength: 1.5, healHalfLife: 60, slump: 1,
   intentHalfLife: 86400,   // s; intentional digs (dens) heal at this rate
 };
 // m above bed counted as touching

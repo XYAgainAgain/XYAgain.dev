@@ -1,5 +1,5 @@
 export const joltDebug = (params) => params.get('joltdebug') === '1';
-export const wantWebGL = (params, firefox) => params.get('gl') === '1' || (firefox && params.get('gl') !== '0');
+export const wantWebGL = (params, faster) => params.get('gl') === '1' || (faster && params.get('gl') !== '0');
 export const legacyPaneOn = (params) => params.get('pane') === 'legacy';
 
 export function sandLook(sand, params, legacy) {
@@ -8,6 +8,7 @@ export function sandLook(sand, params, legacy) {
 }
 
 export const sandTexture = (params) => ([256, 512, 1024].includes(+params.get('sandtex')) ? +params.get('sandtex') : 1024);
+export const threadOn = (params) => params.get('thread') !== '0';
 export const rockLightOn = (params) => params.get('rocklight') !== '0';
 export const rockLookOn = (params) => params.get('rocklook') !== '0';
 export const contactOn = (params) => params.get('contact') !== '0';
@@ -40,6 +41,7 @@ export const VIEW_SWITCH_INFO = {
   triplanar: { group: 'sw-view', label: 'Sand mapping', pick: [['', 'On', 'on'], ['walls', 'Walls'], ['0', 'Off']] },
   pane: { group: 'sw-view', label: 'Look', pick: [['', 'Current', 'current'], ['legacy', 'Legacy']] },
   sandtex: { group: 'sw-view', label: 'Sand texture size', pick: [['', '1024', '1024'], ['512', '512'], ['256', '256']] },
+  thread: { group: 'sw-setup', label: 'Physics on a separate thread' },
   gl: { group: 'sw-view', label: 'Renderer', pick: [['', 'Auto'], ['0', 'WebGPU'], ['1', 'WebGL2']] },
   girth: { group: 'sw-view', label: 'Arm girth', shown: true },
   bench: { group: 'sw-setup', label: 'Page', pick: [['', 'Her tank'], ['arm', 'Arm bench']] },

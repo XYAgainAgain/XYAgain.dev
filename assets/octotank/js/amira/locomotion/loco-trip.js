@@ -1,6 +1,6 @@
 import { segmentClearance, routeFoot, flatLength } from './swim-route-core.js';
 import { clamp } from './loco-travel-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 /* One route for a routed trip: the straight-crawl test, the crawl that follows the swim's route out from behind rock, and the mantle's measured share of a swim's breath that prices it. ?onetrip=0 (or ?hybrid=0) turns it off. */
 

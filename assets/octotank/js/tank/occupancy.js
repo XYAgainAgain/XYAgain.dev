@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uniform, texture, positionWorld, vec2, vec3, vec4, float, If, select, mix, smoothstep } from 'three/tsl';
 import { TANK } from '../config.js';
-import { section } from '../diag/panel.js';
+import { section } from '../diag/sections.js';
 import { OCCUPANCY_KNOBS, CONTACT_SHAPE, ROOF_MARGIN, occupancySize, bakeRoofs } from './occupancy-core.js';
 
 export const OCCUPANCY_LAYER = 5;

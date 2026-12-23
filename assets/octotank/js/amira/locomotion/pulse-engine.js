@@ -4,10 +4,9 @@ import { breathWeights, vertexAreas } from '../body/mantle-core.js';
 
 /* Jet and crawl assist share one engine; a jet holds the crawl off. */
 export class PulseEngine {
-  constructor(mantle, k, { parts = null } = {}) {
+  constructor(mantle, k) {
     this.mantle = mantle;
     this.k = k;
-    this.parts = parts;
     this.debt = new OxygenDebt(k);
     this.clock = new PulseClock(k);
     this.kind = 'jet';         // 'jet' | 'swim' | 'assist'; only 'jet' caps a squeeze at vJetMax
@@ -178,10 +177,9 @@ export class PulseEngine {
 
   /* Outflow points opposite unit push `u`. Null returns it to rest. */
   aim(u) {
-    if (!u) { this.siphonDir = null; this.parts?.aimSiphon?.(null); return; }
+    if (!u) { this.siphonDir = null; return; }
     const d = this.siphonDir = this.siphonDir ?? [0, 0, 0];
     d[0] = -u[0]; d[1] = -u[1]; d[2] = -u[2];
-    this.parts?.aimSiphon?.(d);
   }
 
   endBreath() {

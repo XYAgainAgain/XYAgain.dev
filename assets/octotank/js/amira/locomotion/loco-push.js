@@ -1,7 +1,7 @@
 import { PUSH_KNOBS, holdList, holdsPass, pushShare, pushAccel } from './loco-push-core.js';
 import { smoothstep, rayHit } from './loco-jet-core.js';
 import { GRAVITY } from '../../config.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 const FACE_COS = 0.7, FACE_GAP = 0.02, UP = [0, 1, 0];
 

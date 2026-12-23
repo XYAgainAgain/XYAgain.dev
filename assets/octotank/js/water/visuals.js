@@ -1,32 +1,26 @@
-import { TANK } from '../config.js';
-import { section } from '../diag/panel.js';
-import { Waves, Flow } from './water-core.js';
+import { TANK, WAVE_GRID } from '../config.js';
+import { section } from '../diag/sections.js';
+import { Waves, Flow, VISUAL_KNOBS } from './water-core.js';
+import { WATER_KNOBS } from './buoyancy-core.js';
 import { Surface } from './surface.js';
 import { Particles } from './particles.js';
 import { Breaches } from './breaches.js';
 import { Displacements } from '../tank/toy-ripples.js';
 
 export class WaterVisuals {
-  constructor({ renderer, scene, camera, ctx, jet, seed, enabled = true, occupancy = null, rockLight = null }) {
-    Object.assign(this, { renderer, scene, camera, ctx, jet });
-    this.knobs = ctx.flow.knobs;
+  /* Still water, enough to build its shaders. `fill` brings the rest. */
+  constructor({ renderer, scene, camera, enabled = true, occupancy = null, rockLight = null }) {
+    Object.assign(this, { renderer, scene, camera });
+    this.knobs = { ...VISUAL_KNOBS };
     for (const key of ['reflectionHz', 'refractionHz']) Object.defineProperty(this.knobs, key, {
       enumerable: true, get: () => this.knobs.opticsHz, set: (value) => { this.knobs.opticsHz = value; },
     });
     this.enabled = enabled;
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    const { obstacles, currents } = ctx.flow;
-    this.obstacles = obstacles; this.currents = currents;
-    const { nx, nz } = currents.waves;
-    this.waves = new Waves(TANK.w, TANK.d, nx, nz);
-    this.waves.setObstacles(obstacles.mask);
-    this.generation = obstacles.bakes;
-    this.breaches = new Breaches(ctx.mantle, ctx.arms, this.waves);
-    this.displacements = new Displacements(ctx.julia ? [...ctx.toys, ctx.julia.entry] : ctx.toys, this.waves);
-    if (enabled && !this.reduced.matches) for (let i = 0; i < 960; i++) this.waves.advance(1 / 120, this.knobs);
+    this.waves = new Waves(TANK.w, TANK.d, WAVE_GRID.nx, WAVE_GRID.nz);
     this.flow = new Flow(TANK.w, TANK.h, TANK.d);
-    this.surface = new Surface(renderer, scene, camera, this.waves, ctx.water.knobs.surfaceY, this.knobs, { occupancy, rockLight });
-    this.particles = new Particles(this.surface.group, TANK.w, TANK.d, ctx.water.knobs.surfaceY, seed, this.knobs);
+    this.surface = new Surface(renderer, scene, camera, this.waves, WATER_KNOBS.surfaceY, this.knobs, { occupancy, rockLight });
+    this.particles = new Particles(this.surface.group, TANK.w, TANK.d, this.knobs);
     this.previous = new Float32Array(512 * 3);
     this.samples = new Float32Array(512 * 4);
     this.centroid = [0, 0, 0];
@@ -36,8 +30,6 @@ export class WaterVisuals {
     this.surface.setVisible(enabled);
     this.action = { key: 'v', name: 'Show/hide water', label: () => `Water: ${this.enabled ? 'shown' : 'hidden'}`, run: () => { if (!this.disposed) this.setVisible(!this.enabled); } };
     section('show').add(this.action);
-    this.maskAction = { immediate: false, name: 'Rebuild water mask', label: () => 'Rebuild water mask', run: () => this.rebuildMask() };
-    section('water-look').add(this.maskAction);
     this.qualityActions = [
       ['Reflection resolution', 'reflectionResolution', [128, 256, 384, 512, 1024, 2048, 4096], 'px'],
       ['Water optics rate', 'opticsHz', [5, 10, 15, 20, 30, 60, 120], 'Hz'],
@@ -48,11 +40,16 @@ export class WaterVisuals {
     for (const action of this.qualityActions) section('water-look').add(action);
   }
 
-  rebuildMask() {
-    if (this.disposed) return;
-    this.ctx.flow.rebuild();
-    this.uploadAt = -Infinity;
-    return { generation: this.obstacles.bakes, regions: this.currents.regions.length, bakeMs: this.obstacles.bakeMs };
+  /* Takes what's in the water: the mirror, whose flow shares these knobs. */
+  fill(ctx, seed) {
+    const { obstacles, currents } = ctx.flow, level = ctx.water.knobs.surfaceY;
+    Object.assign(this, { ctx, jet: ctx.jet, obstacles, currents });
+    this.waves.setObstacles(obstacles.mask);
+    this.generation = obstacles.bakes;
+    this.breaches = new Breaches(ctx.mantle, ctx.arms, this.waves);
+    this.displacements = new Displacements(ctx.julia ? [...ctx.toys, ctx.julia.entry] : ctx.toys, this.waves);
+    if (this.enabled && !this.reduced.matches) for (let i = 0; i < 960; i++) this.waves.advance(1 / 120, this.knobs);
+    this.particles.scatter(level, seed);
   }
 
   setVisible(on) {
@@ -138,10 +135,10 @@ export class WaterVisuals {
     this.metrics.updateMs += performance.now() - started; this.metrics.updates++;
   }
 
-  beforeRender(time) {
+  beforeRender(time, force = false) {
     if (!this.enabled) return;
     const started = performance.now(), before = this.surface.lastReflection;
-    this.surface.reflect(time);
+    this.surface.reflect(time, force);
     this.metrics.reflectionMs += performance.now() - started;
     if (before !== this.surface.lastReflection) this.metrics.reflections++;
   }
@@ -150,7 +147,6 @@ export class WaterVisuals {
     if (this.disposed) return;
     this.enabled = false; this.disposed = true;
     if (this.action.button) this.action.button.disabled = true;
-    if (this.maskAction.button) this.maskAction.button.disabled = true;
     for (const action of this.qualityActions) if (action.button) action.button.disabled = true;
     this.particles.dispose(); this.surface.dispose();
   }

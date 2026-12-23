@@ -44,6 +44,8 @@ export async function loadRockwork(src) {
   return decodeRockwork(file, await inflate(file.subarray(HEADER_BYTES, HEADER_BYTES + head.bodyBytes)));
 }
 
+export const shippedRockwork = () => loadRockwork(new URL('../../layout/rockwork.bin', import.meta.url));
+
 // Sync decode from pre-inflated `body` payload.
 export function decodeRockwork(file, body) {
   const head = readHeader(file);
@@ -69,17 +71,23 @@ export class Rockwork {
     this.cachedMesh = null; this.columns = null;
   }
 
-  distance(x, y, z, out) {
+  // `out` may be null. With r, on-grid points skip it unless r − distance beats best, or equals it under `ties`.
+  distance(x, y, z, out, r, best, ties = false) {
     const { nx, ny, nz, h } = this;
     const fx = (x - this.x0) / h, fy = (y - this.y0) / h, fz = (z - this.z0) / h;
-    if (!(fx >= 0 && fy >= 0 && fz >= 0 && fx <= nx - 1 && fy <= ny - 1 && fz <= nz - 1)) return this.offGrid(x, y, z, out);
+    if (!(fx >= 0 && fy >= 0 && fz >= 0 && fx <= nx - 1 && fy <= ny - 1 && fz <= nz - 1)) return this.offGrid(x, y, z, out ?? this.scratch);
     const f = this.codes, sxy = nx * ny;
     const i = fx < nx - 1 ? fx | 0 : nx - 2, j = fy < ny - 1 ? fy | 0 : ny - 2, k = fz < nz - 1 ? fz | 0 : nz - 2;
     const u = fx - i, w = fy - j, t = fz - k, b = i + nx * (j + ny * k);
     const c000 = f[b], c100 = f[b + 1], c010 = f[b + nx], c110 = f[b + nx + 1];
     const c001 = f[b + sxy], c101 = f[b + sxy + 1], c011 = f[b + sxy + nx], c111 = f[b + sxy + nx + 1];
     const x00 = c000 + (c100 - c000) * u, x10 = c010 + (c110 - c010) * u, x01 = c001 + (c101 - c001) * u, x11 = c011 + (c111 - c011) * u;
-    const y0 = x00 + (x10 - x00) * w, y1 = x01 + (x11 - x01) * w, val = y0 + (y1 - y0) * t;
+    const y0 = x00 + (x10 - x00) * w, y1 = x01 + (x11 - x01) * w, val = y0 + (y1 - y0) * t, distance = val * this.q;
+    if (!out) return distance;
+    if (r !== undefined) {
+      const pen = r - distance;
+      if (!(pen > best || (ties && pen === best))) return distance;
+    }
     // Trilinear blend of corner central differences for C⁰ normals across faces.
     const im = i > 0 ? i - 1 : 0, ip = i < nx - 2 ? i + 2 : nx - 1, jm = j > 0 ? j - 1 : 0, jp = j < ny - 2 ? j + 2 : ny - 1, km = k > 0 ? k - 1 : 0, kp = k < nz - 2 ? k + 2 : nz - 1;
     const dxa = 1 / (i + 1 - im), dxb = 1 / (ip - i), dya = 1 / (j + 1 - jm), dyb = 1 / (jp - j), dza = 1 / (k + 1 - km), dzb = 1 / (kp - k);
@@ -100,7 +108,7 @@ export class Rockwork {
     const l2 = nx1 * nx1 + ny1 * ny1 + nz1 * nz1;
     if (l2 > 1e-12) { const l = Math.sqrt(l2); out[0] = nx1 / l; out[1] = ny1 / l; out[2] = nz1 / l; }
     else { out[0] = 0; out[1] = 1; out[2] = 0; }
-    return val * this.q;
+    return distance;
   }
 
   // Clamped grid distance + offset; continuous at boundary and positive outside.

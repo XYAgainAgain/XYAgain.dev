@@ -1,16 +1,31 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uniform, texture3D, attribute, positionWorld, normalWorldGeometry, transformDirection, cameraViewMatrix, vec3, float, mix, smoothstep, fwidth } from 'three/tsl';
-import { section } from '../diag/panel.js';
-import { ROCK_LOOK_KNOBS, GRAIN_SIZE, buildGrain, buildFacets } from './rock-look-core.js';
+import { section } from '../diag/sections.js';
+import { ROCK_LOOK_KNOBS, GRAIN_SIZE, buildVolumes } from './rock-look-core.js';
 
 // Repeat sizes in m; the odd ratios keep the layers from lining up.
 const BROAD = 0.53, HEWN = 0.37, MID = 0.171, FINE = 0.047;
 // Stretches two layers along the basalt columns
 const COLUMN = 0.4;
 
+const WORKER_WAIT = 8000;   // ms
+
+/* Builds the volumes off the page's thread, or on it when the worker fails or stays silent. */
+export async function loadVolumes() {
+  let worker = null, timer = 0;
+  try {
+    return await new Promise((resolve, reject) => {
+      worker = new Worker(new URL('./rock-look-worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data }) => resolve(data);
+      worker.onerror = worker.onmessageerror = reject;
+      timer = setTimeout(reject, WORKER_WAIT);
+    });
+  } catch { return buildVolumes(); } finally { clearTimeout(timer); worker?.terminate(); }
+}
+
 /* Basalt for the baked rockwork. `rockLight` supplies the per-vertex shade; without it, crevices and edges stay plain. */
 export class RockLook {
-  constructor(rockLight = null, knobs = {}) {
+  constructor(rockLight = null, volumes = buildVolumes(), knobs = {}) {
     this.rockLight = rockLight;
     this.knobs = { ...ROCK_LOOK_KNOBS, ...knobs };
     const volume = (bytes) => {
@@ -21,7 +36,7 @@ export class RockLook {
       map.needsUpdate = true;
       return map;
     };
-    const grain = this.grain = volume(buildGrain()), facets = this.facets = volume(buildFacets());
+    const grain = this.grain = volume(volumes.grain), facets = this.facets = volume(volumes.facets);
     const u = this.u = Object.fromEntries(Object.keys(ROCK_LOOK_KNOBS).map((key) => [key, uniform(1)]));
     const shade = () => (rockLight ? attribute('rockShade', 'vec4') : vec3(1, 1, 0));
     const read = (p, map = grain) => texture3D(map, p).level(float(0));

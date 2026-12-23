@@ -1,6 +1,7 @@
 import { LAYERS } from '../../config.js';
-import { buildShell, rootPatches, uniqueEdges, restLengths, edgeStrain, signedVolume6, vertexNeighbors, domeWeights, BodyFieldFit, SHAPE_KNOBS, BREATH_KNOBS, breathPace, exhaleAt, breathWeights, vertexAreas, spinFor, inhaleShare, neutralizeAccel, spreadWrench } from './mantle-core.js';
+import { sharedShell, rootPatches, uniqueEdges, restLengths, edgeStrain, signedVolume6, vertexNeighbors, domeWeights, BodyFieldFit, SHAPE_KNOBS, BREATH_KNOBS, breathPace, exhaleAt, breathWeights, vertexAreas, spinFor, inhaleShare, neutralizeAccel, spreadWrench } from './mantle-core.js';
 import { rigidState, addRigidVelocity, addRigidMomentum, newRigid } from '../arms/rod-coupler-core.js';
+import { rootPoint, crownRing, crownFrame, meanPoint } from './mantle-frame-core.js';
 import { ringFrame, ringOffsets, ringFit, ringPoint, ringMotion, turnError, anchorStep, undoImpulse, newFrame, movingSpring } from '../locomotion/stance-core.js';
 
 /* Jolt soft body; sync() copies heap vertices, world = local + origin (mUpdatePosition off). */
@@ -55,7 +56,7 @@ export class Mantle {
     this.knobs = { ...MANTLE_KNOBS, ...knobs };
     const shape = {};
     for (const key in SHAPE_KNOBS) shape[key] = this.knobs[key];
-    this.shell = buildShell(n, shape);
+    this.shell = sharedShell(n, shape);
     this.knobs.pressurePa ??= LEVEL_PRESSURE[this.shell.count] ?? 200;
     this.knobs.breathPa ??= LEVEL_BREATH[this.shell.count] ?? 6100;
     this.origin = [...origin];
@@ -188,7 +189,7 @@ export class Mantle {
       this.driven = Int32Array.from(this.roots);
       this.drivenArm = Int32Array.from(this.roots, (_, r) => r);
     } else if (this.drive === 'force') {
-      // Roots claim their own arm before neighbors' patches overlap.
+      // Each root claims its arm before neighbors' patches overlap.
       const seen = new Map(this.roots.map((i, r) => [i, r]));
       this.patches.forEach((p, r) => { for (const i of p) if (!seen.has(i)) seen.set(i, r); });
       this.driven = Int32Array.from(seen.keys());
@@ -638,34 +639,12 @@ export class Mantle {
     return out;
   }
 
-  rootWorld(r, out) {
-    const i = this.roots[r] * 3;
-    out[0] = this.positions[i] + this.origin[0];
-    out[1] = this.positions[i + 1] + this.origin[1];
-    out[2] = this.positions[i + 2] + this.origin[2];
-    return out;
-  }
+  rootWorld(r, out) { return rootPoint(this.positions, this.roots, this.origin, r, out); }
 
   /* { c, down } from last sync(), with down pointing out of the crown’s underside. */
   ring() { return this._ring; }
 
-  _publishRing() {
-    const R = this.roots, P = this.positions, m = R.length, o = this.origin, out = this._ring;
-    let cx = 0, cy = 0, cz = 0;
-    for (const i of R) { cx += P[i * 3]; cy += P[i * 3 + 1]; cz += P[i * 3 + 2]; }
-    cx /= m; cy /= m; cz /= m;
-    let dx = 0, dy = 0, dz = 0;
-    for (let k = 0; k < m; k++) {
-      const a = R[k] * 3, b = R[(k + 1) % m] * 3;
-      const ax = P[a] - cx, ay = P[a + 1] - cy, az = P[a + 2] - cz;
-      const bx = P[b] - cx, by = P[b + 1] - cy, bz = P[b + 2] - cz;
-      dx += ay * bz - az * by; dy += az * bx - ax * bz; dz += ax * by - ay * bx;
-    }
-    const l = Math.hypot(dx, dy, dz);
-    if (Number.isFinite(l) && l > 1e-12) { out.down[0] = dx / l; out.down[1] = dy / l; out.down[2] = dz / l; }
-    out.c[0] = cx + o[0]; out.c[1] = cy + o[1]; out.c[2] = cz + o[2];
-    return out;
-  }
+  _publishRing() { return crownRing(this.positions, this.roots, this.origin, this._ring); }
 
   up(out = [0, 0, 0]) {
     const d = this.ring().down;
@@ -699,26 +678,9 @@ export class Mantle {
   }
 
   /* World axes { f: forward, u: up, s: right } from crown ring. */
-  bodyFrame(out = {}) {
-    const f = out.f ?? (out.f = [1, 0, 0]), u = out.u ?? (out.u = [0, 1, 0]), sd = out.s ?? (out.s = [0, 0, 1]);
-    const { c, down } = this.ring(), P = this.positions, o = this.origin, a = this.roots[0] * 3, b = this.roots[this.roots.length - 1] * 3;
-    u[0] = -down[0]; u[1] = -down[1]; u[2] = -down[2];
-    let fx = (P[a] + P[b]) / 2 + o[0] - c[0], fy = (P[a + 1] + P[b + 1]) / 2 + o[1] - c[1], fz = (P[a + 2] + P[b + 2]) / 2 + o[2] - c[2];
-    const along = fx * u[0] + fy * u[1] + fz * u[2];
-    fx -= along * u[0]; fy -= along * u[1]; fz -= along * u[2];
-    const l = Math.hypot(fx, fy, fz);
-    if (l > 1e-9) { f[0] = fx / l; f[1] = fy / l; f[2] = fz / l; }
-    sd[0] = f[1] * u[2] - f[2] * u[1]; sd[1] = f[2] * u[0] - f[0] * u[2]; sd[2] = f[0] * u[1] - f[1] * u[0];
-    return out;
-  }
+  bodyFrame(out = {}) { return crownFrame(this.positions, this.roots, this.origin, this.ring(), out); }
 
-  centroid(out = [0, 0, 0]) {
-    let x = 0, y = 0, z = 0;
-    const p = this.positions, n = this.shell.count;
-    for (let i = 0; i < n; i++) { x += p[i * 3]; y += p[i * 3 + 1]; z += p[i * 3 + 2]; }
-    out[0] = x / n + this.origin[0]; out[1] = y / n + this.origin[1]; out[2] = z / n + this.origin[2];
-    return out;
-  }
+  centroid(out = [0, 0, 0]) { return meanPoint(this.positions, this.shell.count, this.origin, out); }
 
   health() {
     let nan = 0;

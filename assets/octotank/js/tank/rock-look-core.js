@@ -70,6 +70,8 @@ export function buildFacets(seed = 11, size = GRAIN_SIZE) {
   return packVolume(H, size);
 }
 
+export const buildVolumes = () => ({ grain: buildGrain(), facets: buildFacets() });
+
 function packVolume(H, size) {
   let lo = Infinity, hi = -Infinity, steep = 0;
   for (const v of H) { if (v < lo) lo = v; if (v > hi) hi = v; }

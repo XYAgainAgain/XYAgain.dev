@@ -3,7 +3,7 @@ import { PERCH_KNOBS, findFeatures, anchorTask, SlipWatch, slipping, slipLimit, 
 import { rayHit } from './loco-jet-core.js';
 import { ROLE } from './locomotion-core.js';
 import { QUIET } from './locomotion.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 const { station: STATION } = ROLE;
 const FIRM = 2, UP = [0, 1, 0], DOWN = [0, -1, 0];

@@ -229,15 +229,6 @@ export class Attention {
     this.until = this.time + this.rng.range(this.knobs.holdMin, Math.max(this.knobs.holdMin, this.knobs.holdMax));
   }
 
-  aimEyes(parts) {
-    if (parts.knobs) parts.notice = Math.exp(-(this.time - (this.noticed ?? -Infinity)) / Math.max(1e-3, parts.knobs.noticeFade));
-    const f = this.pose.focus, g = f ? null : this.glance;
-    const eye = f ? f.eye : g ? g.eye : -1;
-    if (parts.aimedEye >= 0 && parts.aimedEye !== eye) parts.look(parts.aimedEye, null);
-    if (f || g) parts.look(eye, (f ?? g).point);
-    parts.aimedEye = eye;
-  }
-
   describe() {
     const f = this.pose.focus;
     if (this.arms.lead) return 'leading the squeeze';

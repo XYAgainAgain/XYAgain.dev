@@ -6,7 +6,7 @@ import { ROLE } from './locomotion-core.js';
 import { passageFit, tunnelRoute } from './loco-squeeze-core.js';
 import { massCentroid } from './loco-swim.js';
 import { TANK } from '../../config.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 
 

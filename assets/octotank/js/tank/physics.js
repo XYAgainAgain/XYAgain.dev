@@ -1,14 +1,13 @@
-import { LAYERS, FIXED_DT, MAX_SUBSTEPS, GRAVITY } from '../config.js';
-import { tickAlpha } from './render-interp-core.js';
+import { LAYERS, FIXED_DT, GRAVITY } from '../config.js';
 
-// Owns Jolt object lifetimes; step and frame paths allocate nothing.
+// Owns Jolt object lifetimes; the step path allocates nothing.
 
 export async function loadJolt({ debug = false } = {}) {
   // Debug WASM lives in .dev (local server only); ignored elsewhere.
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   const mod = debug && local
     ? await import('/.dev/vendor-src/jolt/package/dist/jolt-physics.debug.wasm-compat.js')
-    : await import('jolt');
+    : await import('../../../shared/vendor/jolt/jolt-physics.wasm-compat.js');
   return mod.default();
 }
 
@@ -70,13 +69,11 @@ export class Physics {
     this.rigid = [];
     this.proxies = [];        // outside `rigid` so nothing draws or collides them
     this.constraints = new Set();
-    this.acc = 0;
     this.collisionSteps = 1;
     this.stepMs = new Float32Array(STEP_WINDOW);
     this.tickMs = new Float32Array(STEP_WINDOW);
     this.stepCount = 0;
     this.stepTotal = 0;
-    this.dropped = 0;         // s discarded by step cap
     this.water = null;        // ticked after JS preTick, before Jolt step
   }
 
@@ -93,40 +90,14 @@ export class Physics {
     preTick?.postStep?.(FIXED_DT, this.stepTotal);
   }
 
-  // Between substeps, a falsy result continues immediately; a promise resolving false ends the batch.
-  step(frameDt, preTick, between = null) {
-    this.acc += Math.min(frameDt, 0.1);
-    return this._batch(preTick, between, 0);
-  }
-
-  _batch(preTick, between, n) {
-    while (this.acc >= FIXED_DT && n < MAX_SUBSTEPS) {
-      this.fixedStep(preTick);
-      this.acc -= FIXED_DT;
-      n++;
-      if (between && this.acc >= FIXED_DT && n < MAX_SUBSTEPS) {
-        const wait = between();
-        if (wait) return wait.then((resume) => resume ? this._batch(preTick, between, n) : this._finishBatch(n));
-      }
-    }
-    return this._finishBatch(n);
-  }
-
-  _finishBatch(n) {
-    if (this.acc > FIXED_DT) { this.dropped += this.acc - FIXED_DT; this.acc = FIXED_DT; }
-    return n;
-  }
-
   get time() { return this.stepTotal * FIXED_DT; }
-
-  get alpha() { return tickAlpha(this.acc, FIXED_DT); }
 
   stats() {
     const n = Math.min(this.stepCount, STEP_WINDOW);
-    return { n, ...summarize(this.stepMs, n), js: summarize(this.tickMs, n), water: this.water?.stats() ?? null, dropped: this.dropped };
+    return { n, ...summarize(this.stepMs, n), js: summarize(this.tickMs, n), water: this.water?.stats() ?? null };
   }
 
-  resetStats() { this.stepCount = 0; this.dropped = 0; this.water?.resetStats(); }
+  resetStats() { this.stepCount = 0; this.water?.resetStats(); }
 
   // size: box [hx,hy,hz], sphere [r], capsule/cylinder [halfH,r]; density in kg/m³.
   addRigid(kind, size, pos, { rot = null, motion = 'dynamic', layer = LAYERS.TOYS, friction = 0.5, restitution = 0, density = 1000, ccd = false } = {}) {

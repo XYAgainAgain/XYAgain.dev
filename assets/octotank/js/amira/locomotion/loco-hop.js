@@ -1,7 +1,7 @@
 import { PARA_KNOBS, hopCourse, hopCut, paraAim, scoreLanding, pickTarget, courseHeight, trailVec, poseDir } from './loco-para-core.js';
 import { TRAVEL_KNOBS, hopAim } from './loco-travel-core.js';
 import { register, until } from '../../diag/scenarios.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 import { TANK } from '../../config.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 import { createRng, deriveSeed, seedFromUrl } from '../../../../pond/js/rng.js';

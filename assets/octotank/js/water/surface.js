@@ -48,6 +48,7 @@ export class Surface {
     const ray = refract(towardEye.negate(), below.select(normal.negate(), normal), below.select(1.333, 1 / 1.333));
     const refracted = this.refraction.color(positionWorld, ray);
     const material = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    material.forceSinglePass = true;
     material.positionNode = positionLocal.add(vec3(0, sample.r, 0));
     material.colorNode = mix(refracted.mul(vec3(0.86, 0.97, 1.0)), mix(vec3(0.025, 0.055, 0.07), reflected, this.reflectionOn), fresnel)
       .add(vec3(0.012, 0.028, 0.035)).add(vec3(0.4, 0.55, 0.6).mul(sample.gb.length().mul(0.7).min(0.06)));
@@ -117,7 +118,7 @@ export class Surface {
     if (!original?.isMeshStandardMaterial || this.reverse.has(original)) return original;
     const contact = receive ? this.occupancy : null, cache = contact ? this.originals : this.casters;
     if (cache.has(original)) return cache.get(original);
-    const result = new THREE.MeshStandardNodeMaterial();
+    const result = original.isMeshPhysicalMaterial ? new THREE.MeshPhysicalNodeMaterial() : new THREE.MeshStandardNodeMaterial();
     result.copy(original);
     const { width, depth } = this.waves;
     const base = original.colorNode ?? materialColor, emissive = original.emissiveNode ?? materialEmissive;

@@ -10,7 +10,7 @@ import { installTrip } from './loco-trip.js';
 import { installPush } from './loco-push.js';
 import { ensure, prebuild, _build, _measure, _name, clearances, route, _reuse, surfaceAt, _landable, optKey } from './loco-swim-route.js';
 import { _course, _cut, _recheck, _pose, _pull, _liftAim, _stationDir, _expectT, _slow, _room, _aim, _touchdown, _landing, _facing, _live, _drift, _faceCount, _faceHolds } from './loco-swim-guide.js';
-import { _drawRoute, installSwimControls } from '../../diag/swim-diag.js';
+import { installSwimControls } from '../../diag/swim-diag.js';
 
 /* ?swim=0 turns it off. */
 
@@ -52,7 +52,7 @@ export class Swim {
     this.trip = null;
     this.last = null;
     this.pieces = null;       // the layout's pieces, to name the perches
-    this.view = null;
+    this.marked = { points: [], rev: 0 };   // the last route, for the page to mark
     this.say = null;
     this.stats = { holds: 0, holdT: 0, letGos: 0 };
     this._c = [0, 0, 0]; this._sp = [0, 0, 0]; this._up = [0, 0, 0]; this._b3 = [1, 0, 0]; this._clr = {}; this._aimK = {};
@@ -175,7 +175,7 @@ export class Swim {
     P?.begin(holds);
     for (let a = 0; a < this.jet.owned.length; a++) if (this.jet.owned[a] && !P?.holding(a)) this.loco.arms.releaseSeals?.(a);
     this.last = { reason, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(R.length), minClear: r3(R.minClear), startLeg: r3(R.startLeg), replans: 0, cut: null, landed: null };
-    this._drawRoute();
+    this._mark();
     return true;
   }
 
@@ -199,7 +199,7 @@ export class Swim {
         Object.assign(T, { target, points: r.points, idx: 1, d, replans: 0, maxT: jet.t + this._expectT(r.points, T.speed) * this.knobs.slack + this.knobs.launchT, station: null, hold: null });
         L.pushMode?.end('redirect');
         this.last = { ...this.last, kind: target.kind, target: target.p.map(r3), approach: target.a.map(r3), length: r3(r.length), minClear: r3(r.minClear), replans: 0 };
-        this._drawRoute();
+        this._mark();
         return true;
       }
       // A place neither a swim from here nor the crawl can reach leaves the swim she is on.
@@ -391,7 +391,7 @@ export class Swim {
     return Math.max(sand, Math.min(y, c[1]));
   }
 
-  _drawRoute() { return _drawRoute.call(this); }
+  _mark() { this.marked.points = this.trip.points; this.marked.rev++; }
 
   label() {
     if (!this.on) return 'Swims: off';

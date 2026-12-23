@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, uniform, texture, vec2, vec3, vec4, float, getViewPosition, min } from 'three/tsl';
+import { Fn, If, Loop, Break, uniform, texture, textureLoad, ivec2, vec2, vec3, vec4, float, getViewPosition, min } from 'three/tsl';
 import { clipProjection, transmissionVisible } from './optics-core.js';
 
 export class Refraction {
@@ -12,6 +12,7 @@ export class Refraction {
     this.inverse = uniform(new THREE.Matrix4());
     this.viewMatrix = uniform(new THREE.Matrix4());
     this.on = uniform(0);
+    this.texels = uniform(new THREE.Vector2(1, 1));
     this.plane = new THREE.Plane(); this.coefficients = new THREE.Vector4();
     this.viewport = new THREE.Vector4(); this.scissor = new THREE.Vector4();
     this.last = -Infinity; this.frames = 0;
@@ -31,7 +32,8 @@ export class Refraction {
           const point = origin.add(ray.mul(distance));
           const clip = this.project.mul(vec4(point, 1));
           const sampled = clip.xy.div(clip.w).mul(vec2(0.5, -0.5)).add(0.5).clamp(0.001, 0.999);
-          const depth = texture(this.target.depthTexture, sampled);
+          // A load needs no derivatives. With a sample, Direct3D unrolls the whole march and takes half a second to build it.
+          const depth = textureLoad(this.target.depthTexture, ivec2(sampled.mul(this.texels)));
           return { ray: this.viewMatrix.mul(vec4(point, 1)).z.negate().toVar(), scene: getViewPosition(sampled, depth, this.inverse).z.negate().toVar() };
         };
         const start = probe(float(0));
@@ -47,18 +49,16 @@ export class Refraction {
           });
         };
         // A bounded depth march avoids silhouette oscillation from repeated UV offsets.
-        for (let i = 1; i <= 16; i++) {
-          If(found.lessThan(0.5), () => {
-            const distance = exit.mul(i / 16).toVar();
-            advance(distance, () => { far.assign(distance); found.assign(1); });
-          });
-        }
-        for (let i = 0; i < 8; i++) {
-          If(found.greaterThan(0.5), () => {
+        Loop({ start: 1, end: 16, condition: '<=' }, ({ i }) => {
+          const distance = exit.mul(float(i).div(16)).toVar();
+          advance(distance, () => { far.assign(distance); found.assign(1); Break(); });
+        });
+        If(found.greaterThan(0.5), () => {
+          Loop(8, () => {
             const middle = near.add(far).mul(0.5).toVar();
             advance(middle, () => { far.assign(middle); });
           });
-        }
+        });
         const finalClip = this.project.mul(vec4(origin.add(ray.mul(far)), 1));
         coord.assign(finalClip.xy.div(finalClip.w).mul(vec2(0.5, -0.5)).add(0.5));
         // Fall back to water color if ray exits occluded behind a floater.
@@ -78,7 +78,7 @@ export class Refraction {
     c.updateMatrixWorld();
     const size = Math.max(64, Math.min(1024, Math.round(k.refractionResolution) || 384));
     const height = Math.max(32, Math.round(size / c.aspect));
-    if (this.target.width !== size || this.target.height !== height) { this.target.setSize(size, height); this.last = -Infinity; }
+    if (this.target.width !== size || this.target.height !== height) { this.target.setSize(size, height); this.texels.value.set(size, height); this.last = -Infinity; }
     const moved = !this.lastCamera?.equals(c.matrixWorld) || !this.lastProjection?.equals(c.projectionMatrix);
     const interval = 1 / Math.min(120, k.refractionHz);
     const scheduled = !force && !moved && Number.isFinite(this.last) && time >= this.last;

@@ -1,6 +1,6 @@
 import { DEN_KNOBS, denPlan, envelope, shovelShare, wiggleOffset, exitWay, exitEase, exitSpot, exitReach } from './loco-den-core.js';
 import { wrap } from './locomotion-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 
 const SHOVEL_DT = 1 / 15;

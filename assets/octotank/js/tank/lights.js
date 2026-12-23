@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { Fn, uniform, positionWorld, normalWorld, normalWorldGeometry, mix } from 'three/tsl';
-import { section } from '../diag/panel.js';
+import { section } from '../diag/sections.js';
 import { LAMP_DIR } from './rock-light-core.js';
 
 // ?pane=legacy restores the 27° rim light (below Snell's window, glares off sand).

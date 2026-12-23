@@ -1,4 +1,4 @@
-import { section } from './panel.js';
+import { section } from './sections.js';
 
 
 export class SuckerDiag {

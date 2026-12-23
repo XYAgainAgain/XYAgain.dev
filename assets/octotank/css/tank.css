@@ -4,6 +4,21 @@ html, body { margin: 0; height: 100%; background: #06080d; color: var(--ink); ov
 #status:empty { display: none; }
 .no-renderer #tank-canvas { display: none; }
 
+#loading {
+  position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; gap: 12px;
+  background: #06080d; color: var(--ink-strong); transition: opacity 0.5s;
+}
+#loading.done { opacity: 0; pointer-events: none; }
+#loading p { margin: 0; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+#loading progress {
+  appearance: none; inline-size: min(18rem, 70vw); block-size: 4px; border: 0; border-radius: 2px; overflow: hidden;
+  background: var(--glass-edge); color: var(--accent);
+}
+#loading progress::-webkit-progress-bar { background: var(--glass-edge); }
+#loading progress::-webkit-progress-value { background: var(--accent); }
+#loading progress::-moz-progress-bar { background: var(--accent); }
+@media (prefers-reduced-motion: reduce) { #loading { transition: none; } }
+
 #panel {
   --mono: 0.75rem/1.45 ui-monospace, Consolas, monospace;
   position: fixed; inset-inline-start: 12px; inset-block-start: 10px; box-sizing: border-box;

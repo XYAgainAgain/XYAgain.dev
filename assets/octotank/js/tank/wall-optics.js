@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { uniform, texture, positionWorld, vec4 } from 'three/tsl';
 import { TANK } from '../config.js';
-import { section } from '../diag/panel.js';
+import { section } from '../diag/sections.js';
 import { clipProjection } from '../water/optics-core.js';
 import { sideEye, sideEntry, sideProject } from './wall-optics-core.js';
 
@@ -33,7 +33,7 @@ export class WallOptics {
     return out.fromArray(sideEye(camera.position.toArray(), sign, TANK.w, this.water.ctx.water.knobs.surfaceY));
   }
 
-  capture(time) {
+  capture(time, force = false) {
     const r = this.renderer, c = this.camera, level = this.water.ctx.water.knobs.surfaceY;
     const sign = Math.sign(c.position.x), shown = this.active && Math.abs(c.position.x) > TANK.w / 2 + 0.003;
     this.group.visible = shown;
@@ -46,7 +46,7 @@ export class WallOptics {
     if (this.target.width !== size || this.target.height !== height) { this.target.setSize(size, height); this.last = -Infinity; }
     const hz = Math.max(1, Math.min(120, this.water.knobs.opticsHz)), interval = 1 / hz;
     const moved = !this.lastCamera?.equals(c.matrixWorld) || !this.lastProjection?.equals(c.projectionMatrix) || this.lastLevel !== level;
-    const scheduled = !moved && this.lastRate === hz && Number.isFinite(this.last) && time >= this.last;
+    const scheduled = !force && !moved && this.lastRate === hz && Number.isFinite(this.last) && time >= this.last;
     if (scheduled && time + 1e-8 < this.due) return;
     const view = this.view; view.copy(c, false); view.position.copy(this.eyeFor(c, sign)); view.up.set(0, 1, 0);
     view.lookAt(view.position.clone().add(new THREE.Vector3(-sign, 0, 0))); view.updateMatrixWorld();
@@ -76,7 +76,7 @@ export class WallOptics {
   }
 
   /* Draws the frame, refreshing the panes' view first unless `capture` is false. */
-  render(time, capture = true) { if (capture) this.capture(time); this.renderer.render(this.scene, this.camera); }
+  render(time, capture = true, force = false) { if (capture) this.capture(time, force); this.renderer.render(this.scene, this.camera); }
 
   withoutPanes(callback) {
     const visible = this.group.visible; this.group.visible = false;

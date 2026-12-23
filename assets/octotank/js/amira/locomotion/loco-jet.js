@@ -21,7 +21,7 @@ const FLOOR_COS = 0.7, UP = [0, 1, 0];
 const TAIL_PLAN = (ck) => { ck.dvY = 0; ck.depth = 0; return 0; };
 
 export class Jet {
-  constructor(loco, { parts = null } = {}) {
+  constructor(loco) {
     this.loco = loco;
     this.mantle = loco.mantle;
     this.arms = loco.arms;
@@ -33,7 +33,7 @@ export class Jet {
     this.wake = new Wake();
     this._src = { wake: this.wake, c: [0, 0, 0], v: [0, 0, -1], up: [0, 1, 0], fwd: [1, 0, 0], room: 1, flare: 0, S: 0, cut: 0, k: this.k };
     this._wakeT = 0; this._wakeOn = false;
-    this.engine = new PulseEngine(this.mantle, this.k, { parts });
+    this.engine = new PulseEngine(this.mantle, this.k);
     this.pulsing = false;
     this.pulseAsk = false;     // Latch Pulse at launch.
     this.phase = 'off';        // 'thrust', 'glide', or 'off'
@@ -79,8 +79,6 @@ export class Jet {
   get clock() { return this.engine.clock; }
   get paid() { return this.engine.paid; }
   get siphonDir() { return this.engine.siphonDir; }
-  get parts() { return this.engine.parts; }
-  set parts(p) { this.engine.parts = p; }
   // loco-squeeze.js hands its breath hold back through this getter.
   get _hold() { return this.phase === 'thrust' ? this.engine.hold : null; }
 

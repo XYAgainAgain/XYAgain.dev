@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { VIEW_KNOBS, ArmTube, WebSector, newFrame, ringAtArc, tubeIndex, gridIndex, sectorName, webArmDepth } from './arm-view-core.js';
-import { blend, interpGeometry, interpMaterial, keepPrevious, InstancePrevious } from '../../tank/render-interp.js';
+import { blend, interpGeometry, interpMaterial, keepPrevious, shiftPrevious, InstancePrevious } from '../../tank/render-interp.js';
 
 /* Render-only arm view: tube per body chain, sucker cups, inter-arm web, and a ghost of a rod arm's other chain; capsules hidden unless asked */
 
@@ -24,7 +24,8 @@ export class ArmView {
     const count = arms.arms.length;
     this.tubes = arms.bodies.map((arm) => new ArmTube(arm.n, k));
     const vc = this.tubeVerts = this.tubes[0].vertexCount;
-    this.skin = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.35, metalness: 0.05 });
+    // Double-sided only to share the web's shader
+    this.skin = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.35, metalness: 0.05, side: THREE.DoubleSide });
     this.tubeGeo = dynamicGeometry(count * vc, tubeIndex(count, this.tubes[0].ringCount, this.tubes[0].sides));
     this.tubeMesh = new THREE.Mesh(this.tubeGeo, this.skin);
     // Bounds never refit; culling would drop the arms for a close camera
@@ -141,7 +142,7 @@ export class ArmView {
   update(mode) {
     const t0 = performance.now();
     const k = this.knobs, arms = this.arms.bodies, tubes = this.tubes, count = arms.length, I = this._interp;
-    if (I && mode === 'shift') { keepPrevious(this.tubeGeo); if (this.webGeo) keepPrevious(this.webGeo); }
+    if (I && mode === 'shift') { shiftPrevious(this.tubeGeo); if (this.webGeo) shiftPrevious(this.webGeo); }
     const pos = this.tubeGeo.attributes.position.array, nor = this.tubeGeo.attributes.normal.array;
     const girth = Number.isFinite(k.girth) && k.girth > 0 ? k.girth : 1;
     const N = this.arms.rootsN, inw = this._in;
@@ -181,7 +182,7 @@ export class ArmView {
   }
 
   _writeGhosts(girth, mode) {
-    if (this._interp && mode === 'shift') keepPrevious(this.ghostGeo);
+    if (this._interp && mode === 'shift') shiftPrevious(this.ghostGeo);
     const pos = this.ghostGeo.attributes.position.array, nor = this.ghostGeo.attributes.normal.array, N = this.arms.rootsN, inw = this._in;
     const g = girth * (this.knobs.ghostGirth > 0 ? this.knobs.ghostGirth : 0.45);
     for (let s = 0; s < this.ghostSlots.length; s++) {
@@ -214,8 +215,8 @@ export class ArmView {
 
   _writeCups(mode) {
     const I = this._interp;
-    if (I && mode === 'shift') I.cups.keep();
-    const k = this.knobs, arms = this.arms, sk = arms.suckerKnobs, M = this.cups.instanceMatrix.array, f = this._f, off = this.cupOff;
+    if (I && mode === 'shift') I.cups.shift();
+    const k = this.knobs, arms = this.arms, sk = arms.suckerKnobs, M = I ? I.cups.array : this.cups.instanceMatrix.array, f = this._f, off = this.cupOff;
     const ca = Math.cos(k.rowAngle), sa = Math.sin(k.rowAngle), cap = this.capacity;
     off[0] = 0;
     for (let a = 0; a < arms.arms.length; a++) {
@@ -236,11 +237,10 @@ export class ArmView {
       }
     }
     this.cups.count = off[arms.arms.length];
-    this.cups.instanceMatrix.needsUpdate = true;
-    if (!I) return;
+    if (!I) { this.cups.instanceMatrix.needsUpdate = true; return; }
     let moved = mode === 'snap';
     for (let a = 0; a < arms.layouts.length; a++) { moved ||= arms.layouts[a] !== I.layouts[a]; I.layouts[a] = arms.layouts[a]; }
-    if (moved) I.cups.keep();
+    I.cups.send(moved);
   }
 
   /* update() mean and 95th percentile, ms, over the last WINDOW frames */

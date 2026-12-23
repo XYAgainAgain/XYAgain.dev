@@ -1,7 +1,7 @@
 import { NONE, PULL, armSpot, strokeWork, liftShare, strokeEase } from './contact-core.js';
 import { ROLE, ellMax, releaseReason, capFor, springTarget, clamp, lerp } from './locomotion-core.js';
 import { CLIMB_KNOBS, ellMin, pullRelease, holdAhead } from './loco-climb-core.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 
 /* A swim's crew: trailing arms seal on spots the contact reading finds and stroke her along the course. */
 

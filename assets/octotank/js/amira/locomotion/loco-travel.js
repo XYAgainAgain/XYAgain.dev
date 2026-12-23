@@ -1,7 +1,7 @@
 import { TRAVEL_KNOBS, Energy, reachable, paceOf, priceTrip, hopAim, hopSpot, clamp, farCoin } from './loco-travel-core.js';
 import { createRng, deriveSeed } from '../../../../pond/js/rng.js';
 import { TANK } from '../../config.js';
-import { section } from '../../diag/panel.js';
+import { section } from '../../diag/sections.js';
 import { clearOfRock, bodyReach } from '../../tank/rock-clear.js';
 import { passageFit } from './loco-squeeze-core.js';
 import { passageOut } from './loco-passage-core.js';

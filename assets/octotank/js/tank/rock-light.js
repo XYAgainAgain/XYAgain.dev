@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { uniform, texture3D, vec3, float, mix } from 'three/tsl';
-import { section } from '../diag/panel.js';
+import { section } from '../diag/sections.js';
 import { ROCK_LIGHT_KNOBS, decodeRockLight, hashBytes } from './rock-light-core.js';
 
 export async function loadRockLight(field) {

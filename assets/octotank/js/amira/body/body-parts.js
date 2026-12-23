@@ -35,7 +35,8 @@ export class BodyParts {
     const k = this.knobs, shell = mantle.shell;
     this.restNormals = vertexNormals(shell.positions, shell.faces, shell.count);
     this.mats = {
-      eye: new THREE.MeshStandardMaterial({ color: 0xe0a92a, roughness: 0.18, metalness: 0 }),
+      // Double-sided only to share the others' shader
+      eye: new THREE.MeshStandardMaterial({ color: 0xe0a92a, roughness: 0.18, metalness: 0, side: THREE.DoubleSide }),
       pupil: new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.6, side: THREE.DoubleSide }),
       siphon: new THREE.MeshStandardMaterial({ color: 0x9a6cbd, roughness: 0.45, side: THREE.DoubleSide }),
     };
@@ -48,6 +49,8 @@ export class BodyParts {
     this.pupilGeo = new THREE.BufferGeometry();
     // Multiple rows keep wide pupils on the sphere instead of chord-sinking.
     this.pupilGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((COLUMNS + 1) * (ROWS + 1) * 3), 3));
+    // Three.js lights a mesh without normals as facing up; explicit (0, 1, 0) lets the pupils share the eyes' shader.
+    this.pupilGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array((COLUMNS + 1) * (ROWS + 1) * 3).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     const index = [];
     for (let j = 0; j < COLUMNS; j++) {
       for (let r = 0; r < ROWS; r++) {
