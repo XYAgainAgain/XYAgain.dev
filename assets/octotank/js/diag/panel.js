@@ -166,7 +166,8 @@ export function createPanel({ el, readout, controls, desk, tank, seed, say, paus
     return a.el;
   };
 
-  const info = bench ? { ...Object.fromEntries(Object.entries(switchInfo).filter(([, i]) => where.has(i.group))), ...benchSwitchInfo } : Object.fromEntries(Object.entries(switchInfo).filter(([k, i]) => !(i.group === 'sw-setup' && k in benchSwitchInfo)));
+  // A bench entry without a group hides its row on the bench alone.
+  const info = bench ? { ...Object.fromEntries(Object.entries(switchInfo).filter(([, i]) => where.has(i.group))), ...benchSwitchInfo } : Object.fromEntries(Object.entries(switchInfo).filter(([k, i]) => !(i.group === 'sw-setup' && benchSwitchInfo[k]?.group)));
   const inert = !Object.keys(info).length;
   const rowsByKey = new Map();
   const covering = (key) => Object.entries(info).find(([, i]) => i.covers?.includes(key));
