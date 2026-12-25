@@ -40,6 +40,9 @@ export class RestLadder {
     return true;
   }
 
+  /* A fright skips the slow stir out of half-sleep. */
+  rouse(now) { if (!this.asleep && this.state !== 'awake') this._to('awake', now); }
+
   _wake(now, forced) {
     this._to('awake', now);
     this.lastWake = now;

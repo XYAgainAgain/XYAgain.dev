@@ -42,6 +42,8 @@ export class MoodPile {
     return false;
   }
 
+  remove(reason) { for (const [k, m] of this.items) if (m.reason === reason) this.items.delete(k); }
+
   expire(now) {
     let n = 0;
     for (const [k, m] of this.items) if (m.expires <= now) { this.items.delete(k); n++; }

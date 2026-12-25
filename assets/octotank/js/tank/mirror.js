@@ -119,11 +119,12 @@ class MirrorArms {
 }
 
 export class MirrorAttention {
-  constructor() { this.eye = -1; this.point = [0, 0, 0]; this.since = Infinity; }
+  constructor() { this.eye = -1; this.point = [0, 0, 0]; this.since = Infinity; this.lit = -1; }
 
   /* Her attention's eye goes to its point; the other goes back to idle glances. */
   aimEyes(parts) {
     if (parts.knobs) parts.notice = Math.exp(-this.since / Math.max(1e-3, parts.knobs.noticeFade));
+    parts.lit = this.lit;
     const eye = this.eye;
     if (parts.aimedEye >= 0 && parts.aimedEye !== eye) parts.look(parts.aimedEye, null);
     if (eye >= 0) parts.look(eye, this.point);
@@ -206,7 +207,7 @@ export class Mirror {
       read3(data, at.jet + 2, this._siphon);
       jet.siphonDir = data[at.jet + 1] ? this._siphon : null;
     }
-    if (attention) { attention.eye = data[at.look]; read3(data, at.look + 1, attention.point); attention.since = data[at.look + 4]; }
+    if (attention) { attention.eye = data[at.look]; read3(data, at.look + 1, attention.point); attention.since = data[at.look + 4]; attention.lit = data[at.lit]; }
     if (julia) { julia.phase = data[at.julia]; julia.tuck = data[at.julia + 1]; julia.reach = data[at.julia + 2]; }
     for (let i = 0; i < movers.length; i++) {
       const e = movers[i], o = at.movers[i];

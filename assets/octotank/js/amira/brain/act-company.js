@@ -17,7 +17,7 @@ export function _company(job, dt) {
   this._track(job, e);
   job.look ??= [0, 0, 0];
   this._pointOf(e, job.look);
-  if (!this.turn && this.pose.focus?.point !== job.look) this.pose.attend(job.look);
+  if (!this.turn && !this.jolt && this.pose.focus?.point !== job.look) this.pose.attend(job.look);
   this._engage('company');
   job.stayed = (job.stayed ?? 0) + dt;
   job.stayFor ??= span(this.rng, k.visitFor);

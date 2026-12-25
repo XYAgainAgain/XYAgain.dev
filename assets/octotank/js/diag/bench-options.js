@@ -20,4 +20,8 @@ export const BENCH_SWITCH_INFO = {
   snails: { row: false, label: 'Snails' },
   snailmove: { row: false, label: 'Snail body motion' },
   snaillook: { row: false, label: 'Snail look' },
+  julia: { row: false, label: 'Julia' },
+  rocklight: { row: false, label: 'Rock blocks light' },
+  rocklook: { row: false, label: 'Basalt look on the rock' },
+  thread: { row: false, label: 'Physics on a separate thread' },
 };

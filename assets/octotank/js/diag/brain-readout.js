@@ -17,6 +17,7 @@ const WHY_LABELS = {
 
 const num = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '–');
 const trim = (v, d = 3) => (Number.isFinite(v) ? String(+v.toFixed(d)) : '–');
+const PLACES = { den: 'in her den', shelter: 'in the shade', open: 'in the open' };
 const signed = (v, d = 2) => (Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(d)}` : '–');
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const whyText = (w) => (w == null ? '–' : WHY_LABELS[w] ?? String(w));
@@ -221,6 +222,7 @@ export class BrainReadout {
       ? `${word} (V ${signed(md.valence)} · A ${num(md.arousal)} · D ${signed(md.dominance)})${md.threat ? ' · threat' : ''}`
       : String(word);
     const rest = String(ex.rest ?? brain?.rest?.state ?? '–');
+    const light = host?.lit >= 0 ? `${num(host.lit)} at her eyes, ${PLACES[brain?.world?.at?.kind] ?? '–'}` : 'not sensed';
     const moodlets = formatMoodlets(brain, nowT);
     const opinions = formatOpinions(brain, nowT, host?.knobs?.keep !== false);
     const history = this.history.length ? this.history.map((h) => `${h.time}  ${h.goal} — ${h.reason}`) : ['none yet'];
@@ -242,6 +244,7 @@ export class BrainReadout {
       meters,
       mood,
       rest,
+      light,
       moodlets,
       opinions,
       history,
@@ -258,6 +261,7 @@ export class BrainReadout {
     }
     lines.push(`  ${'Mood'.padEnd(12)} ${s.mood}`);
     lines.push(`  ${'Rest'.padEnd(12)} ${s.rest}`);
+    lines.push(`  ${'Light'.padEnd(12)} ${s.light}`);
     lines.push('  Moodlets');
     for (const line of s.moodlets) lines.push(`    ${line}`);
     lines.push('Opinions & collection');

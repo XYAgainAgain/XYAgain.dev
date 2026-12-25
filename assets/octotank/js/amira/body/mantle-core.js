@@ -729,7 +729,8 @@ export function spreadWrench(F, T, root, P, m, verts, acc, flat = 1e-3) {
 }
 
 export const EYE_KNOBS = {
-  light: 0.6,             // 0 dark → 1 bright
+  light: 0.6,             // 0 dark → 1 bright, in open water
+  litOpen: 0.8,           // brightness she senses in open water
   pupilHalf: 0.8,         // s; 0.5–1.3 s measured
   pupilRound: 0.45,       // fraction of eyeRadius
   pupilW: 0.62,           // fractions of eyeRadius

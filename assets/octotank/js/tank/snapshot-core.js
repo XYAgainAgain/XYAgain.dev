@@ -23,7 +23,7 @@ const SETTINGS = {
 export function snapshotLayout(dims) {
   let size = 0;
   const take = (n) => { const at = size; size += n; return at; };
-  const at = { tick: take(1), moved: take(1), reset: take(1), outflow: take(1), ring: take(6), jet: take(5), look: take(5), julia: take(3) };
+  const at = { tick: take(1), moved: take(1), reset: take(1), outflow: take(1), ring: take(6), jet: take(5), look: take(5), lit: take(1), julia: take(3) };
   at.roots = dims.mount ? take(dims.roots * 3) : -1;
   at.positions = take(dims.verts * 3);
   at.rootsN = take(dims.roots * 3);
@@ -74,6 +74,7 @@ function writeState({ ctx, jet }, at, movers, data, reset, touched) {
   const look = attention?.pose.focus ?? attention?.glance;
   data[at.look] = look ? look.eye : -1; put3(data, at.look + 1, look?.point);
   data[at.look + 4] = attention ? attention.time - (attention.noticed ?? -Infinity) : Infinity;
+  data[at.lit] = ctx.brain?.lit ?? -1;
   if (julia) { data[at.julia] = julia.phase; data[at.julia + 1] = julia.tuck; data[at.julia + 2] = julia.reach; }
   else put3(data, at.julia, null);
   if (at.roots >= 0) for (let r = 0; r < mantle.roots.length; r++) put3(data, at.roots + r * 3, mantle.rootWorld(r, SCRATCH));

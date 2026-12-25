@@ -18,6 +18,7 @@ export function simControls(ctx, say) {
     ...(loco ? [['sim', { key: 'w', name: 'Wander', switch: 'wander', on: () => !!loco.knobs.wander, label: () => (loco.knobs.wander ? 'Wander: on' : 'Wander: off'), run: flip('wander') }]] : []),
     ...(!bench ? [['poke', { key: 't', name: 'Tip her', label: () => 'Tip her', run: () => { mantle.tip(1.2); arms?.handReset(); } }]] : []),
     ...(loco ? [['poke', { name: 'Flip her', label: () => 'Flip her', run: () => { mantle.tip(2.9); arms?.handReset(); } }]] : []),
+    ...(ctx.brain ? [['poke', { name: 'Knock on the glass', label: () => 'Knock on the glass', run: () => ctx.brain.brain.knock() }]] : []),
     ['poke', { key: 'a', name: 'Reach toys', label: () => 'Reach toys', run: () => arms.reachNearestToys(toys) }],
     ['poke', { key: 'l', name: 'Look at a toy', label: () => 'Look at a toy', run: () => ctx.attention?.lookAndReach(), disabled: !ctx.attention }],
     ['poke', { key: 'i', name: 'Arms idle', label: () => 'Arms idle', run: () => arms.idle() }],

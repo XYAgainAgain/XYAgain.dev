@@ -62,6 +62,11 @@ function parts() {
       idx.push(a, b, a + 1, b, b + 1, a + 1);
     }
   }
+  // The first whorl leaves a hole through the middle, which a button of shell closes.
+  const button = new THREE.SphereGeometry(1, 16, 10), at = button.getAttribute('position'), first = pos.length / 3;
+  for (let i = 0; i < at.count; i++) { pos.push(0.05 * at.getX(i), 0.09 * at.getY(i), 0.09 * at.getZ(i)); uvs.push(0, 0); }
+  for (const i of button.index.array) idx.push(first + i);
+  button.dispose();
   const shell = new THREE.BufferGeometry();
   shell.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   shell.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));

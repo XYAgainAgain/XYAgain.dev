@@ -146,7 +146,7 @@ export function _anyOn(e) {
 export function _freeArms(id = 0) {
   for (let a = 0; a < this.n; a++) {
     if (!this.mine[a] || (id && this.mine[a] !== id)) continue;
-    if (this.plucked?.arm === a || this.lowering?.a === a) continue;
+    if (this.plucked?.arm === a || this.lowering?.a === a || this.jolt?.arms.includes(a)) continue;
     this._release(a);
   }
 }

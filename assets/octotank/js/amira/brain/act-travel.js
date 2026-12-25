@@ -3,13 +3,15 @@ import { goCall, goOutcome, farSide } from './brain-act-core.js';
 export const DONE = 'done';
 
 /* Returns 'going' | 'arrived' | 'unreachable' | 'gone' | 'wait' | 'blocked'; trips to things may arrive within nearR once jet flight ends. */
-export function _travel(job, target, urgency = null, max = this.knobs.tripMax) {
+export function _travel(job, target, urgency = null, max = this.knobs.tripMax, arriveR = null) {
   const k = this.knobs, L = this.loco;
   let T = this.trip;
   if (T && T.job !== job) { this._stopTrip(true); T = null; }
   if (!T) {
     if (this.time < job.retryAt) return 'wait';
-    const h = L.go(target, goCall(job.goal, k, urgency));
+    const call = goCall(job.goal, k, urgency);
+    if (arriveR) call.arriveR = arriveR;
+    const h = L.go(target, call);
     this.stats.trips++;
     T = this.trip = { job, h, entry: target?.body ? target : null, t0: this.time };
     job.blind = !T.entry;

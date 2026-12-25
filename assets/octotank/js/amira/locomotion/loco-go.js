@@ -36,7 +36,7 @@ export class Go {
   }
 
   /* Returns a pending handle, an immediate desire on launch, or a refusal string. */
-  go(target, { urgency = null, purpose = 'approach', source = 'go', ways = null } = {}) {
+  go(target, { urgency = null, purpose = 'approach', source = 'go', ways = null, arriveR = null } = {}) {
     const L = this.loco;
     if (!L.knobs.go) return 'getting there off';
     const t = this._resolve(target);
@@ -50,7 +50,7 @@ export class Go {
     const replaced = this.queued;
     if (replaced) this._drop(replaced, 'replaced');
     let resolve;
-    const h = { pending: true, raw: target, t, point: t.point, purpose, urgency: u, source, ways: Array.isArray(ways) ? ways : null, rec, t0: L.time, desire: null, arrived: false, failed: null, done: new Promise((r) => { resolve = r; }) };
+    const h = { pending: true, raw: target, t, point: t.point, purpose, urgency: u, source, ways: Array.isArray(ways) ? ways : null, arriveR, rec, t0: L.time, desire: null, arrived: false, failed: null, done: new Promise((r) => { resolve = r; }) };
     h.resolve = resolve;
     this._look(h);
     const q = { h, command: purpose === 'command', at: L.time, lead: purpose === 'retreat' ? 0 : this.knobs.lookLead, stageAt: {}, strokesDone: false, why: null };
@@ -178,7 +178,7 @@ export class Go {
       this._settle(h, { arrived: false, failed, t: r3(L.time - h.t0), source: h.source });
       return null;
     }
-    const d = L.want(h.t.spot ? h.point : h.raw, { urgency: h.urgency, source: h.source });
+    const d = L.want(h.t.spot ? h.point : h.raw, { urgency: h.urgency, source: h.source, arriveR: h.arriveR });
     if (!d) {
       this._unlook(h);
       rec.outcome = { arrived: false, failed: 'no target' };

@@ -2,6 +2,11 @@ export function brainOn(params) {
   return params.get('brain') !== '0';
 }
 
+// She reads the light the screen shows, so ?rocklight=0 leaves her without it too.
+export function darkOn(params) {
+  return brainOn(params) && params.get('dark') !== '0' && params.get('rocklight') !== '0';
+}
+
 export function brainKnobs(params) {
   return { act: params.get('act') !== '0', keep: params.get('keep') !== '0', legible: params.get('legible') !== '0', zoom: params.get('zoom') !== '0', feel: params.get('feel') !== '0' };
 }
@@ -27,6 +32,7 @@ export const BRAIN_SWITCH_INFO = {
   legible: { group: 'sw-brain', label: 'Readable reasons: play beats, careful inspections, resting breath, pupil marks', needs: 'brain' },
   zoom: { group: 'sw-brain', label: 'Zoomies', needs: 'brain' },
   feel: { group: 'sw-brain', label: 'Feeling wrap before a lift', needs: 'brain' },
+  dark: { group: 'sw-brain', label: 'Notices light and dark', needs: 'brain' },
   curious: { group: 'sw-brain', label: 'Curious looks' },
   playfix: { group: 'sw-brain', label: 'Play fixes' },
 };

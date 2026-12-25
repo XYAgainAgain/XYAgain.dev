@@ -4,7 +4,7 @@ import { MoodPile, readMood, MoodDisplay, MoodWord } from './brain-mood-core.js'
 import { scoreCandidate, Selector, Wants, travelFactor, recencyFactor, unreachableFactor, windowFactor, restBenefits, shelterBenefits, motiveOf } from './brain-choice-core.js';
 import { BrainClock } from './brain-clock-core.js';
 import { Authority, SharedRecord } from './brain-authority-core.js';
-import { TasteReader, TouchBouts, Spotlight, KnockSense } from './brain-senses-core.js';
+import { TasteReader, TouchBouts, Spotlight, KnockSense, ScareGate } from './brain-senses-core.js';
 import { Knowledge } from './brain-knowledge-core.js';
 import { RestLadder } from './brain-rest-core.js';
 import { encounterOutcome, cleanOutcome, SkillBook } from './brain-learning-core.js';
@@ -40,18 +40,19 @@ export class Brain {
     this.pile = new MoodPile(T); this.display = new MoodDisplay(T); this.word = new MoodWord(T);
     this.wants = new Wants(T); this.selector = new Selector(T);
     this.know = new Knowledge(T); this.bouts = new TouchBouts(T); this.reader = new TasteReader();
-    this.spot = new Spotlight(T); this.knocks = new KnockSense(T); this.rest = new RestLadder(T);
+    this.spot = new Spotlight(T); this.knocks = new KnockSense(T); this.scares = new ScareGate(T); this.rest = new RestLadder(T);
     this.skills = new SkillBook(T);
     this.rng = { draw: createRng(deriveSeed(seed, 7001)), look: createRng(deriveSeed(seed, 7013)), roll: createRng(deriveSeed(seed, 7027)) };
-    this.world = { seen: [], log: null, contacts: [], at: { kind: 'open', den: null, settled: false }, den: null, shelter: null,
+    this.world = { seen: [], log: null, contacts: [], at: { kind: 'open', den: null, settled: false }, den: null, shelter: null, nooks: [],
       patrol: 0.8, projects: [], julia: null, palm: null, exposedUntil: -Infinity, pos: null };
     this.spots = new Map();   // cell key → last visit time (s)
     this._cell = null; this.patrolBudget = T.offers.patrol.stimulation;
     this.body = { goal: 0, crawl: 0, engaged: null, displaying: false, released: true };
     this.goal = null; this._pending = null; this._goalSeq = 0; this.release = null; this._obs = [];
-    this.look = null; this.startle = null; this.woken = null; this.paused = false;
+    this.look = null; this.startle = null; this._shyUntil = -Infinity; this._noRefuge = { shelter: -Infinity, rest: -Infinity }; this.woken = null; this.paused = false;
     this.keepCommit = false;   // shift goal timers forward across pauses
     this.organicRetry = true;  // retry refused meals via fading reluctance instead of fixed timer
+    this.frights = true;       // false: nothing scares her
     this.feltPos = true;       // update thing position from touch unless seen same tick
     this.lastNoxious = -Infinity; this.lastResult = -Infinity;
     this._urgentLook = null; this._palmAt = null; this._scored = [];
@@ -89,10 +90,12 @@ export class Brain {
   touch(log, contacts = [], generation) {
     this.world.log = log; this.world.contacts = Array.isArray(contacts) ? contacts : []; this.world.logGen = generation;
   }
-  places({ den, shelter, patrol, projects } = {}) {
+  /* `shelter` = { id, dist, pull } is the nearest shade, `nooks` = [{ id, dist }]. */
+  places({ den, shelter, nooks, patrol, projects } = {}) {
     const W = this.world;
     if (den !== undefined) W.den = den;
     if (shelter !== undefined) W.shelter = shelter;
+    if (nooks !== undefined) W.nooks = nooks;
     if (Number.isFinite(patrol)) W.patrol = patrol;
     if (projects !== undefined) W.projects = Array.isArray(projects) ? projects : [];
   }
@@ -138,28 +141,51 @@ export class Brain {
     const t = this.t, k = this.knocks.knock(t, visitor), K = this.T.knock;
     if (near) this.world.exposedUntil = t + this.T.comfort.exposedFor;
     if (this.rest.asleep) {
-      if (this.rest.disturb(t, k.storm ? K.stormStrength : k.wake, true)) this._woken(t);
+      if (this.rest.disturb(t, k.storm ? K.stormStrength : k.wake, true)) { this._woken(t); this.startle = { at: t, strength: k.strength, flinch: true, from: 'glass' }; }
     } else {
       this.rest.calmSince = t;
-      const share = K.first > 0 ? k.strength / K.first : 0;
-      this.pile.add('firstKnock', visitor, t, { points: this.T.reasons.firstKnock.points * share });
+      const share = K.first > 0 && !this.pile.has('safeAfterRetreat') ? k.strength / K.first : 0;
+      if (share > 0) this.pile.add('firstKnock', visitor, t, { points: this.T.reasons.firstKnock.points * share });
       this.auth.meter('comfort', -this.knocks.allow(t, K.comfort * share), 'knock', t);
-      this.startle = { at: t, strength: k.strength, flinch: this._absorbed() };
+      this.startle = { at: t, strength: k.strength, flinch: this._absorbed(), from: 'glass' };
       this._urgentLook = 'glass';
     }
     if (k.storm) {
       this.pile.add('rudeKnocking', visitor, t);
       this.auth.meter('comfort', -this.knocks.allow(t, K.stormComfort), 'storm', t);
+      if (!this.rest.asleep) this._scare(t, 'glass');
     }
     this._mood(t);
     return k;
   }
 
-  disturb(strength, { near = true, knockLike = false } = {}) {
+  /* `scare` names what frightened her; without it, a disturbance only wakes her. */
+  disturb(strength, { near = true, knockLike = false, scare = null } = {}) {
     if (!this.born) return;
     const t = this.t;
     if (near) this.world.exposedUntil = t + this.T.comfort.exposedFor;
     if (this.rest.disturb(t, strength, knockLike)) this._woken(t);
+    if (scare && !this.rest.asleep) this._scare(t, scare);
+  }
+
+  get spooked() { return this.pile.has('spooked'); }
+  get glassShy() { return this.t < this._shyUntil; }
+
+  _scare(t, from) {
+    if (!this.frights || !this.scares.take(t)) return;
+    this.rest.rouse(t);
+    this.pile.add('spooked', from, t);
+    if (from === 'glass') this._shyUntil = t + this.T.scare.shy;
+    this.startle = { at: t, strength: 1, flinch: true, from };
+    this.next.review = Math.min(this.next.review, t);
+    this._mood(t);
+  }
+
+  _calmed(t) {
+    if (!this.spooked) return;
+    this.pile.remove('spooked');
+    this.pile.add('safeAfterRetreat', 'shade', t);
+    this._mood(t);
   }
 
   ate(id) {
@@ -281,26 +307,32 @@ export class Brain {
     let from = base;
     for (let i = 0; i < CATCHUP && from < t; i++) {
       const g = this.goal?.phase === 'go' ? this.goal : null, W = this.world.at;
-      const resting = g?.kind === 'rest' && W.kind === 'den' && !!W.settled, s = L.state;
+      const resting = this._lying(g), s = L.state;
       const redLine = !!(this.flags.restNow || this.flags.exhausted);
       const due = s === 'quiet' || s === 'active' ? L.nextActive
         : s === 'awake' ? (resting ? from : Infinity)
         : s === 'curled' ? (resting ? Math.max(L.since, L.calmSince) + R.curlToHalf : from)
         : s === 'stirring' ? (resting ? from : L.since + R.stir)
-        : !resting ? from : Math.max(L.since + R.halfToFull, L.calmSince + R.calmFor, redLine ? -Infinity : L.lastWake + R.awakeBetween);
+        : !resting ? from : W.kind !== 'den' ? Infinity : Math.max(L.since + R.halfToFull, L.calmSince + R.calmFor, redLine ? -Infinity : L.lastWake + R.awakeBetween);
       const at = tick(due), to = Math.min(t, Math.max(from, at));
       this._driftTo(from, to);
       from = to;
       if (to < at) break;
       updateLines(m, this.flags, T, this.rows);
       const before = L.state;
-      L.step(to, { resting, willing: !!this.flags.sleepy || !!g?.nap, comfortOk: m.comfort >= T.gates.sleep.comfort,
+      L.step(to, { resting, willing: W.kind === 'den' && (!!this.flags.sleepy || !!g?.nap), comfortOk: m.comfort >= T.gates.sleep.comfort,
         energy: m.energy, redLine: !!(this.flags.restNow || this.flags.exhausted), hour: this.clock.wallAt(to).hour });
       if (before === 'active' && L.state === 'awake' && g?.kind === 'rest') this._end('success', to, false);
       // Advance one tick if gate unmet or time rounded short.
       if (L.state === before) { const on = Math.min(t, from + METER); this._driftTo(from, on); from = on; }
     }
     this._driftTo(from, t);
+  }
+
+  // Shade is good for a doze; full sleep needs the den.
+  _lying(g) {
+    const at = this.world.at;
+    return !!at.settled && ((g?.kind === 'rest' && at.kind === 'den') || (g?.kind === 'shelter' && at.kind === 'shelter'));
   }
 
   _driftTo(from, to) {
@@ -443,11 +475,15 @@ export class Brain {
     if (!this._awakeEnough()) return;
     if (since >= G.spotAfter) this.auth.meter('stimulation', G.spot, 'spot', t);
     const g = this.goal?.phase === 'go' && this.goal.kind === 'patrol' ? this.goal : null;
-    if (g && entered && since >= G.patrolFresh && this.patrolBudget > 0) {
-      const before = g.stimPaid;
-      this._payGoal(g, this.T.offers.patrol.stimulation, Math.min(G.patrolCell, this.patrolBudget), t);
-      this.patrolBudget -= g.stimPaid - before;
-    }
+    if (g && entered && since >= G.patrolFresh) this._payGround(g, this.T.offers.patrol.stimulation, G.patrolCell, t);
+  }
+
+  // Patrols and nooks share one budget for exploring.
+  _payGround(g, cap, amount, t) {
+    if (!(this.patrolBudget > 0)) return;
+    const before = g.stimPaid;
+    this._payGoal(g, cap, Math.min(amount, this.patrolBudget), t);
+    this.patrolBudget -= g.stimPaid - before;
   }
 
   _stale(touchedAt, t) { return Number.isFinite(touchedAt) && t - touchedAt >= this.T.gains.staleAfter; }
@@ -503,6 +539,7 @@ export class Brain {
       g.funPaid += this.auth.meter('fun', G.zoomPerMin * e / 60, 'zoomFun', t);
       this._payGoal(g, T.offers.zoom.stimulation, G.zoomStimPerMin * e / 60, t);
     }
+    if (engaged === 'nook' && g?.kind === 'nook') this._payGround(g, T.offers.nook.stimulation, G.nookPerMin * e / 60, t);
     if (engaged === 'work') this.auth.meter('expression', G.workPerMin * e / 60, 'work', t);
     const company = engaged === 'company' ? (g?.target === 'julia' ? 'julia' : 'visitor') : null;
     this.auth.lift(liftStep(this.record.lift, e, company, T), 'drift', t);
@@ -511,10 +548,11 @@ export class Brain {
     this.wants.expire(t, this.rest.asleep);
     this.know.age(e / 86400, t, this._kept());
     this._conditions(t);
-    const at = this.world.at, resting = g?.kind === 'rest' && at.kind === 'den' && !!at.settled, before = this.rest.state;
-    if (resting && !g.settled) { g.settled = true; this.auth.meter('comfort', T.comfort.settle, 'settle', t, `settle:${g.id}`); }
+    const den = this.world.at.kind === 'den', resting = this._lying(g), before = this.rest.state;
+    if (resting && den && t - this.scares.at >= T.scare.calm) this._calmed(t);
+    if (resting && den && !g.settled) { g.settled = true; this.auth.meter('comfort', T.comfort.settle, 'settle', t, `settle:${g.id}`); }
     this.rest.step(t, {
-      resting, willing: !!this.flags.sleepy || !!g?.nap, comfortOk: m.comfort >= T.gates.sleep.comfort,
+      resting, willing: den && (!!this.flags.sleepy || !!g?.nap), comfortOk: m.comfort >= T.gates.sleep.comfort,
       energy: m.energy, redLine: !!(this.flags.restNow || this.flags.exhausted), hour: this.clock.wallAt(t).hour,
     });
     if (before === 'active' && this.rest.state === 'awake' && this.goal?.kind === 'rest') this._end('success', t);
@@ -537,7 +575,7 @@ export class Brain {
     P.setCondition('restless', !!(f.restlessStim || f.restlessFun), t);
     P.setCondition('content', !!f.content, t);
     const at = this.world.at;
-    P.setCondition('settled', at.kind === 'den' && !!at.settled && this.rest.state !== 'awake', t);
+    P.setCondition('settled', at.kind !== 'open' && !!at.settled && this.rest.state !== 'awake' && !this.spooked, t);
     if (f.project) this.wants.offer([{ kind: 'project', matches: ['arrange', 'improve'], project: true, strength: 1 }], 'project', t);
     if (f.restlessStim) this.wants.offer([{ kind: 'different', matches: ['patrol', 'inspect'], strength: 0.5 }], 'restless', t);
   }
@@ -603,8 +641,19 @@ export class Brain {
         direct: nap ? A.nap.base + A.nap.warmth * clamp01(den.warmth ?? 0.5) : 0, nap, travel: travelFactor(den.dist, T),
         effort: 1, boost: this.rest.restBoost(t), commit: 'other', tier: 'attend' });
     }
-    if (W.shelter?.id) out.push({ key: `shelter:${W.shelter.id}`, kind: 'shelter', family: 'rest', target: W.shelter.id, benefits: shelterBenefits(m, T),
-      travel: travelFactor(W.shelter.dist, T), commit: 'other', tier: 'attend' });
+    const S = W.shelter;
+    if (S?.id) {
+      const key = `shelter:${S.id}`, r = K.sinceDone(S.id, 'shelter', t);
+      out.push({ key, kind: 'shelter', family: 'rest', target: S.id, benefits: shelterBenefits(m, T), direct: this.flags.sleepy ? 0 : A.shade * (S.pull ?? 1) * Math.min(1, (1 - m.energy) / A.rested),
+        travel: travelFactor(S.dist, T), recency: doing === key ? 1 : windowFactor(r.since, T.adjust.shade), commit: 'laze', tier: 'attend' });
+    }
+    const lately = windowFactor(K.sinceDone('nook', 'nook', t).since, T.adjust.nooks);
+    let nook = null;
+    if (!threat) for (const n of W.nooks) {
+      const key = `nook:${n.id}`, on = doing === key, travel = travelFactor(n.dist, T), recency = on ? 1 : lately * windowFactor(K.sinceDone(n.id, 'nook', t).since, T.adjust.nook);
+      if (on || !nook || (doing !== nook.key && travel * recency > nook.travel * nook.recency)) nook = { key, kind: 'nook', family: 'explore', target: n.id, benefits: T.offers.nook, direct: A.nook, travel, recency, commit: 'nook', tier: 'attend' };
+    }
+    if (nook) out.push(nook);
     out.push({ key: 'patrol', kind: 'patrol', family: 'explore', target: null, benefits: T.offers.patrol, travel: travelFactor(W.patrol, T), commit: 'other', tier: 'attend' });
     const Z = T.zoom, vigor = this.zoom ? smoothstep(Z.from, Z.to, m.energy) : 0;
     if (vigor > 0) {
@@ -649,7 +698,7 @@ export class Brain {
     if (f.exhausted && (rest ?? pick('shelter'))) return (rest ?? pick('shelter')).key;
     const g = this.goal?.phase === 'go' && this.selector.goal?.key === this.goal.key ? this.selector.goal : null;
     if (f.restNow && rest && !(g && g.cand.tier === 'held' && t < g.floor)) return rest.key;
-    if ((this.moodNow.points.alarmed ?? 0) >= T.mood.threatAlarm) return (pick('shelter') ?? rest)?.key ?? null;
+    if ((this.moodNow.points.alarmed ?? 0) >= T.mood.threatAlarm) return ['shelter', 'rest'].map((k) => (t - this._noRefuge[k] >= T.scare.retry ? pick(k) : null)).find(Boolean)?.key ?? null;
     return null;
   }
 
@@ -773,7 +822,11 @@ export class Brain {
     } else if (g.kind === 'play' || g.kind === 'arrange' || g.kind === 'improve') {
       this.know.finished(g.target, g.kind === 'improve' ? 'arrange' : g.kind, t, false);
     }
-    if (g.kind === 'company') this.know.finished(g.target, 'company', t, false);
+    if (g.kind === 'company' || g.kind === 'shelter') this.know.finished(g.target, g.kind, t, false);
+    // A nook she left for something new, before feeling inside, is still worth going back to.
+    if (g.kind === 'nook' && (how !== 'switched' || g.stimPaid > 0)) for (const id of [g.target, 'nook']) this.know.finished(id, 'nook', t, false);
+    if (g.kind === 'shelter' && how === 'success') this._calmed(t);
+    else if (g.kind in this._noRefuge && (how === 'unreachable' || how === 'failed' || how === 'blocked')) this._noRefuge[g.kind] = t;
     if (g.kind === 'zoom') { this.know.finished('zoom', 'zoom', t, g.funPaid > 0); if (g.funPaid > 0) this.pile.add('enjoyedPlay', 'zoom', t); }
     if (how === 'success') {
       this.wants.drop(g.kind, g.target);

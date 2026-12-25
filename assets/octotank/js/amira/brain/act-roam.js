@@ -23,7 +23,6 @@ export function _rest(job, dt) {
   }
   job.out = H.inDen ? 0 : (job.out ?? 0) + dt;
   if (job.out > k.restOut) return this._phase(job, 'go');
-  if (job.kind === 'shelter' && this._in(job) >= k.shelterFor) this._report(job, { done: 'success' }, 'sheltered');
 }
 
 export function _bedSpot() {
@@ -49,7 +48,7 @@ export function _patrol(job) {
       const c = this.pose.center, spots = ringSpots(c, this.rng, k.patrolNear, k.patrolFar, 12).filter((p) => this._open(p));
       const p = this.grid.pick(spots, this.time);
       if (!p) return this._report(job, { done: 'failed' }, 'nowhere to patrol');
-      job.spot = p;
+      job.spot = this.host.shade?.nudge(p, (q) => this._open(q)) ?? p;
       return this._phase(job, 'leg');
     }
     case 'leg': {
@@ -128,7 +127,7 @@ export function _aimless(job, dt) {
       if (!job.spot) {
         const c = this.pose.center, spots = ringSpots(c, this.rng, k.nearHop[0], k.nearHop[1], 8).filter((p) => this._open(p));
         if (!spots.length) { job.texUntil = this.time; return; }
-        job.spot = spots[0];
+        job.spot = this.host.shade?.lean(spots) ?? spots[0];
       }
       const s = this._travel(job, job.spot, this.loco.knobs.wanderUrgency ?? 0.25);
       if (s !== 'going' && s !== 'wait') { job.sent = true; job.texUntil = Math.min(job.texUntil, this.time + 2); }

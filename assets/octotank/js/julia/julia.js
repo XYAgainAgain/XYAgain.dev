@@ -34,7 +34,7 @@ export class Julia {
     phys.bodies.SetGravityFactor(this.entry.id, 0);
     this.p = [...at]; this.v = [0, 0, 0]; this.q = [0, 0, 0, 1]; this.yaw = 0; this.pitch = 0; this.roll = 0;
     this.phase = 0; this.hz = 1; this.kick = 1; this.jet = 0; this.breath = 0; this.tuck = 0; this.reach = 0;
-    this.arms = null; this.amira = null; this.slot = -1;
+    this.arms = null; this.amira = null; this.slot = -1; this.pushed = false;
     this.flow = [0, 0, 0]; this.F = [0, 0, 0]; this.T = [0, 0, 0]; this.mean = [0, 0, 0];
   }
 
@@ -89,12 +89,13 @@ export class Julia {
   /* Call right after the arms tick: eating a snail reorders and clears their pushes. */
   feel() {
     const A = this.arms;
+    this.pushed = false;
     if (!A?.toyImpulse) return;
     if (A.loose?.[this.slot] !== this.entry) this.slot = A.loose?.indexOf(this.entry) ?? -1;
     if (this.slot < 0) return;
     let x = 0, y = 0, z = 0;
     for (let a = 0; a < A.arms.length; a++) { const o = 3 * (a * A.loose.length + this.slot); x += A.toyImpulse[o]; y += A.toyImpulse[o + 1]; z += A.toyImpulse[o + 2]; }
-    if (x || y || z) this.mind.touched(x, y, z, this.p);
+    if (x || y || z) { this.pushed = true; this.mind.touched(x, y, z, this.p); }
   }
 
   // One clock pumps water for breathing and for jets.

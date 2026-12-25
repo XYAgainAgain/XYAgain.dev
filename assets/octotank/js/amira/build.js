@@ -44,7 +44,7 @@ export function buildAmira({ phys, W, params, seed, level, drive, mantleKnobs, a
 }
 
 export function buildBrain({ arms, attention, pose, mantle, loco, den, jet, W }, { seed, params, epoch }) {
-  return brainOn(params) ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys: W.toys, rock: W.rockwork?.field ?? null, site: W.start }, { seed, epoch, knobs: brainKnobs(params) }) : null;
+  return brainOn(params) ? new BrainHost({ arms, attention, pose, mantle, loco, den, jet, toys: W.toys, rock: W.rockwork?.field ?? null, light: W.light, layout: W.layout, site: W.start }, { seed, epoch, knobs: brainKnobs(params) }) : null;
 }
 
 const startup = (view) => ['keeptask', 'blocked', 'glide', 'grabby', 'grace', 'peel', 'sealbirth', 'latch', 'firm', 'recruit', 'shiver', 'handramp', 'leaveramp',

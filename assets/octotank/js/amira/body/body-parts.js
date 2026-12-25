@@ -187,7 +187,8 @@ export class BodyParts {
     const ll = Math.hypot(lev[0], lev[1], lev[2]) || 1;
     for (let a = 0; a < 3; a++) lev[a] /= ll;
     const roll = Math.atan2(-lev[2], lev[1]), cr = Math.cos(-roll), sr = Math.sin(-roll);
-    const want = Math.min(1, 1 - Math.max(0, Math.min(1, k.light)) + k.noticeOpen * (this.notice ?? 0));
+    const light = this.lit >= 0 ? k.light * this.lit / k.litOpen : k.light;
+    const want = Math.min(1, 1 - Math.max(0, Math.min(1, light)) + k.noticeOpen * (this.notice ?? 0));
     this.open += (want - this.open) * (1 - Math.pow(2, -dt / Math.max(1e-3, k.pupilHalf)));
     const d = this._d ??= [0, 0, 0];
     const now = this.time, ease = 1 - Math.exp(-dt / Math.max(1e-3, k.gazeTime));

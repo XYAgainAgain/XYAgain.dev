@@ -103,6 +103,18 @@ export class Spotlight {
   _set(id, now, urgent) { if (id !== this.look || urgent) this.since = now; this.look = id; this.urgent = urgent; }
 }
 
+/* At most `most` scares count in a row; the count clears `rest` s after the last. */
+export class ScareGate {
+  constructor(T) { this.S = T.scare; this.n = 0; this.at = -Infinity; }
+
+  take(now) {
+    if (now - this.at >= this.S.rest) this.n = 0;
+    if (this.n >= this.S.most) return false;
+    this.n++; this.at = now;
+    return true;
+  }
+}
+
 export class KnockSense {
   constructor(T) { this.K = T.knock; this.visitors = new Map(); this.losses = []; }
 

@@ -73,7 +73,7 @@ export function drawTopThree(scored, u, T) {
   return { pick, pool: out };
 }
 
-const VERB = { inspect: 'inspect', play: 'play with', eat: 'eat', rest: 'rest in', shelter: 'shelter at', keep: 'carry home',
+const VERB = { inspect: 'inspect', play: 'play with', eat: 'eat', rest: 'rest in', shelter: 'shelter in the', nook: 'feel inside', keep: 'carry home',
   arrange: 'arrange', improve: 'improve', company: 'visit', patrol: 'patrol', zoom: 'zoom around', aimless: 'drift' };
 const WANT = { inspect: 'new thing', revisit: 'it moved', investigate: 'touched it', follow: 'just learned it', keep: 'strayed from her den',
   different: 'restless', project: 'project', improve: 'inspired' };
@@ -102,7 +102,7 @@ export function motiveOf(e, info = {}, T) {
   if (c.kind !== 'aimless' && (e?.direct ?? 0) > best) {
     best = e.direct;
     reason = c.kind === 'inspect' ? (info.fresh ? 'new thing' : info.moving ? 'moving thing' : 'still unexplored')
-      : c.kind === 'rest' ? 'nap due' : c.kind === 'keep' ? 'favorite' : c.kind === 'company' ? 'company' : 'drawn to it';
+      : c.kind === 'rest' ? 'nap due' : c.kind === 'keep' ? 'favorite' : c.kind === 'company' ? 'company' : c.kind === 'shelter' ? 'lazy' : c.kind === 'nook' ? 'dark corner' : 'drawn to it';
   }
   if ((e?.bonus ?? 0) > best && info.want) reason = WANT[info.want] ?? info.want;
   return `${reason ?? 'chosen'} → ${goal}`;

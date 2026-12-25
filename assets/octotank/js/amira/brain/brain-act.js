@@ -14,6 +14,8 @@ import { _play, _played, _beat, _gap, _shift, _swipe, _boutStart, _boutTouch, _b
 import { _keep, _stow, _gripOn, _carrying, _dropCarry, _survival, _survive, _stash } from './act-keep.js';
 import { _touchStep, _sendStep, _best, _blockArms, _peeling, _letOthersGo, _pushes, _track, _recoiling, _recoiled, _touchingAny, _touching, _armsOn, _anyOn, _freeArms, _release, _reclaim, _ours, _mark, _forget } from './act-arms.js';
 import { _company, _visitSpot, _visitTouch, _visitEnd } from './act-company.js';
+import { _shelter, _nextShade, _startles, _unflinch, _endJolt } from './act-shade.js';
+import { _nook, _nookArm, _nookEnd } from './act-nook.js';
 import { DONE, _travel, _stopTrip, _endDesire, _approach, _retire, _side, _reachMove } from './act-travel.js';
 
 
@@ -50,7 +52,7 @@ export class BrainAct {
     this.stats = { goals: 0, trips: 0, arrivals: 0, unreachable: 0, yields: 0, inspections: 0, plays: 0, meals: 0, snacks: 0, rests: 0,
       patrols: 0, legs: 0, zooms: 0, zoomLegs: 0, zoomSwims: 0, zoomHops: 0, zoomMisses: 0, zoomBreaths: 0, aimlessS: 0, thumbS: 0, textures: {}, standDowns: 0, commands: 0, pushes: 0, failedTactics: 0, putDowns: 0, unsupported: 0, releaseLate: 0,
       keeps: 0, stows: 0, drops: 0, survived: 0, fell: 0, used: 0, beats: 0, turns: 0, taps: 0, shifts: 0, noShift: 0, pivots: 0,
-      wraps: 0, flatFeels: 0, feelHolds: 0, liftFails: 0, feelSegs: 0, pauses: 0, hoverLooks: 0, visits: 0 };
+      wraps: 0, flatFeels: 0, feelHolds: 0, liftFails: 0, feelSegs: 0, pauses: 0, hoverLooks: 0, visits: 0, dozes: 0, retreats: 0, startles: 0, nooks: 0 };
     this.pull = 0; this.paused = null; this.hoverLook = null; this._pauseTrip = null; this._pauseD = null; this._pausedIds = new Set();
     this._pullOn = null; this._pullGoal = null;
     this.turn = null;           // { cmd, at, job }
@@ -106,6 +108,7 @@ export class BrainAct {
     this._pushes();
     this._survival(dt);
     const why = this._hold();
+    this._startles(why);
     if (this.handoff && why !== 'command') { this._endDesire(this.handoff, 'switched'); this.handoff = null; }
     if (why) { if (why !== this.held) this._standDown(why); return; }
     this.held = null;
@@ -170,6 +173,7 @@ export class BrainAct {
     if (hard) { this._landedSetDown(true); this.watches.clear(); }
     if (this.job) { this._putDown(this._entryOf(this.job.target), hard); this._unlook(this.job); }
     this._endHoverLook();
+    this._endJolt();
     this._dropPluck(why);
     this._endLower(true);
     this._clearTurn();
@@ -216,6 +220,7 @@ export class BrainAct {
       yields: 0, retryAt: 0, arms: [], bouts: 0, handled: 0, lost: 0, moved: 0, feature: false, sent: false, last: null,
       nets: [], used: new Set(), catches: 0, boutOn: false, boutP: null, batAt: null, blocked: this.blockedOn?.get(g.id) ?? null };
     if (g.kind === 'patrol') { job.legs = Math.round(span(this.rng, k.patrolLegs)); job.leg = 0; job.misses = 0; job.phase = 'pick'; }
+    if (g.kind === 'shelter') job.misses = 0;
     if (g.kind === 'zoom') { job.leg = 0; job.misses = 0; job.phase = 'pick'; }
     if (g.kind === 'aimless') { job.until = now + span(this.rng, k.aimlessFor); job.phase = 'texture'; job.tex = null; }
     if (g.kind === 'play') job.playFor = k.playMin + k.playSpread * this.rng.next();
@@ -228,7 +233,8 @@ export class BrainAct {
       case 'play': return this._play(job, dt);
       case 'eat': return this._eat(job, dt);
       case 'rest': return this._rest(job, dt);
-      case 'shelter': return this._rest(job, dt);
+      case 'shelter': if (this.host.shade) return this._shelter(job, dt); return this._unsupported(job);
+      case 'nook': return this._nook(job, dt);
       case 'patrol': return this._patrol(job, dt);
       case 'zoom': return this._zoom(job);
       case 'aimless': return this._aimless(job, dt);
@@ -238,7 +244,7 @@ export class BrainAct {
     }
   }
 
-  _travel(job, target, urgency = null, max = this.knobs.tripMax) { return _travel.call(this, job, target, urgency, max); }
+  _travel(job, target, urgency = null, max = this.knobs.tripMax, arriveR = null) { return _travel.call(this, job, target, urgency, max, arriveR); }
   _stopTrip(stop) { return _stopTrip.call(this, stop); }
   _endDesire(d, why) { return _endDesire.call(this, d, why); }
 
@@ -286,6 +292,15 @@ export class BrainAct {
   _visitSpot(e) { return _visitSpot.call(this, e); }
   _visitTouch(job, e) { return _visitTouch.call(this, job, e); }
   _visitEnd(job, e, why) { return _visitEnd.call(this, job, e, why); }
+
+  _shelter(job, dt) { return _shelter.call(this, job, dt); }
+  _nextShade(job, why) { return _nextShade.call(this, job, why); }
+  _startles(why) { return _startles.call(this, why); }
+  _unflinch() { return _unflinch.call(this); }
+  _endJolt() { return _endJolt.call(this); }
+  _nook(job, dt) { return _nook.call(this, job, dt); }
+  _nookArm(job, n) { return _nookArm.call(this, job, n); }
+  _nookEnd(job, n, why) { return _nookEnd.call(this, job, n, why); }
 
   _unsupported(job) {
     if (this._in(job) < 1) return;
@@ -488,6 +503,7 @@ export class BrainAct {
 
   _open(p) {
     const reach = this._reach ??= bodyReach(this.mantle);
+    if (this.brain.glassShy && p[2] > TANK.d / 2 - reach - this.knobs.shyOut) return false;
     return Math.abs(p[0]) < TANK.w / 2 - reach && Math.abs(p[2]) < TANK.d / 2 - reach && reachable(p, TANK, this.loco.wander?.travel?.knobs ?? TRAVEL_KNOBS)
       && clearOfRock(this.arms.phys, p, reach);
   }

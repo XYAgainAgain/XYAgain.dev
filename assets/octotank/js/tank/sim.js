@@ -5,6 +5,7 @@ import { registerWeight } from './sand-weight.js';
 import { makePreTick, buildCurrents, createCommands } from './simulation.js';
 import { buildAmira, startBrain } from '../amira/build.js';
 import { bodyOptions, mantleOptions } from '../amira/body/body-options.js';
+import { darkOn } from '../amira/brain/brain-options.js';
 import { physicsOptions, armOptions } from '../amira/arms/arm-options.js';
 import { Snails } from '../yummies/snails.js';
 
@@ -13,7 +14,7 @@ import { Snails } from '../yummies/snails.js';
 export async function buildSim({ Jolt, params, seed, epoch, world, assets = null, buildBench = null, say = () => {}, view = [], built = null, after = null, post = null }) {
   const phys = new Physics(Jolt, physicsOptions(params));
   const { level, drive } = bodyOptions(params), mantleKnobs = mantleOptions(params), armKnobs = armOptions(params);
-  const W = await buildWorld(phys, { name: world, params, seed, level, mantleKnobs, assets });
+  const W = await buildWorld(phys, { name: world, params, seed, level, mantleKnobs, assets, light: !buildBench && darkOn(params) });
   await built?.(W);
   const { walls, panel, rocks, sand, toys, water, layoutKnobs } = W;
   const { mantle, arms, pose = null, attention = null, loco = null, carry = null, jet = null, den = null, bench = null } = buildBench

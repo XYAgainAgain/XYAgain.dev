@@ -37,7 +37,7 @@ export const TUNING = {
     playPerMin: 0.025, thumbPerMin: 0.025, workPerMin: 0.01, result: 0.12, resultEvery: 600, keep: 0.03, inkWork: 10,
     patrolCell: 0.02, patrolFresh: 300, patrolRefill: 300, playStimPerMin: 0.02, moved: 0.01, movedSelf: 10, stale: 0.03, staleAfter: 86400,
     spot: 0.02, spotCell: 0.25, spotAfter: 3600, spotMax: 512,   // spotCell m
-    zoomPerMin: 0.08, zoomStimPerMin: 0.06,
+    zoomPerMin: 0.08, zoomStimPerMin: 0.06, nookPerMin: 0.15,
   },
   clearGap: 0.05,
   lines: [
@@ -76,6 +76,7 @@ export const TUNING = {
     noxiousMild: { family: 'uncomfortable', points: 1, life: 30, word: 'uncomfortable', scope: 'local' },
     noxiousSevere: { family: 'uncomfortable', points: 2, life: 90, word: 'uncomfortable' },
     firstKnock: { family: 'alarmed', points: 0.75, life: 8, word: 'wary', scope: 'local' },
+    spooked: { family: 'alarmed', points: 1.5, life: 300, word: 'wary', scope: 'local' },
     rudeKnocking: { family: 'frustrated', points: 1.5, life: 120, word: 'grumpy', scope: 'local' },
     wokenFull: { family: 'frustrated', points: 2, life: 180, word: 'grumpy' },
     safeAfterRetreat: { family: 'cozy', points: 1.5, life: 600, word: 'cozy' },
@@ -126,6 +127,7 @@ export const TUNING = {
     arrange: { expression: 0.12, stimulation: 0.03, fun: 0.01 },
     improve: { expression: 0.05, stimulation: 0.03 },
     patrol: { stimulation: 0.05 },
+    nook: { stimulation: 0.03 },   // cap per nook
     zoom: { fun: 0.04, stimulation: 0.02 },   // stimulation is the cap per spell
     keep: { comfort: 0.03 },
     restCurl: 120,
@@ -135,7 +137,7 @@ export const TUNING = {
     novelty: { lo: 0.8, hi: 1.2 },
     nap: { base: 0.3, warmth: 0.3, sinceSleep: 3600 },
     keep: { favorite: 0.30, encounters: 3, tries: 3, backoff: 1800, strayGrace: 30, strayForget: 86400 },
-    company: 0.60,
+    company: 0.60, shade: 0.25, rested: 0.3, nook: 0.45,   // rested: energy short of full at which a doze pulls its whole weight
   },
   adjust: {
     opinion: 0.3, juliaOpinion: 0.6,
@@ -144,13 +146,15 @@ export const TUNING = {
     recency: [[120, 0.15], [600, 0.6], [21600, 1], [86400, 1.1]],
     company: [[120, 0.15], [600, 0.6]],
     zoom: [[300, 0.15], [1200, 0.6]],
+    shade: [[600, 0.15], [1800, 0.6]],
+    nook: [[3600, 0.1], [21600, 0.4]], nooks: [[240, 0.15], [900, 0.6]],   // the same one again, and any of them
     unreachable: [[300, 0.15], [1800, 0.5]],
     gatedPlay: 0.2,
   },
   choice: {
     scale: 10, wantBonus: 0.15, aimless: 0.10, pool: 3, cutoff: 0.5, power: 2,
     review: 3, switchMargin: 0.30, switchReviews: 2,
-    floors: { inspect: 8, manipulate: 20, play: 45, create: 90, other: 8 },
+    floors: { inspect: 8, manipulate: 20, play: 45, create: 90, laze: 120, nook: 45, other: 8 },
     bothUrgentEat: 10, releaseMax: 10,
     foodSpeed: 0.127,   // m/s; mirrors speedCalm/speedHurried in locomotion-core.js
   },
@@ -165,6 +169,11 @@ export const TUNING = {
   episode: { putDownAfter: 2, endAfter: 3, stall: 4 },
   display: { min: 5, max: 10, overlay: 1 },
   disturb: { landing: 0.9, thud: 0.6, juliaBump: 0.5 },
+  scare: {
+    most: 2, rest: 180,       // in a row, then s before another counts
+    calm: 30,                 // s after a scare before a rest at home calms her
+    shy: 300, retry: 180,     // s off the glass after one there, and before an alarm retries a refuge that failed
+  },
   rest: {
     curlToHalf: 120, halfToFull: 120, calmFor: 60, quiet: 420, active: 50, cycle: 1800, wakeEnergy: 0.90,
     nightFrom: 0, nightTo: 6, nightMin: 10800, wakeQuiet: 0.20, wakeActive: 0.35, wakeBump: 0.20, bumpFor: 1800,

@@ -44,7 +44,23 @@ export const ACT_KNOBS = {
   commandWake: 0.6,     // wake disturbance (> dream 0.35)
   restOut: 3,           // s
   settleWait: 8,        // s
-  shelterFor: 60,       // s
+  shelterFor: 60,       // s hidden after a scare
+  lazeFor: [90, 240],   // s dozing in shade
+  tuckWait: 0.8,        // s to land
+  tuckR: 0.05,          // m
+  tuckedR: 0.12,        // m; with no trip on, she lies down this near the den, or a spot if in shade
+  tuckMax: 12,          // s
+  tucks: 3,
+  joltPull: 0.7,        // s near arms stay pulled in
+  joltLook: 2.5,        // s
+  joltArms: 3,
+  shyOut: 0.2,          // m more between her and the front glass after a scare there
+  nookPeer: 1.2,        // s
+  nookR: 0.035,         // m from tip to each place felt
+  nookStep: 5,          // s at most on each; a slow reach takes 2–5
+  nookMax: 30,          // s
+  nookIn: 0.03,         // m past the mouth that counts as inside
+  nookFelt: 1.5,        // s inside to count
   lineW: 0.25,          // m/rad off eye line
   backBias: 0.15,       // m back-pair penalty
   anchorW: 0.12,        // m anchored-arm penalty
@@ -138,11 +154,12 @@ export function swipePoint(root, p, r, past, y, side = 1, turn = ACT_KNOBS.swipe
 }
 
 export const PURPOSE = { inspect: 'approach', play: 'approach', keep: 'approach', company: 'approach', arrange: 'approach', improve: 'approach',
-  eat: 'fetch', rest: 'approach', shelter: 'retreat', patrol: 'patrol', zoom: 'approach', aimless: 'approach' };
+  eat: 'fetch', rest: 'approach', shelter: 'retreat', nook: 'approach', patrol: 'patrol', zoom: 'approach', aimless: 'approach' };
 const WAYS = { zoom: ['swim', 'hop'] };
 
 export function goCall(goal, k = ACT_KNOBS, urgency = null) {
-  const call = { purpose: PURPOSE[goal?.kind] ?? 'approach', urgency: Number.isFinite(urgency) ? urgency : Number.isFinite(goal?.urgency) ? goal.urgency : 0.3, source: 'brain' };
+  const lazy = goal?.kind === 'shelter' && goal.why && goal.why !== 'lane';
+  const call = { purpose: lazy ? 'approach' : PURPOSE[goal?.kind] ?? 'approach', urgency: Number.isFinite(urgency) ? urgency : Number.isFinite(goal?.urgency) ? goal.urgency : 0.3, source: 'brain' };
   if (WAYS[goal?.kind]) call.ways = WAYS[goal.kind];
   return call;
 }

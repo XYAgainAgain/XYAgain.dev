@@ -28,8 +28,8 @@ export class BrainView {
       bars[key] = { fill, val, width: '', low: '' };
     }
     const stateDl = tag('dl', { className: 'brain-dl' });
-    const moodEl = tag('dd', { textContent: '–' }), restEl = tag('dd', { textContent: '–' });
-    stateDl.append(tag('dt', { textContent: 'Mood' }), moodEl, tag('dt', { textContent: 'Rest' }), restEl);
+    const moodEl = tag('dd', { textContent: '–' }), restEl = tag('dd', { textContent: '–' }), lightEl = tag('dd', { textContent: '–' });
+    stateDl.append(tag('dt', { textContent: 'Mood' }), moodEl, tag('dt', { textContent: 'Rest' }), restEl, tag('dt', { textContent: 'Light' }), lightEl);
     const moodletsEl = tag('div', { className: 'brain-lines', textContent: 'none' });
     const stateSec = tag('details', { open: true }, tag('summary', { textContent: 'Meters & mood' }), meterGrid, stateDl, tag('div', { className: 'row-label', textContent: 'Moodlets' }), moodletsEl);
     stateSec.dataset.section = 'brain-meters';
@@ -43,7 +43,7 @@ export class BrainView {
     histSec.dataset.section = 'brain-history';
 
     root.append(whySec, stateSec, opinionSec, histSec);
-    this._dom = { fields, bars, moodEl, restEl, moodletsEl, opinionsEl, historyEl, secs: [whySec, stateSec, opinionSec, histSec] };
+    this._dom = { fields, bars, moodEl, restEl, lightEl, moodletsEl, opinionsEl, historyEl, secs: [whySec, stateSec, opinionSec, histSec] };
     return this;
   }
 
@@ -63,6 +63,7 @@ export class BrainView {
     }
     setText(D.moodEl, s.mood);
     setText(D.restEl, s.rest);
+    setText(D.lightEl, s.light);
     setText(D.moodletsEl, s.moodlets.join('\n'));
     setText(D.opinionsEl, s.opinions.join('\n'));
     setText(D.historyEl, s.history.join('\n'));

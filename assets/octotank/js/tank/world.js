@@ -1,5 +1,6 @@
 import { buildTank, buildPanel, buildRocks, apertures, LAYOUT_KNOBS } from './layout.js';
 import { loadRockwork, shippedRockwork } from './rockwork-core.js';
+import { decodeRockLight, hashBytes } from './rock-light-core.js';
 import { TankSand } from './sand.js';
 import { buildToys, buildToysOn } from '../enrichment/toys.js';
 import { Water } from '../water/buoyancy.js';
@@ -21,11 +22,24 @@ async function fetchBytes(url) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-// `assets` = { rockwork: bytes, layout: object } skips fetch.
-export async function loadLayout(assets = null) {
-  const field = assets?.rockwork ? await loadRockwork(assets.rockwork) : await shippedRockwork();
+async function loadLight(bytes, fieldP) {
+  try {
+    const light = await decodeRockLight(await bytes), field = await fieldP;
+    if (light.rockHash !== hashBytes(new Uint8Array(field.codes.buffer))) throw new Error('rock-light.bin was baked from other rockwork');
+    return light;
+  } catch (err) {
+    console.warn('Tank: no baked rock light, so she cannot tell light from dark.', err);
+    return null;
+  }
+}
+
+// `assets` = { rockwork: bytes, layout: object, light: bytes } skips fetch.
+export async function loadLayout(assets = null, wantLight = false) {
+  const fieldP = assets?.rockwork ? loadRockwork(assets.rockwork) : shippedRockwork();
+  const bytes = !wantLight ? null : assets ? assets.light : fetchBytes(new URL('../../layout/rock-light.bin', import.meta.url));
+  const lightP = bytes ? loadLight(bytes, fieldP) : null, field = await fieldP;
   const layout = assets?.layout ?? JSON.parse(new TextDecoder().decode(await fetchBytes(new URL('../../layout/tank-layout.json', import.meta.url))));
-  return { field, layout };
+  return { field, layout, light: await lightP };
 }
 
 function shellExtent(level, mantleKnobs) {
@@ -70,11 +84,11 @@ function fitPassages(world, field, layout) {
   }
 }
 
-export async function buildWorld(phys, { name = 'rockwork', params = new URLSearchParams(), seed = 1, level = 10, mantleKnobs = {}, assets = null } = {}) {
+export async function buildWorld(phys, { name = 'rockwork', params = new URLSearchParams(), seed = 1, level = 10, mantleKnobs = {}, assets = null, light: wantLight = false } = {}) {
   const walls = buildTank(phys);
   const { floaters, count } = toyOptions(params);
   const newSand = () => { const sandKnobs = sandOptions(params); return sandKnobs ? new TankSand(phys, sandKnobs) : null; };
-  const world = { name, walls, panel: [], rocks: [], layoutKnobs: null, apertures: [], passages: [], passageNotes: [], wander: { rocks: [], panelX: null, panelT: null }, layout: null, rockwork: null };
+  const world = { name, walls, panel: [], rocks: [], layoutKnobs: null, apertures: [], passages: [], passageNotes: [], wander: { rocks: [], panelX: null, panelT: null }, layout: null, rockwork: null, light: null };
   let waterKnobs = { floaters };
   if (name === 'divider') {
     const layoutKnobs = world.layoutKnobs = { ...LAYOUT_KNOBS };
@@ -88,10 +102,10 @@ export async function buildWorld(phys, { name = 'rockwork', params = new URLSear
     world.apertures = apertures(layoutKnobs);
     world.wander = { rocks: world.rocks, panelX: layoutKnobs.panelX, panelT: layoutKnobs.panelT };
   } else {
-    const { field, layout } = await loadLayout(assets);
+    const { field, layout, light } = await loadLayout(assets, wantLight);
     const entry = rockCollider(params) === 'chunks' ? phys.addMeshes(field.chunks(ROCK_CHUNKS), { friction: 0.7, field }) : phys.addMesh(field.mesh(), { friction: 0.7 });
     entry.tag = 'rock'; entry.taste = 'rock';
-    world.layout = layout;
+    world.layout = layout; world.light = light;
     if (tunnelsOn(params)) fitPassages(world, field, layout);
     world.rockwork = phys.rockwork = { entry, field, passages: world.passages, notes: world.passageNotes };
     for (const note of world.passageNotes) console.info(`Tank: squeeze zone ${note}`);

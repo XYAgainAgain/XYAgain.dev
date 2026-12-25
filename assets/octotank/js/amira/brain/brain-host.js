@@ -6,6 +6,8 @@ import { extent } from '../locomotion/loco-carry-core.js';
 import { traceRock, hitRecord } from '../../tank/rock-ray.js';
 import { BrainAct } from './brain-act.js';
 import { LEGIBLE_OFF } from './brain-act-core.js';
+import { Shade } from './brain-shade.js';
+import { Frights } from './brain-frights.js';
 
 /* Local Brain host: feeds senses before attention ticks and drives looks, den, breath, and BrainAct. */
 
@@ -14,7 +16,7 @@ const DEN = 'den';
 const SHORT = { fullness: 'full', stimulation: 'stim', comfort: 'comf', energy: 'ener', fun: 'fun', expression: 'expr' };
 
 export class BrainHost {
-  constructor({ arms, attention, pose, mantle, loco = null, den = null, jet = null, toys = [], rock = null, site }, { seed = 1, epoch = eveningEpoch(seed), knobs = {} } = {}) {
+  constructor({ arms, attention, pose, mantle, loco = null, den = null, jet = null, toys = [], rock = null, light = null, layout = null, site }, { seed = 1, epoch = eveningEpoch(seed), knobs = {} } = {}) {
     Object.assign(this, { arms, attention, pose, mantle, loco, den, jet, toys, rock });
     this.knobs = { ...HOST_KNOBS, ...knobs };
     this.sim = new SimClock(epoch);
@@ -65,6 +67,10 @@ export class BrainHost {
     if (den) den.gate = () => this._denGate();
     this.snails = null; this._snailSights = new Map(); this._sawAt = -1;
     this.act = this.knobs.act && loco ? new BrainAct(this, { seed, knobs: this.knobs.legible ? { feel: !!this.knobs.feel } : LEGIBLE_OFF }) : null;
+    const hollow = layout?.pieces.find((p) => p.name === 'Den hollow')?.bounds ?? null;
+    this.shade = light && rock ? new Shade(this, light, { hollow, seed }) : null;
+    this.frights = this.shade ? new Frights(this) : null;
+    this.brain.frights = !!this.shade;
   }
 
   attachSnails(snails) {
@@ -78,6 +84,9 @@ export class BrainHost {
 
   get goal() { return this.brain.goal; }
   get meters() { return this.brain.meters; }
+  /* 0–1 brightness at her eyes, -1 when she can't tell. */
+  get lit() { return this.shade?.lit ?? -1; }
+  get lying() { const j = this.act?.job; return !!j?.lying && j.kind === 'shelter' && this.brain.goal?.id === j.id; }
 
   tick(dt) {
     if (!(dt > 0)) return;
@@ -85,8 +94,9 @@ export class BrainHost {
     this.time += dt;
     this.ticks++;
     this._report(dt);
+    this.frights?.tick(B.paused || this.awayEpoch !== undefined);
     this._sightIn -= dt;
-    if (this._sightIn <= 1e-9) { this._sightIn += k.sightEvery; this._places(); this._see(); }
+    if (this._sightIn <= 1e-9) { this._sightIn += k.sightEvery; this.shade?.look(); this._places(); this._see(); }
     if (A !== this._armsRef) { this._armsRef = A; this._gen++; }
     B.touch(A.tasteLog, this._contacts(), this._gen);
     const gap = this.awayEpoch !== undefined;
@@ -160,14 +170,16 @@ export class BrainHost {
     const B = this.brain, D = this.den, c = this.pose.center, k = this.knobs;
     const at = denCenter(this.site, D?.dens, k.denReach), dist = Math.hypot(c[0] - at[0], c[2] - at[1]);
     this._den.dist = dist;
+    if (this.shade) { this._placesIn.shelter = this.shade.shelter(); this._placesIn.nooks = this.shade.feelable(); }
     B.places(this._placesIn);
     B.visited(c);
     this.act?.visited(c);
     this.inDen = dist <= k.denReach;
-    const settled = this.inDen && D?.state === 'snug', key = this.inDen ? (settled ? 'settled' : 'den') : 'open';
+    const shady = !this.inDen && !!this.shade?.dim, settled = this.inDen ? D?.state === 'snug' : shady && this.lying;
+    const key = this.inDen ? (settled ? 'settled' : 'den') : shady ? (settled ? 'dozing' : 'shade') : 'open';
     if (key === this._at) return;
     this._at = key;
-    B.at(this.inDen ? { kind: 'den', den: DEN, settled } : { kind: 'open' });
+    B.at(this.inDen ? { kind: 'den', den: DEN, settled } : shady ? { kind: 'shelter', settled } : { kind: 'open' });
   }
 
   _see() {
@@ -236,7 +248,7 @@ export class BrainHost {
   /* Writes arms.resting only on changes so external curl commands persist. */
   _rest() {
     const L = this.loco, cmd = !!L?.goMode?.queued?.command || L?.desire?.source === 'click';
-    const wish = this.inDen && restsIn(this.brain.goal, DEN) && !cmd;
+    const wish = ((this.inDen && restsIn(this.brain.goal, DEN)) || this.lying) && !cmd;
     if (wish === this.restWish) return;
     this.restWish = wish;
     this.arms.resting = wish;
@@ -303,7 +315,7 @@ export class BrainHost {
     const goal = g ? `${g.key}${g.phase === 'release' ? ' (letting go)' : ''} ${Math.round(B.t - g.since)} s` : 'none';
     const look = B.look ? `${B.look}${this.attention?.source === 'brain' ? (this.attention.glance ? ' glance' : ' attend') : ''}` : '–';
     return [
-      `Brain    ${goal}   look ${look}   ${B.word.word}   ${B.rest.state}${this.failed ? `   failed ${this.failed}` : ''}`,
+      `Brain    ${goal}   look ${look}   ${B.word.word}   ${B.rest.state}${this.shade ? `   light ${this.lit.toFixed(2).replace(/^0/, '')}` : ''}${this.failed ? `   failed ${this.failed}` : ''}`,
       `Meters   ${METERS.map((key) => `${SHORT[key]} ${m[key].toFixed(2).replace(/^0/, '')}`).join('  ')}   ${ms.toFixed(3)} ms`,
       ...(this.act ? [`Act      ${this.act.describe()}`] : []),
     ];
